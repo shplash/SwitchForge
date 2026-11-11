@@ -96,6 +96,53 @@ enum AESXTS {
         return out
     }
 
+    /// Encrypts `data`, the exact inverse of `decrypt`.
+    ///
+    /// The app itself only ever decrypts content. This exists so a synthetic
+    /// fixture can be encrypted with the same tweak rules and then read back
+    /// through the production path, which is how the tests prove the decryptor
+    /// rather than restating it.
+    static func encrypt(
+        _ data: [UInt8],
+        key: [UInt8],
+        startSector: UInt64 = 0,
+        order: TweakOrder = .littleEndian
+    ) throws -> [UInt8] {
+        guard key.count == 32 else { throw Error.badKeyLength(key.count) }
+        guard data.count % 16 == 0 else { throw Error.dataNotAligned(data.count) }
+
+        let dataKey = Array(key[0..<16])
+        let tweakKey = Array(key[16..<32])
+        let tweakAES = try ECB(key: tweakKey)
+
+        var out = [UInt8]()
+        out.reserveCapacity(data.count)
+
+        var sector = startSector
+        var blockInSector = 0
+        var tweak = try tweakAES.encrypt(order.tweak(sector: sector))
+
+        var offset = 0
+        while offset < data.count {
+            if blockInSector == 32 {   // 32 × 16 = 512 bytes
+                sector += 1
+                blockInSector = 0
+                tweak = try tweakAES.encrypt(order.tweak(sector: sector))
+            }
+
+            var block = Array(data[offset..<(offset + 16)])
+            for i in 0..<16 { block[i] ^= tweak[i] }
+            var cipher = try ECB.encryptBlock(block, key: dataKey)
+            for i in 0..<16 { cipher[i] ^= tweak[i] }
+            out.append(contentsOf: cipher)
+
+            tweak = multiplyByX(tweak)
+            blockInSector += 1
+            offset += 16
+        }
+        return out
+    }
+
     /// Multiplication by x in GF(2^128), the XTS tweak advance.
     private static func multiplyByX(_ t: [UInt8]) -> [UInt8] {
         var out = [UInt8](repeating: 0, count: 16)
@@ -118,7 +165,11 @@ enum AESXTS {
         }
 
         func encrypt(_ block: [UInt8]) throws -> [UInt8] {
-            try Self.run(block, key: key, operation: CCOperation(kCCEncrypt))
+            try Self.encryptBlock(block, key: key)
+        }
+
+        static func encryptBlock(_ block: [UInt8], key: [UInt8]) throws -> [UInt8] {
+            try run(block, key: key, operation: CCOperation(kCCEncrypt))
         }
 
         static func decryptBlock(_ block: [UInt8], key: [UInt8]) throws -> [UInt8] {

@@ -22,6 +22,8 @@ enum NCADecryptor {
         case sectionTooLarge(UInt64, UInt64)
         case noCandidateVerified(tried: [String], sectionIndex: Int)
         case notAPFS0(String)
+        case masterHashMismatch
+        case blockHashMismatch(index: Int, offset: UInt64, blocks: Int)
 
         var errorDescription: String? {
             switch self {
@@ -46,6 +48,12 @@ enum NCADecryptor {
                     + "Tried \(shown)\(tried.count > 6 ? "; …" : "")."
             case .notAPFS0(let why):
                 return "The decrypted section is not the filesystem it claimed to hold: \(why)"
+            case .masterHashMismatch:
+                return "The section's hash table does not match the SHA-256 master hash in its FS header, so the "
+                    + "section is damaged. Nothing was written."
+            case .blockHashMismatch(let index, let offset, let blocks):
+                return "Data block \(index + 1) of \(blocks) at 0x\(String(offset, radix: 16)) does not match its "
+                    + "SHA-256 in the section's hash table, so the content is damaged. Nothing was written."
             }
         }
     }
@@ -74,11 +82,15 @@ enum NCADecryptor {
         var hashType: UInt8         // +0x3
         var encryptionType: UInt8   // +0x4: 0 Auto, 1 None, 2 AesXts, 3 AesCtr, 4 AesCtrEx
         var ctrValue: UInt64        // +0x140, the top half of a CTR section's counter
-        var masterHash: [UInt8]     // HierarchicalSha256Data +0x0
-        var hashTableOffset: UInt64 // +0x28
-        var hashTableSize: UInt64   // +0x30
-        var pfs0Offset: UInt64      // +0x38
-        var pfs0Size: UInt64        // +0x40
+        // HierarchicalSha256Data begins at +0x8, so its own offsets shift by 8:
+        // MasterHash at +0x8, BlockSize at +0x28, LayerCount at +0x2C, and the two
+        // LayerRegions at +0x30 and +0x40 (switchbrew, NCA § HierarchicalSha256Data).
+        var masterHash: [UInt8]     // HashData +0x00
+        var blockSize: Int          // HashData +0x20
+        var hashTableOffset: UInt64 // HashData +0x28, LayerRegions[0].Offset
+        var hashTableSize: UInt64   // HashData +0x30, LayerRegions[0].Size
+        var pfs0Offset: UInt64      // HashData +0x38, LayerRegions[1].Offset
+        var pfs0Size: UInt64        // HashData +0x40, LayerRegions[1].Size
 
         var fsTypeLabel: String {
             switch fsType {
@@ -118,7 +130,7 @@ enum NCADecryptor {
         let base = 0x400 + index * 0x200
         guard decryptedHeader.count >= base + 0x200 else {
             return SectionHeader(fsType: 0, hashType: 0, encryptionType: 0, ctrValue: 0,
-                                 masterHash: [], hashTableOffset: 0, hashTableSize: 0,
+                                 masterHash: [], blockSize: 0, hashTableOffset: 0, hashTableSize: 0,
                                  pfs0Offset: 0, pfs0Size: 0)
         }
         return SectionHeader(
@@ -127,6 +139,7 @@ enum NCADecryptor {
             encryptionType: decryptedHeader[base + 0x4],
             ctrValue: PFS0.readU64(decryptedHeader, base + 0x140),
             masterHash: Array(decryptedHeader[(base + 0x8)..<(base + 0x28)]),
+            blockSize: Int(PFS0.readU32(decryptedHeader, base + 0x28)),
             hashTableOffset: PFS0.readU64(decryptedHeader, base + 0x30),
             hashTableSize: PFS0.readU64(decryptedHeader, base + 0x38),
             pfs0Offset: PFS0.readU64(decryptedHeader, base + 0x40),
@@ -395,6 +408,10 @@ enum NCADecryptor {
     /// rather than claiming a match it did not make.
     private static func verify(_ plain: [UInt8], header: SectionHeader) -> Bool {
         guard header.fsType == 1 else { return false }
+        // Only a HierarchicalSha256 section carries a master hash this reader can
+        // check. Without one there is no way to tell a right key from a wrong one,
+        // so no candidate can be accepted.
+        guard header.hashType == 2 else { return false }
         guard header.masterHash.count == 0x20 else { return false }
         guard header.hashTableOffset < UInt64(plain.count),
               header.hashTableSize > 0,
@@ -433,6 +450,136 @@ enum NCADecryptor {
             throw Error.notAPFS0(error.localizedDescription)
         }
         return (container, start)
+    }
+
+    // MARK: - Verifying what a section holds
+
+    /// The PFS0 inside a section, once it and every one of its data blocks have
+    /// been checked.
+    struct VerifiedPFS0 {
+        var container: PFS0
+        var dataOffset: Int
+        var hashTableBytes: Int
+        var blockSize: Int
+        var blocksVerified: Int
+        var bytesVerified: Int
+    }
+
+    /// Checks a decrypted PartitionFS section completely, then hands it back.
+    ///
+    /// A matching master hash proves the **hash table** is intact. It says nothing
+    /// about the files: the hash table is what covers them, one SHA-256 per data
+    /// block, and hactool checks those separately in
+    /// `nca_section_check_hash_table`. Until they are checked, "the master hash
+    /// matched" must never be reported as "the files are correct", so this is the
+    /// call the extractor waits on before it writes anything.
+    static func verifyPFS0(in section: DecryptedSection) throws -> VerifiedPFS0 {
+        let h = section.header
+        guard h.fsType == 1 else {
+            throw Error.unsupported("The section holds \(h.fsTypeLabel), not the PartitionFS this reader opens.")
+        }
+        guard h.hashType == 2 else {
+            throw Error.unsupported(
+                "This section uses hash type \(h.hashType), and only HierarchicalSha256 (2) can be verified here, "
+                    + "so its content cannot be proven correct. Nothing was written."
+            )
+        }
+        guard h.masterHash.count == 0x20 else {
+            throw Error.notAPFS0("its FS header carries no SHA-256 master hash")
+        }
+
+        let total = section.bytes.count
+
+        guard let table = range(h.hashTableOffset, h.hashTableSize, within: total) else {
+            throw Error.notAPFS0(
+                "its hash table (0x\(String(h.hashTableOffset, radix: 16)) for "
+                    + "0x\(String(h.hashTableSize, radix: 16)) bytes) lies outside the \(total)-byte section"
+            )
+        }
+        // 1. The master hash covers the hash table.
+        guard Array(SHA256.hash(data: Data(section.bytes[table]))) == h.masterHash else {
+            throw Error.masterHashMismatch
+        }
+
+        // 4. The PFS0 region has to be inside the section, and its geometry sane.
+        guard range(h.pfs0Offset, h.pfs0Size, within: total) != nil else {
+            throw Error.notAPFS0(
+                "its PFS0 (0x\(String(h.pfs0Offset, radix: 16)) for 0x\(String(h.pfs0Size, radix: 16)) bytes) "
+                    + "lies outside the \(total)-byte section"
+            )
+        }
+        guard h.blockSize >= 0x200, h.blockSize <= 0x10_0000, isPowerOfTwo(UInt64(h.blockSize)) else {
+            throw Error.notAPFS0(
+                "its block size is 0x\(String(h.blockSize, radix: 16)), which is not a usable power of two"
+            )
+        }
+        guard h.pfs0Size > 0 else { throw Error.notAPFS0("its PFS0 is empty") }
+
+        let blockSize = UInt64(h.blockSize)
+        let blocks = (h.pfs0Size + blockSize - 1) / blockSize
+        // 7. A hash table shorter than the data needs is rejected, not ignored.
+        guard blocks * 0x20 <= h.hashTableSize else {
+            throw Error.notAPFS0(
+                "its hash table holds \(h.hashTableSize / 0x20) hash(es) for \(blocks) data block(s), so it is truncated"
+            )
+        }
+
+        // 2 and 3. The container itself, and every entry inside it.
+        let (container, pfs0Offset) = try pfs0(in: section)
+        for entry in container.entries {
+            guard entry.absoluteOffset <= h.pfs0Size, entry.size <= h.pfs0Size - entry.absoluteOffset else {
+                throw Error.notAPFS0(
+                    "the entry \(entry.name) (0x\(String(entry.absoluteOffset, radix: 16)) for "
+                        + "0x\(String(entry.size, radix: 16)) bytes) lies outside the "
+                        + "0x\(String(h.pfs0Size, radix: 16))-byte PFS0"
+                )
+            }
+        }
+
+        // 5 and 6. Each data block against its own hash, the last one short.
+        var verified = 0
+        var bytesVerified = 0
+        for index in 0..<Int(blocks) {
+            let start = h.pfs0Offset + UInt64(index) * blockSize
+            let end = min(h.pfs0Offset + h.pfs0Size, start + blockSize)
+            guard start < end, end <= UInt64(total) else {
+                throw Error.notAPFS0("data block \(index + 1) lies outside the section")
+            }
+            let hashAt = table.lowerBound + index * 0x20
+            guard hashAt + 0x20 <= table.upperBound else {
+                throw Error.notAPFS0("its hash table is shorter than its data")
+            }
+            let digest = SHA256.hash(data: Data(section.bytes[Int(start)..<Int(end)]))
+            guard Array(digest) == Array(section.bytes[hashAt..<(hashAt + 0x20)]) else {
+                throw Error.blockHashMismatch(index: index, offset: start, blocks: Int(blocks))
+            }
+            verified += 1
+            bytesVerified += Int(end - start)
+        }
+
+        return VerifiedPFS0(
+            container: container,
+            dataOffset: pfs0Offset,
+            hashTableBytes: table.count,
+            blockSize: h.blockSize,
+            blocksVerified: verified,
+            bytesVerified: bytesVerified
+        )
+    }
+
+    /// `offset ..< offset+size`, or nil when it does not fit in `total` bytes.
+    ///
+    /// Written this way so a hostile or corrupt length cannot wrap around into a
+    /// valid-looking range: `offset + size` is computed with overflow reporting.
+    private static func range(_ offset: UInt64, _ size: UInt64, within total: Int) -> Range<Int>? {
+        let end = offset.addingReportingOverflow(size)
+        guard !end.overflow else { return nil }
+        guard offset <= UInt64(total), end.partialValue <= UInt64(total) else { return nil }
+        return Int(offset)..<Int(end.partialValue)
+    }
+
+    private static func isPowerOfTwo(_ value: UInt64) -> Bool {
+        value > 0 && value & (value - 1) == 0
     }
 
     /// One PFS0 entry's bytes, from within the decrypted section.

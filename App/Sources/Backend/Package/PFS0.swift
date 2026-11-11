@@ -50,6 +50,12 @@ struct PFS0 {
         // hundreds of millions, and allocating for that would be a denial of
         // service on the user's own device.
         guard entryCount <= 100_000 else { throw Error.tooManyEntries(entryCount) }
+        // The name table is allocated from a length in the file, so a corrupt
+        // header could ask for gigabytes on the user's own device. Real
+        // containers have a table of a few hundred bytes.
+        guard stringTableSize <= 0x0100_0000 else {
+            throw Error.truncated("its name table claims \(stringTableSize) bytes")
+        }
 
         let entryTableSize = Int(entryCount) * 0x18
         let table = try reader(0x10, entryTableSize + Int(stringTableSize))

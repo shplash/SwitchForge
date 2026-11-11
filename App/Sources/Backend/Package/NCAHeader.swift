@@ -65,9 +65,10 @@ struct NCAHeader {
     var programId: UInt64
     var contentIndex: UInt32
     var keyGeneration: UInt8
-    /// 0x221. On 9.0.0+ content this can be higher than `keyGeneration`, and the
-    /// higher of the two is what selects the master key revision the content
-    /// needs — hactool's `nca_process` takes the larger of the two fields.
+    /// 0x221, SignatureKeyGeneration. It selects the key the header's own
+    /// signature is checked with and does **not** select the content's crypto
+    /// keys. Kept because it is a real field, and deliberately not used to pick a
+    /// key: an earlier version of this file did, which was wrong.
     var signatureKeyGeneration: UInt8
     var rightsId: [UInt8]
     var sectionStartOffsets: [(start: UInt32, end: UInt32)]
@@ -77,7 +78,14 @@ struct NCAHeader {
     var raw: [UInt8]
 
     /// The master key revision this header's content needs.
-    var masterKeyRevision: Int { max(Int(max(keyGeneration, signatureKeyGeneration)) - 1, 0) }
+    ///
+    /// switchbrew (NCA § Header) gives the key index as the larger of
+    /// KeyGenerationOld (0x206) and KeyGeneration (0x220), and notes that
+    /// generations 0 and 1 are both revision 0. hactool's `nca_process` does
+    /// exactly that before subtracting one. Content from 3.0.0 itself uses a
+    /// shifted index instead; that era's NCAs are not handled here, and the
+    /// master-hash check refuses rather than guessing a key.
+    var masterKeyRevision: Int { max(Int(max(keyGenerationOld, keyGeneration)) - 1, 0) }
 
     var hasRightsId: Bool { rightsId.contains { $0 != 0 } }
 

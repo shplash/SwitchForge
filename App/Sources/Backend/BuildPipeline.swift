@@ -33,7 +33,7 @@ struct BuildPipeline {
         case "import":
             return await importStage(context: context, report: report)
         case "keys":
-            return keysStage(context: context)
+            return await keysStage(context: context, report: report)
         case "extract":
             return await extractStage(context: context, report: report)
         case "rewrite":
@@ -269,26 +269,18 @@ struct BuildPipeline {
 
     // MARK: - Extraction
 
-    /// What the extract stage produced, so its note can name it precisely.
-    private struct ExtractionResult {
-        var packageName: String
-        var moduleName: String
-        var keyLabel: String
-        var cipher: String
-        var declaredEncryption: String
-        var sectionBytes: Int
-        var files: [String]
-        var totalBytes: Int
-    }
-
     /// Real work: decrypt the Program NCA's ExeFS and write its modules out.
     ///
-    /// Nothing here reports a file as extracted on a guess. The section is accepted
-    /// only once its own SHA-256 master hash matches, which no wrong key, cipher,
-    /// counter or tweak order can do, and the note names the derivation that
-    /// worked. RomFS is deliberately not attempted: it is a different filesystem
-    /// with its own header, and for an update it is layered through a BKTR patch
-    /// table. Claiming it before it works is the one thing this stage must not do.
+    /// The stage reports a step only once that step has actually succeeded, and the
+    /// steps are the proof chain: header, section, decryption, master hash, PFS0
+    /// metadata, every data block, the written files, then the files read back. A
+    /// master hash matching is *not* reported as "the files are correct": the
+    /// master hash covers the section's hash table, and the hash table covers the
+    /// data, so both are checked. Nothing is written before the blocks pass.
+    ///
+    /// RomFS is deliberately not attempted: it is a different filesystem with its
+    /// own header, and for an update it is layered through a BKTR patch table.
+    /// Claiming it before it works is the one thing this stage must not do.
     private static func extractStage(context: Context, report: Reporter) async -> StageOutcome {
         guard let keys = loadKeys(context: context, report: report) else {
             return .blocked(
@@ -335,7 +327,7 @@ struct BuildPipeline {
 
         do {
             let result = try await Task.detached(priority: .userInitiated) {
-                try extractExeFS(
+                try ExeFSExtractor.extract(
                     package: found.url,
                     scan: found.scan,
                     member: found.member,
@@ -345,27 +337,28 @@ struct BuildPipeline {
                 )
             }.value
 
-            report(LogLine(
-                level: .good,
-                text: "Section 0 of \(result.moduleName) (\(ByteText.string(Int64(result.sectionBytes)))) "
-                    + "decrypted with \(result.keyLabel) using \(result.cipher); the header declared "
-                    + "\(result.declaredEncryption), and the section's master hash matched."
-            ))
-            report(LogLine(
-                level: .info,
-                text: "Wrote \(result.files.count) ExeFS file(s), \(ByteText.string(Int64(result.totalBytes))), "
-                    + "to Builds/\(context.jobID.uuidString)/extract/ExeFS."
-            ))
-            for name in result.files {
-                report(LogLine(level: .info, text: "  ExeFS/\(name)"))
+            // One line per step, and only for steps that ran. The order is the
+            // proof: a later line is never printed if an earlier step failed.
+            for step in result.steps {
+                report(LogLine(level: .good, text: "\(step.title): \(step.detail)"))
+            }
+            for file in result.files {
+                report(LogLine(
+                    level: .info,
+                    text: "  ExeFS/\(file.name) — \(ByteText.string(Int64(file.bytes))), "
+                        + "SHA-256 \(file.sha256.prefix(16))…"
+                ))
             }
 
             return .done(
                 "ExeFS extracted from \(result.packageName): \(result.files.count) file(s), "
-                    + "\(ByteText.string(Int64(result.totalBytes))), decrypted with \(result.keyLabel) using "
-                    + "\(result.cipher) and proven by the section's own SHA-256 master hash. "
-                    + "RomFS is not extracted yet, so the game's data is not here."
+                    + "\(ByteText.string(Int64(result.totalBytes))). Section 0 decrypted with \(result.keyLabel) "
+                    + "using \(result.cipher) (the header declared \(result.declaredEncryption)); the master hash "
+                    + "matched and all \(result.dataBlocks) data block(s) matched their own SHA-256; every written "
+                    + "file was then read back and matched. RomFS is not extracted yet, so the game's data is not here."
             )
+        } catch let error as ExeFSExtractor.Error {
+            return .failed(error.localizedDescription)
         } catch let error as NCADecryptor.Error {
             switch error {
             case .missingKeys:
@@ -376,95 +369,6 @@ struct BuildPipeline {
         } catch {
             return .failed("Extraction failed: \(error.localizedDescription)")
         }
-    }
-
-    /// The extraction itself, off the main actor. No key value leaves this call:
-    /// only names, labels and byte counts come back.
-    private static func extractExeFS(
-        package: URL,
-        scan: PackageScan,
-        member: PackageScan.Member,
-        header: NCAHeader,
-        keys: KeySet,
-        output: URL
-    ) throws -> ExtractionResult {
-        let reader = try FileRangeReader(url: package)
-        defer { reader.close() }
-
-        // A rights-ID NCA's section key comes from a ticket in the same container.
-        var ticket: NCADecryptor.Ticket?
-        if header.hasRightsId {
-            var problem = "this NCA has a rights ID but the package holds no ticket to match it"
-            for entry in scan.ticketFiles {
-                let size = Int(min(entry.size, 0x1000))
-                guard size > 0, let bytes = try? reader.read(entry.absoluteOffset, size), bytes.count == size else { continue }
-                do {
-                    ticket = try NCADecryptor.ticket(from: bytes, expectedRightsID: header.rightsId)
-                    break
-                } catch {
-                    problem = error.localizedDescription
-                }
-            }
-            if ticket == nil { throw NCADecryptor.Error.noTicket(problem) }
-        }
-
-        guard let section = header.enabledSections.first(where: { $0.index == 0 }) else {
-            throw NCADecryptor.Error.sectionMissing(0)
-        }
-        let fsHeader = NCADecryptor.sectionHeader(decryptedHeader: header.raw, index: 0)
-        guard fsHeader.fsType == 1 else {
-            throw NCADecryptor.Error.unsupported(
-                "Section 0 of this Program NCA is \(fsHeader.fsTypeLabel), not the PartitionFS that holds "
-                    + "ExeFS, so this reader cannot open it. Nothing was written."
-            )
-        }
-
-        let candidates = NCADecryptor.sectionKeyCandidates(
-            header: header, section: fsHeader, ticket: ticket, keys: keys
-        )
-        if candidates.isEmpty {
-            let area = ["application", "ocean", "system"][min(Int(header.keyAreaEncryptionKeyIndex), 2)]
-            var missing = [String(format: "key_area_key_%@_%02x", area, header.masterKeyRevision)]
-            if header.hasRightsId { missing.append("a ticket carrying this title's key") }
-            throw NCADecryptor.Error.missingKeys(missing)
-        }
-
-        let sectionData = try NCADecryptor.decryptSection(
-            reader: reader,
-            section: section,
-            sectionHeader: fsHeader,
-            candidates: candidates,
-            limit: 256 * 1024 * 1024
-        )
-
-        let (container, pfs0Offset) = try NCADecryptor.pfs0(in: sectionData)
-
-        var names: [String] = []
-        var total = 0
-        for entry in container.entries {
-            // The name comes out of the container and is used as a file name, so it
-            // is reduced to its last path component and never joined blindly.
-            let name = (entry.name as NSString).lastPathComponent
-            guard !name.isEmpty, !name.hasPrefix(".") else { continue }
-            let bytes = try NCADecryptor.bytes(of: entry, in: sectionData, pfs0Offset: pfs0Offset)
-            try Data(bytes).write(to: output.appendingPathComponent(name), options: .atomic)
-            names.append(name)
-            total += bytes.count
-        }
-        guard !names.isEmpty else {
-            throw NCADecryptor.Error.notAPFS0("its PFS0 lists no files")
-        }
-
-        return ExtractionResult(
-            packageName: package.lastPathComponent,
-            moduleName: member.name,
-            keyLabel: sectionData.keyLabel,
-            cipher: sectionData.cipher,
-            declaredEncryption: sectionData.declaredEncryption,
-            sectionBytes: sectionData.bytes.count,
-            files: names.sorted(),
-            totalBytes: total
-        )
     }
 
     // MARK: - Stages that are not built yet

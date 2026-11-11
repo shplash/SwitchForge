@@ -1,0 +1,220 @@
+import Foundation
+import CryptoKit
+
+/// Turns a Program NCA's section 0 into the files it holds, and proves each step.
+///
+/// The order is the point. Decrypting is not extracting, and a matching master
+/// hash is not a matching file: the master hash covers the section's hash table,
+/// and the hash table is what covers the data. So this runs
+///
+///   header → section → master hash → PFS0 metadata → every data block → write → read back
+///
+/// and writes nothing until every block has been proven. It is separate from
+/// `BuildPipeline` so the same code the app runs is the code the tests drive.
+enum ExeFSExtractor {
+
+    /// One step, recorded only once it has actually succeeded.
+    struct Step {
+        var title: String
+        var detail: String
+    }
+
+    struct File {
+        var name: String
+        var bytes: Int
+        var sha256: String
+    }
+
+    struct Result {
+        var packageName: String
+        var moduleName: String
+        var keyLabel: String
+        var cipher: String
+        var declaredEncryption: String
+        var sectionBytes: Int
+        var hashTableBytes: Int
+        var blockSize: Int
+        var dataBlocks: Int
+        var verifiedBytes: Int
+        var files: [File]
+        var totalBytes: Int
+        var steps: [Step]
+    }
+
+    enum Error: LocalizedError {
+        case unsupportedFormat(String)
+        case writeFailed(String, String)
+        case readBackMismatch(String)
+
+        var errorDescription: String? {
+            switch self {
+            case .unsupportedFormat(let why):
+                return why
+            case .writeFailed(let name, let why):
+                return "Writing \(name) failed: \(why)"
+            case .readBackMismatch(let name):
+                return "\(name) was written but reading it back did not reproduce the verified bytes, so the "
+                    + "file on disk is not the file that was checked. Nothing is reported as extracted."
+            }
+        }
+    }
+
+    /// Section 0 of a Program NCA holds ExeFS. Anything else is refused by name
+    /// rather than read under a wrong assumption.
+    static func extract(
+        package: URL,
+        scan: PackageScan,
+        member: PackageScan.Member,
+        header: NCAHeader,
+        keys: KeySet,
+        output: URL
+    ) throws -> Result {
+        var steps: [Step] = []
+
+        let reader = try FileRangeReader(url: package)
+        defer { reader.close() }
+
+        // The header parsed, which is already proof the header key is real, but
+        // only NCA3 lays out its section headers the way this reader expects.
+        guard header.magic == "NCA3" else {
+            throw Error.unsupportedFormat(
+                "This NCA has a \(header.magic) header. Only NCA3 encrypts its section headers the way this "
+                    + "reader expects; older formats encrypt each one separately. Nothing was written."
+            )
+        }
+
+        // A rights-ID NCA's section key comes from a ticket in the same container.
+        var ticket: NCADecryptor.Ticket?
+        if header.hasRightsId {
+            let rights = header.rightsId.map { String(format: "%02x", $0) }.joined()
+            var problem = "this NCA has rights ID \(rights) but the package holds no ticket to match it"
+            for entry in scan.ticketFiles {
+                let size = Int(min(entry.size, 0x1000))
+                guard size > 0, let bytes = try? reader.read(entry.absoluteOffset, size), bytes.count == size else { continue }
+                do {
+                    ticket = try NCADecryptor.ticket(from: bytes, expectedRightsID: header.rightsId)
+                    steps.append(Step(title: "Ticket matched", detail: "\(entry.name) carries rights ID \(rights)"))
+                    break
+                } catch {
+                    problem = error.localizedDescription
+                }
+            }
+            if ticket == nil { throw NCADecryptor.Error.noTicket(problem) }
+        }
+
+        guard let section = header.enabledSections.first(where: { $0.index == 0 }) else {
+            throw NCADecryptor.Error.sectionMissing(0)
+        }
+        let fsHeader = NCADecryptor.sectionHeader(decryptedHeader: header.raw, index: 0)
+        guard fsHeader.fsType == 1 else {
+            throw Error.unsupportedFormat(
+                "Section 0 of this Program NCA is \(fsHeader.fsTypeLabel), not the PartitionFS that holds ExeFS, "
+                    + "so this reader cannot open it. Nothing was written."
+            )
+        }
+        guard fsHeader.hashType == 2 else {
+            throw Error.unsupportedFormat(
+                "Section 0 uses hash type \(fsHeader.hashType); only HierarchicalSha256 (2) can be verified here, "
+                    + "and content that cannot be verified is not extracted. Nothing was written."
+            )
+        }
+        steps.append(Step(
+            title: "Section 0 identified",
+            detail: "\(fsHeader.fsTypeLabel) at 0x\(String(section.offset, radix: 16)), "
+                + "\(ByteText.string(Int64(clamping: section.length))), declared \(fsHeader.encryptionLabel)"
+        ))
+
+        let candidates = NCADecryptor.sectionKeyCandidates(
+            header: header, section: fsHeader, ticket: ticket, keys: keys
+        )
+        if candidates.isEmpty {
+            let area = ["application", "ocean", "system"][min(Int(header.keyAreaEncryptionKeyIndex), 2)]
+            var missing = [String(format: "key_area_key_%@_%02x", area, header.masterKeyRevision)]
+            if header.hasRightsId { missing.append("a ticket carrying this title's key") }
+            throw NCADecryptor.Error.missingKeys(missing)
+        }
+
+        let sectionData = try NCADecryptor.decryptSection(
+            reader: reader,
+            section: section,
+            sectionHeader: fsHeader,
+            candidates: candidates,
+            limit: 256 * 1024 * 1024
+        )
+        steps.append(Step(title: "Section decrypted", detail: "with \(sectionData.keyLabel) using \(sectionData.cipher)"))
+        steps.append(Step(
+            title: "Master hash verified",
+            detail: "the SHA-256 of the section's hash table matches the one in its FS header"
+        ))
+
+        let verified = try NCADecryptor.verifyPFS0(in: sectionData)
+        let count = verified.container.entries.count
+        steps.append(Step(
+            title: "PFS0 metadata validated",
+            detail: "\(count) entr\(count == 1 ? "y" : "ies"), data at 0x\(String(verified.dataOffset, radix: 16)), "
+                + "block size 0x\(String(verified.blockSize, radix: 16))"
+        ))
+        steps.append(Step(
+            title: "Data blocks verified",
+            detail: "\(verified.blocksVerified) block(s), \(ByteText.string(Int64(verified.bytesVerified))), "
+                + "each SHA-256 matching its entry in the hash table"
+        ))
+
+        // Only now, with every block proven, is anything written.
+        var written: [File] = []
+        var total = 0
+        for entry in verified.container.entries {
+            // The name comes out of the container and becomes a file name, so it is
+            // reduced to its last path component and never joined blindly.
+            let name = (entry.name as NSString).lastPathComponent
+            guard !name.isEmpty, !name.hasPrefix(".") else { continue }
+            let bytes = try NCADecryptor.bytes(of: entry, in: sectionData, pfs0Offset: verified.dataOffset)
+            let digest = sha256(bytes)
+            do {
+                try Data(bytes).write(to: output.appendingPathComponent(name), options: .atomic)
+            } catch {
+                throw Error.writeFailed(name, error.localizedDescription)
+            }
+            written.append(File(name: name, bytes: bytes.count, sha256: digest))
+            total += bytes.count
+        }
+        guard !written.isEmpty else {
+            throw NCADecryptor.Error.notAPFS0("its PFS0 lists no files to write")
+        }
+        steps.append(Step(
+            title: "Files written",
+            detail: "\(written.count) file(s), \(ByteText.string(Int64(total)))"
+        ))
+
+        // Read each one back. A write that silently truncated or failed is not an
+        // extraction, and this is the only way to know from inside the app.
+        for file in written {
+            let data = try Data(contentsOf: output.appendingPathComponent(file.name))
+            guard sha256([UInt8](data)) == file.sha256 else { throw Error.readBackMismatch(file.name) }
+        }
+        steps.append(Step(
+            title: "Files validated",
+            detail: "every written file was read back and its SHA-256 matched the verified bytes"
+        ))
+
+        return Result(
+            packageName: package.lastPathComponent,
+            moduleName: member.name,
+            keyLabel: sectionData.keyLabel,
+            cipher: sectionData.cipher,
+            declaredEncryption: sectionData.declaredEncryption,
+            sectionBytes: sectionData.bytes.count,
+            hashTableBytes: verified.hashTableBytes,
+            blockSize: verified.blockSize,
+            dataBlocks: verified.blocksVerified,
+            verifiedBytes: verified.bytesVerified,
+            files: written.sorted { $0.name < $1.name },
+            totalBytes: total,
+            steps: steps
+        )
+    }
+
+    private static func sha256(_ bytes: [UInt8]) -> String {
+        SHA256.hash(data: Data(bytes)).map { String(format: "%02x", $0) }.joined()
+    }
+}
