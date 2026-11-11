@@ -193,6 +193,18 @@ enum SyntheticPackage {
             keyArea.append(contentsOf: try AESXTS.ECB.encryptBlock(Array(areaPlain[(i * 16)..<(i * 16 + 16)]), key: areaKey))
         }
 
+        // Where the NCA will sit inside the NSP, worked out before the section is
+        // encrypted: an NCA's CTR counter counts 16-byte blocks from the start of
+        // the *file*, so the fixture has to encrypt with the same absolute offset
+        // the reader will decrypt with. XTS does not care — its tweak counts
+        // sectors from the section's own start — which is why only the CTR tests
+        // catch a mistake here.
+        let memberNames = (mode == .rightsIDCTR && includeTicket)
+            ? ["synthetic.nca", "synthetic.tik"]
+            : ["synthetic.nca"]
+        let memberNamesLength = memberNames.reduce(0) { $0 + $1.utf8.count + 1 }
+        let ncaOffsetInNSP = UInt64(0x10 + memberNames.count * 0x18 + memberNamesLength)
+
         // The section, encrypted.
         var sectionCiphertext: [UInt8]
         if encryptionType == 2 {
@@ -201,7 +213,7 @@ enum SyntheticPackage {
             sectionCiphertext = try AESCTR.decrypt(
                 section,
                 key: sectionKey,
-                counter: ctrCounter(value: ctrValue, absoluteOffset: UInt64(sectionOffset))
+                counter: ctrCounter(value: ctrValue, absoluteOffset: ncaOffsetInNSP + UInt64(sectionOffset))
             )
         }
         if let at = corruptCiphertextByteAt, at >= 0, at < sectionCiphertext.count {
@@ -236,11 +248,6 @@ enum SyntheticPackage {
             members.append(("synthetic.tik", try makeTicket(titleKey: titleKey, titlekek: titlekek, rightsID: rightsID)))
         }
         let nsp = makePFS0(files: members)
-
-        // The NCA is the first member, so it starts at the container's data area:
-        // header + entry table + name table.
-        let namesLength = members.reduce(0) { $0 + $1.name.utf8.count + 1 }
-        let ncaOffsetInNSP = UInt64(0x10 + members.count * 0x18 + namesLength)
 
         return Built(
             nca: nca,

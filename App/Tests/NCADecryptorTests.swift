@@ -543,6 +543,32 @@ final class NCADecryptorTests: XCTestCase {
         )
     }
 
+    /// The same walk for a CTR section. Its counter counts 16-byte blocks from the
+    /// start of the *file*, not of the section, so it is the one arrangement that
+    /// notices if the reader and the fixture disagree about where the NCA begins.
+    func testEachLinkOfTheChainMatchesTheFixtureForCTR() throws {
+        let built = try SyntheticPackage.build(files: exeFSFiles, mode: .standardCTR)
+        let url = try built.write(to: directory)
+        let reader = try FileRangeReader(url: url)
+        defer { reader.close() }
+
+        let header = try NCAHeader.read(reader: reader, offset: built.ncaOffsetInNSP, headerKey: built.headerKey)
+        let section = try XCTUnwrap(header.enabledSections.first { $0.index == 0 })
+
+        // The reader must agree with the fixture on where the section starts.
+        XCTAssertEqual(section.offset, built.ncaOffsetInNSP + UInt64(built.sectionOffset), "absolute section offset")
+
+        // And AES-CTR, keyed with the counter that absolute offset implies, must
+        // reproduce the fixture's plaintext.
+        let counter = SyntheticPackage.ctrCounter(
+            value: built.ctrValue, absoluteOffset: section.offset
+        )
+        let roundTripped = try AESCTR.decrypt(
+            built.sectionCiphertext, key: built.sectionKey, counter: counter
+        )
+        XCTAssertEqual(roundTripped, built.sectionPlaintext, "AES-CTR round trip of the section")
+    }
+
     // MARK: - Helpers
 
     /// Scans the fixture's NSP, then decrypts its Program NCA's section 0 through
