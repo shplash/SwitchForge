@@ -55,10 +55,12 @@ enum KeyFileInspector {
         var notes: [String] = []
 
         for rawLine in text.split(whereSeparator: \.isNewline) {
-            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            // `split` yields Substrings; trimmingCharacters is a String method,
+            // so each line is copied before it is cleaned.
+            let line = String(rawLine).trimmingCharacters(in: .whitespaces)
             guard !line.isEmpty, !line.hasPrefix("#"), !line.hasPrefix(";") else { continue }
             guard let separator = line.firstIndex(of: "=") else { continue }
-            let name = line[line.startIndex..<separator].trimmingCharacters(in: .whitespaces)
+            let name = String(line[line.startIndex..<separator]).trimmingCharacters(in: .whitespaces)
             guard !name.isEmpty else { continue }
             names.append(name)
         }
