@@ -53,3 +53,43 @@ targets:
         # produces actool warnings. Add Assets.xcassets and this setting with it.
         GENERATE_INFOPLIST_FILE: YES
         CODE_SIGNING_ALLOWED: NO
+      configs:
+        # `@testable import SwitchForge` needs the app module built with testability.
+        # Xcode's template sets this for Debug; stating it here means the test target
+        # cannot break because a default changed.
+        Debug:
+          ENABLE_TESTABILITY: YES
+
+  # The NCA reader is plain Swift with no device dependency, so its tests run on a
+  # simulator in CI. Nothing here touches Metal or a real game dump: the fixtures
+  # build synthetic content and encrypt it with the same primitives the reader
+  # decrypts with.
+  SwitchForgeTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: App/Tests
+    dependencies:
+      - target: SwitchForge
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.shplash.switchforge.tests
+        GENERATE_INFOPLIST_FILE: YES
+        CODE_SIGNING_ALLOWED: NO
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/SwitchForge.app/SwitchForge
+        BUNDLE_LOADER: $(TEST_HOST)
+
+schemes:
+  SwitchForge:
+    build:
+      targets:
+        SwitchForge: all
+        SwitchForgeTests: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - SwitchForgeTests
+    archive:
+      config: Release

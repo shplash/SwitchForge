@@ -21,10 +21,29 @@ for f in App/Sources/SwitchForgeApp.swift \
          App/Sources/Backend/MetalCompiler.swift \
          App/Sources/Backend/PackageInspector.swift \
          App/Sources/Backend/KeyFileInspector.swift \
+         App/Sources/Backend/Package/AESXTS.swift \
+         App/Sources/Backend/Package/AESCTR.swift \
+         App/Sources/Backend/Package/KeySet.swift \
+         App/Sources/Backend/Package/PFS0.swift \
+         App/Sources/Backend/Package/NCAHeader.swift \
+         App/Sources/Backend/Package/NCADecryptor.swift \
+         App/Sources/Backend/Package/PackageScanner.swift \
+         App/Sources/Backend/Package/ExeFSExtractor.swift \
+         App/Tests/NCADecryptorTests.swift \
+         App/Tests/ExeFSExtractorTests.swift \
+         App/Tests/Fixtures/SyntheticPackage.swift \
          App/Sources/Views/RootView.swift \
          project.yml README.md LICENSE THIRD_PARTY_NOTICES.md; do
   [ -f "$f" ] && ok "$f" || bad "$f is missing"
 done
+
+echo
+echo "The tests must be part of the generated project"
+if grep -q 'App/Tests' project.yml; then
+  ok "App/Tests is a target in project.yml"
+else
+  bad "App/Tests is not in project.yml, so CI would build without running the tests"
+fi
 
 echo
 echo "The bundle must carry the notices and the licence"
@@ -68,6 +87,13 @@ if grep -rn 'print(' App/Sources/Backend/KeyFileInspector.swift >/dev/null; then
   bad "KeyFileInspector prints; key material must never reach a log"
 else
   ok "KeyFileInspector does not print"
+fi
+# The package layer handles decrypted key bytes. A stray print or NSLog there
+# would put key material in the device console and in an exported log.
+if grep -rn 'print(\|NSLog(' App/Sources/Backend/Package >/dev/null; then
+  bad "the package layer prints; decrypted key material must never reach a log"
+else
+  ok "the package layer does not print"
 fi
 
 echo

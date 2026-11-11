@@ -101,6 +101,35 @@ jobs:
       - name: Set the build number
         run: echo "BUILD_NUMBER=$(git rev-list --count HEAD)" >> "$GITHUB_ENV"
 
+      - name: Run the unit tests
+        run: |
+          set -euo pipefail
+          # A release must not go out with failing tests. The device list goes to a
+          # file rather than into a pipe, because `grep -q` exiting early would
+          # SIGPIPE `simctl` under `pipefail`.
+          xcrun simctl list devices available > simulators.txt
+          destination=""
+          for name in "iPhone 16" "iPhone 15" "iPhone 14" "iPhone SE (3rd generation)"; do
+            if grep -q "^ *$name (" simulators.txt; then
+              destination="platform=iOS Simulator,name=$name"
+              break
+            fi
+          done
+          if [ -z "$destination" ]; then
+            echo "ERROR: no iPhone simulator is available on this runner."
+            cat simulators.txt
+            exit 1
+          fi
+          echo "Testing on $destination"
+          xcodebuild \
+            -project SwitchForge.xcodeproj \
+            -scheme SwitchForge \
+            -configuration Debug \
+            -derivedDataPath build-tests \
+            -destination "$destination" \
+            CODE_SIGNING_ALLOWED=NO \
+            test
+
       - name: Build the app
         run: |
           set -euo pipefail
