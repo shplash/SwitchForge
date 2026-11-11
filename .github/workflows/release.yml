@@ -34,7 +34,7 @@ jobs:
       NOTES: ${{ inputs.notes }}
     steps:
       - name: Check out the repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -83,7 +83,7 @@ jobs:
           fi
 
       - name: Restore the Homebrew cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/Library/Caches/Homebrew
           key: homebrew-${{ runner.os }}-xcodegen
@@ -130,14 +130,23 @@ jobs:
           cp -R "$APP_PATH" Payload/SwitchForge.app
 
           rm -rf Payload/SwitchForge.app/_CodeSignature
-          test -f Payload/SwitchForge.app/THIRD_PARTY_NOTICES.md
+          if [ ! -f Payload/SwitchForge.app/THIRD_PARTY_NOTICES.md ]; then
+            echo "ERROR: THIRD_PARTY_NOTICES.md is not inside the bundle."
+            echo "It is listed under sources in project.yml; check that entry."
+            ls -la Payload/SwitchForge.app || true
+            exit 1
+          fi
 
           /usr/bin/codesign --force --deep --sign - --timestamp=none Payload/SwitchForge.app
           /usr/bin/codesign --verify --deep --strict Payload/SwitchForge.app
 
           /usr/bin/zip -qry SwitchForge.ipa Payload
           /usr/bin/unzip -t SwitchForge.ipa >/dev/null
-          /usr/bin/unzip -Z1 SwitchForge.ipa | grep -qx 'Payload/SwitchForge.app/Info.plist'
+          # Read the listing once: piping into grep -q under `pipefail` can
+          # SIGPIPE unzip and fail the step for no reason.
+          /usr/bin/unzip -Z1 SwitchForge.ipa > ipa-contents.txt
+          grep -qx 'Payload/SwitchForge.app/Info.plist' ipa-contents.txt || { echo "ERROR: the IPA has no Info.plist."; exit 1; }
+          grep -qx 'Payload/SwitchForge.app/SwitchForge' ipa-contents.txt || { echo "ERROR: the IPA has no executable."; exit 1; }
 
           APP_VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" Payload/SwitchForge.app/Info.plist)
           echo "app version: $APP_VERSION"

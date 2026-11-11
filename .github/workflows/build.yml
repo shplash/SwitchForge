@@ -29,12 +29,12 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Check out the repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
       - name: Restore the Homebrew cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/Library/Caches/Homebrew
           key: homebrew-${{ runner.os }}-xcodegen
@@ -104,7 +104,12 @@ jobs:
           cp -R "$APP_PATH" Payload/SwitchForge.app
 
           rm -rf Payload/SwitchForge.app/_CodeSignature
-          test -f Payload/SwitchForge.app/THIRD_PARTY_NOTICES.md
+          if [ ! -f Payload/SwitchForge.app/THIRD_PARTY_NOTICES.md ]; then
+            echo "ERROR: THIRD_PARTY_NOTICES.md is not inside the bundle."
+            echo "It is listed under sources in project.yml; check that entry."
+            ls -la Payload/SwitchForge.app || true
+            exit 1
+          fi
 
           /usr/bin/codesign --force --deep --sign - --timestamp=none Payload/SwitchForge.app
           /usr/bin/codesign --verify --deep --strict Payload/SwitchForge.app
@@ -113,12 +118,17 @@ jobs:
 
           echo "Checking the IPA archive..."
           /usr/bin/unzip -t SwitchForge.ipa
-          /usr/bin/unzip -Z1 SwitchForge.ipa | head -20
-          /usr/bin/unzip -Z1 SwitchForge.ipa | grep -qx 'Payload/SwitchForge.app/Info.plist'
-          /usr/bin/unzip -Z1 SwitchForge.ipa | grep -qx 'Payload/SwitchForge.app/SwitchForge'
-          /usr/bin/unzip -Z1 SwitchForge.ipa | grep -q '^Payload/SwitchForge.app/_CodeSignature/'
+          # The listing is read once into a file rather than piped into grep -q:
+          # under `set -o pipefail`, grep exiting on its first match can SIGPIPE
+          # unzip and fail the step for no reason.
+          /usr/bin/unzip -Z1 SwitchForge.ipa > ipa-contents.txt
+          sed -n '1,20p' ipa-contents.txt
+          grep -qx 'Payload/SwitchForge.app/Info.plist' ipa-contents.txt || { echo "ERROR: the IPA has no Info.plist."; exit 1; }
+          grep -qx 'Payload/SwitchForge.app/SwitchForge' ipa-contents.txt || { echo "ERROR: the IPA has no executable."; exit 1; }
+          grep -q '^Payload/SwitchForge.app/_CodeSignature/' ipa-contents.txt || { echo "ERROR: the IPA is not signed."; exit 1; }
 
-          /usr/bin/plutil -p Payload/SwitchForge.app/Info.plist | head -30
+          /usr/bin/plutil -p Payload/SwitchForge.app/Info.plist > info.txt
+          sed -n '1,30p' info.txt
 
           APP_MINIMUM=$(/usr/libexec/PlistBuddy -c "Print :MinimumOSVersion" Payload/SwitchForge.app/Info.plist 2>/dev/null || true)
           echo "app: MinimumOSVersion ${APP_MINIMUM:-unset}, CFBundleVersion $(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' Payload/SwitchForge.app/Info.plist)"

@@ -27,6 +27,19 @@ for f in App/Sources/SwitchForgeApp.swift \
 done
 
 echo
+echo "The bundle must carry the notices and the licence"
+# The packaging step asserts THIRD_PARTY_NOTICES.md is inside the .app, so
+# project.yml has to list it as a resource. This is the check that would have
+# caught the first CI failure before it happened.
+for f in THIRD_PARTY_NOTICES.md LICENSE; do
+  if grep -q "$f" project.yml; then
+    ok "$f is bundled (listed in project.yml)"
+  else
+    bad "$f is not listed in project.yml, so it will not be in the .app"
+  fi
+done
+
+echo
 echo "The generated Xcode project must not be committed"
 if git ls-files --error-unmatch SwitchForge.xcodeproj >/dev/null 2>&1; then
   bad "SwitchForge.xcodeproj is tracked; it is generated from project.yml"
