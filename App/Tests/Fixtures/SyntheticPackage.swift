@@ -38,6 +38,9 @@ enum SyntheticPackage {
         var sectionKey: [UInt8]
         var sectionOffset: Int
         var sectionCiphertext: [UInt8]
+        /// The section's plaintext, exactly as it was encrypted. A test can
+        /// compare a decryption against this to see where it diverged.
+        var sectionPlaintext: [UInt8]
         var hashTableOffset: Int
         var hashTableSize: Int
         var pfs0Offset: Int
@@ -250,6 +253,7 @@ enum SyntheticPackage {
             sectionKey: sectionKey,
             sectionOffset: sectionOffset,
             sectionCiphertext: sectionCiphertext,
+            sectionPlaintext: section,
             hashTableOffset: hashTableOffset,
             hashTableSize: hashTableSize,
             pfs0Offset: pfs0Offset,

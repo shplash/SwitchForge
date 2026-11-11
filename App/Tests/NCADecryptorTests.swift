@@ -43,7 +43,13 @@ final class NCADecryptorTests: XCTestCase {
         XCTAssertEqual(header.masterKeyRevision, 0)
         XCTAssertEqual(header.contentSize, UInt64(built.nca.count))
         XCTAssertEqual(header.enabledSections.count, 1)
-        XCTAssertEqual(header.enabledSections[0].offset, UInt64(built.sectionOffset))
+        // Section offsets are absolute in the file, so they include where the NCA
+        // sits inside the container.
+        XCTAssertEqual(header.baseOffset, built.ncaOffsetInNSP)
+        XCTAssertEqual(
+            header.enabledSections[0].offset,
+            built.ncaOffsetInNSP + UInt64(built.sectionOffset)
+        )
         XCTAssertEqual(Int(header.enabledSections[0].length), built.sectionCiphertext.count)
     }
 
@@ -493,6 +499,48 @@ final class NCADecryptorTests: XCTestCase {
         )
         let verified = try NCADecryptor.verifyPFS0(in: decrypted)
         XCTAssertTrue(verified.container.entries.isEmpty)
+    }
+
+    // MARK: - Pinpointing the crypto chain
+
+    /// Walks the chain one link at a time against the fixture's own values, so a
+    /// failure names the link rather than only "the hash did not match".
+    func testEachLinkOfTheChainMatchesTheFixture() throws {
+        let built = try SyntheticPackage.build(files: exeFSFiles, mode: .standardXTS)
+        let url = try built.write(to: directory)
+        let reader = try FileRangeReader(url: url)
+        defer { reader.close() }
+
+        let header = try NCAHeader.read(reader: reader, offset: built.ncaOffsetInNSP, headerKey: built.headerKey)
+        let fsHeader = NCADecryptor.sectionHeader(decryptedHeader: header.raw, index: 0)
+
+        // 1. The FS header must describe the section the fixture wrote.
+        XCTAssertEqual(fsHeader.fsType, 1, "fsType")
+        XCTAssertEqual(fsHeader.hashType, 2, "hashType")
+        XCTAssertEqual(fsHeader.hashTableOffset, UInt64(built.hashTableOffset), "hashTableOffset")
+        XCTAssertEqual(fsHeader.hashTableSize, UInt64(built.hashTableSize), "hashTableSize")
+        XCTAssertEqual(fsHeader.pfs0Offset, UInt64(built.pfs0Offset), "pfs0Offset")
+        XCTAssertEqual(fsHeader.pfs0Size, UInt64(built.pfs0Size), "pfs0Size")
+        XCTAssertEqual(fsHeader.blockSize, built.blockSize, "blockSize")
+
+        // 2. The key area must yield the fixture's section key.
+        let area = try NCADecryptor.keyArea(header: header, decryptingWith: built.areaKey)
+        XCTAssertEqual(Array(area[0..<0x20]), built.sectionKey, "XTS key from the key area")
+
+        // 3. AES-XTS must round-trip the fixture's section.
+        let roundTripped = try AESXTS.decrypt(
+            built.sectionCiphertext, key: built.sectionKey, startSector: 0, order: .littleEndian
+        )
+        XCTAssertEqual(roundTripped, built.sectionPlaintext, "AES-XTS round trip of the section")
+
+        // 4. And the master hash must be over the region the FS header names.
+        let start = built.hashTableOffset
+        let end = built.hashTableOffset + built.hashTableSize
+        let region = Array(roundTripped[start..<end])
+        XCTAssertEqual(
+            Array(SHA256.hash(data: Data(region))), fsHeader.masterHash,
+            "SHA-256 of the hash-table region"
+        )
     }
 
     // MARK: - Helpers

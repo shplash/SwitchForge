@@ -72,6 +72,12 @@ struct NCAHeader {
     var signatureKeyGeneration: UInt8
     var rightsId: [UInt8]
     var sectionStartOffsets: [(start: UInt32, end: UInt32)]
+    /// Where this NCA begins inside the file it was read from. An NCA inside an
+    /// NSP starts after the PFS0 header, entry table and name table, so its own
+    /// section offsets are relative to *this*, not to the start of the file. A
+    /// reader that forgets it decrypts bytes from the middle of nowhere, and the
+    /// master hash is what catches it.
+    var baseOffset: UInt64
     /// The decrypted 0xC00-byte header. The section headers and the key area live
     /// in here. It holds no plaintext key: the key area inside it is still
     /// encrypted with the key area key.
@@ -149,6 +155,7 @@ struct NCAHeader {
             signatureKeyGeneration: h[0x221],
             rightsId: Array(h[0x230..<0x240]),
             sectionStartOffsets: sections,
+            baseOffset: offset,
             raw: h
         )
     }
@@ -159,11 +166,15 @@ struct NCAHeader {
     }
 
     /// Sections this NCA actually uses, as (index, start offset, byte length).
+    ///
+    /// The offsets are **absolute in the file the NCA was read from**, so a caller
+    /// holding one handle on the package can read them directly. The NCA's own
+    /// section table counts 0x200-byte blocks from the start of the NCA.
     var enabledSections: [(index: Int, offset: UInt64, length: UInt64)] {
         sectionStartOffsets.enumerated().compactMap { index, entry in
             guard entry.end > entry.start else { return nil }
-            let start = UInt64(entry.start) * 0x200
-            let end = UInt64(entry.end) * 0x200
+            let start = baseOffset + UInt64(entry.start) * 0x200
+            let end = baseOffset + UInt64(entry.end) * 0x200
             return (index, start, end - start)
         }
     }
