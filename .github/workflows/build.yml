@@ -108,6 +108,10 @@ jobs:
             exit 1
           fi
           echo "Testing on $destination"
+          # The output is captured and the failing assertions are echoed again at
+          # the end. A full xcodebuild log is thousands of lines, and a reader who
+          # only sees the tail of it otherwise gets "TEST FAILED" with no reason.
+          set +e
           xcodebuild \
             -project SwitchForge.xcodeproj \
             -scheme SwitchForge \
@@ -118,7 +122,16 @@ jobs:
             -test-timeouts-enabled YES \
             -default-test-execution-time-allowance 120 \
             CODE_SIGNING_ALLOWED=NO \
-            test
+            test 2>&1 | tee test-output.txt
+          status=${PIPESTATUS[0]}
+          set -e
+          if [ "$status" -ne 0 ]; then
+            echo
+            echo "===== failing assertions ====="
+            grep -E "error:|XCTAssert|XCTUnwrap|failed - " test-output.txt | sort -u | sed -n '1,80p' || true
+            echo "===== end of failing assertions ====="
+          fi
+          exit "$status"
 
       - name: Build the app
         run: |

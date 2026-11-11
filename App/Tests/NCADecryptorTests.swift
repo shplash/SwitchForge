@@ -34,7 +34,7 @@ final class NCADecryptorTests: XCTestCase {
         let reader = try FileRangeReader(url: url)
         defer { reader.close() }
 
-        let header = try NCAHeader.read(reader: reader, offset: 0, headerKey: built.headerKey)
+        let header = try NCAHeader.read(reader: reader, offset: built.ncaOffsetInNSP, headerKey: built.headerKey)
 
         XCTAssertEqual(header.magic, "NCA3")
         XCTAssertEqual(header.contentType, .program)
@@ -63,6 +63,7 @@ final class NCADecryptorTests: XCTestCase {
 
     func testTruncatedFileIsRejected() throws {
         let built = try SyntheticPackage.build(files: exeFSFiles)
+        // A raw NCA, not a container, so its header really is at offset 0.
         let url = directory.appendingPathComponent("short.nca")
         try Data(built.nca.prefix(0x500)).write(to: url)
         let reader = try FileRangeReader(url: url)
@@ -105,7 +106,7 @@ final class NCADecryptorTests: XCTestCase {
         let reader = try FileRangeReader(url: url)
         defer { reader.close() }
 
-        let header = try NCAHeader.read(reader: reader, offset: 0, headerKey: built.headerKey)
+        let header = try NCAHeader.read(reader: reader, offset: built.ncaOffsetInNSP, headerKey: built.headerKey)
         let area = try NCADecryptor.keyArea(header: header, decryptingWith: built.areaKey)
 
         XCTAssertEqual(area.count, 0x40)
@@ -121,7 +122,7 @@ final class NCADecryptorTests: XCTestCase {
         let reader = try FileRangeReader(url: url)
         defer { reader.close() }
 
-        let header = try NCAHeader.read(reader: reader, offset: 0, headerKey: built.headerKey)
+        let header = try NCAHeader.read(reader: reader, offset: built.ncaOffsetInNSP, headerKey: built.headerKey)
         let sectionHeader = NCADecryptor.sectionHeader(decryptedHeader: header.raw, index: 0)
         let candidates = NCADecryptor.sectionKeyCandidates(
             header: header, section: sectionHeader, ticket: nil, keys: try built.keySet()
@@ -142,7 +143,7 @@ final class NCADecryptorTests: XCTestCase {
         let reader = try FileRangeReader(url: url)
         defer { reader.close() }
 
-        let header = try NCAHeader.read(reader: reader, offset: 0, headerKey: built.headerKey)
+        let header = try NCAHeader.read(reader: reader, offset: built.ncaOffsetInNSP, headerKey: built.headerKey)
         let sectionHeader = NCADecryptor.sectionHeader(decryptedHeader: header.raw, index: 0)
         let keys = try built.keySet(omitting: ["key_area_key_application_00"])
         let candidates = NCADecryptor.sectionKeyCandidates(
@@ -300,7 +301,7 @@ final class NCADecryptorTests: XCTestCase {
         let reader = try FileRangeReader(url: url)
         defer { reader.close() }
 
-        let header = try NCAHeader.read(reader: reader, offset: 0, headerKey: built.headerKey)
+        let header = try NCAHeader.read(reader: reader, offset: built.ncaOffsetInNSP, headerKey: built.headerKey)
         let section = try XCTUnwrap(header.enabledSections.first { $0.index == 0 })
         let sectionHeader = NCADecryptor.sectionHeader(decryptedHeader: header.raw, index: 0)
 
@@ -335,7 +336,7 @@ final class NCADecryptorTests: XCTestCase {
         let reader = try FileRangeReader(url: url)
         defer { reader.close() }
 
-        let header = try NCAHeader.read(reader: reader, offset: 0, headerKey: built.headerKey)
+        let header = try NCAHeader.read(reader: reader, offset: built.ncaOffsetInNSP, headerKey: built.headerKey)
         let section = try XCTUnwrap(header.enabledSections.first { $0.index == 0 })
         let sectionHeader = NCADecryptor.sectionHeader(decryptedHeader: header.raw, index: 0)
 

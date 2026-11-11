@@ -44,6 +44,11 @@ enum SyntheticPackage {
         var pfs0Size: Int
         var blockSize: Int
         var ctrValue: UInt64
+        /// Where the NCA starts inside the NSP. A test that reads the NCA must
+        /// read from here, not from 0: offset 0 of the container is the PFS0
+        /// header, so reading there decrypts a container header as if it were an
+        /// NCA header.
+        var ncaOffsetInNSP: Int
         var files: [(name: String, bytes: [UInt8])]
         var mode: Mode
 
@@ -229,6 +234,11 @@ enum SyntheticPackage {
         }
         let nsp = makePFS0(files: members)
 
+        // The NCA is the first member, so it starts at the container's data area:
+        // header + entry table + name table.
+        let namesLength = members.reduce(0) { $0 + $1.name.utf8.count + 1 }
+        let ncaOffsetInNSP = 0x10 + members.count * 0x18 + namesLength
+
         return Built(
             nca: nca,
             nsp: nsp,
@@ -246,6 +256,7 @@ enum SyntheticPackage {
             pfs0Size: pfs0Size,
             blockSize: blockSize,
             ctrValue: ctrValue,
+            ncaOffsetInNSP: ncaOffsetInNSP,
             files: files,
             mode: mode
         )
