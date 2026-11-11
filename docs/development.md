@@ -68,19 +68,42 @@ a kill mid-stage cannot leave a half-written file that the next stage trusts.
 
 ## Testing
 
-There is no test target yet, which is a gap worth closing. The three testable
-units are:
+There is a unit test target, `SwitchForgeTests`, and CI runs it on a simulator
+before it builds for the device — in both the build and the release workflows.
 
-- `PackageInspector.inspect(url:)` — feed it synthetic headers (`PFS0` + count,
-  `HEAD` at 0x100, `NUP`, garbage, an empty file, a 2-byte file) and check the
-  kind and that no path crashes.
-- `KeyFileInspector.inspect(url:)` — feed it a real-shaped `prod.keys`, a file
-  with comments and blank lines, a file with no `=`, and a file with a high
-  `master_key_1c`. Check that the value side never appears in the summary.
-- `MetalCompiler.compile(source:)` — must run on a device or a simulator with
-  Metal; a deliberately broken source must return an error rather than a library.
+```sh
+xcodegen generate
+xcodebuild -project SwitchForge.xcodeproj -scheme SwitchForge \
+  -destination 'platform=iOS Simulator,name=iPhone 16' \
+  CODE_SIGNING_ALLOWED=NO test
+```
 
-`Scripts/check-sources.sh` runs the cheap structural checks the CI relies on.
+Nothing in the suite needs a game dump, `prod.keys` or a device.
+`App/Tests/Fixtures/SyntheticPackage.swift` builds an NSP holding one Program NCA
+from scratch — encrypted with the same primitives the reader decrypts with — so a
+passing test means the reader reproduced known plaintext, not that it returned
+without crashing. It can also produce the broken variants: a wrong master hash,
+a damaged data block, a truncated hash table, an unsupported hash type, an
+overstated section.
+
+What is covered:
+
+- `NCADecryptorTests` — the header and its key revision, the key area's four
+  entries, the ticket path for a rights-ID NCA, AES-XTS round trips and tweak
+  order, AES-CTR counters and carries, and every refusal: wrong key, damaged
+  ciphertext, damaged data, wrong or truncated hash table, out-of-range offsets,
+  an unsupported hash type, a section larger than the memory limit.
+- `ExeFSExtractorTests` — the stage end to end. Files on disk are compared with
+  what the fixture put in, the reported steps are checked for order, and every
+  refusal is checked to leave the output folder empty.
+
+Three units still have no tests, and should get them: `PackageInspector.inspect`,
+`KeyFileInspector.inspect` (asserting the value side never reaches the summary),
+and `MetalCompiler.compile` (which needs a device or a Metal-capable simulator).
+
+`Scripts/check-sources.sh` runs the cheap structural checks CI relies on: that the
+files exist, that the notices are bundled, that no game or key file is tracked,
+that the package layer never prints, and that every stage outcome carries a note.
 
 ## Style
 

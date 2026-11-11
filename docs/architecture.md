@@ -83,8 +83,10 @@ would show a progress bar creeping towards a finished IPA it will never produce.
    itself. *Works.*
 3. **extract** — decrypts section 0 of the Program NCA and writes its ExeFS
    modules to `Builds/<job>/extract/ExeFS`. The decryption is accepted only when
-   the section's own SHA-256 master hash matches, and the note names the key
-   derivation and cipher that worked. *Works for ExeFS; RomFS is not built.*
+   the section's own SHA-256 master hash matches, every data block then has to
+   match its entry in that hash table, and nothing is written before both pass;
+   each written file is read back and compared. The note names the key derivation
+   and cipher that worked. *Works for ExeFS; RomFS is not built.*
 4. **rewrite** — patch the Switch modules. *Blocked: upstream's rewriter and a
    game profile are not vendored.*
 5. **split** — find and translate shaders. *Blocked: needs upstream's splitter,

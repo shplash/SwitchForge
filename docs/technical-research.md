@@ -286,17 +286,41 @@ What it had to get right, and where each fact came from:
 
 That last row is what keeps the stage honest. The app does not report "extracted"
 because a decryption produced bytes; it reports it because the section's own hash
-matched, and the note names the derivation that produced the match. Where more
-than one derivation is plausible — the title key or the key area, either XTS byte
-order, either titlekek revision — all of them are offered as candidates and the
-hash picks the winner, rather than the code committing to a guess that cannot be
-tested in this repository.
+matched, and the note names the derivation that produced the match. Where more than
+one derivation is plausible — the title key or the key area, either XTS byte order,
+either titlekek revision — all of them are offered as candidates and the hash picks
+the winner, rather than the code committing to a guess that cannot be tested in this
+repository.
 
-What is left: RomFS (section 1) is a different filesystem. Its section starts with
-an IVFC hash table rather than a container, its header sits at the last IVFC
-level's offset, and an update's RomFS is not stored whole at all — it is a BKTR
-patch table over the base game's data. That is the next piece of work, and until
-it exists the extract stage says so in its own note.
+A master hash is not the end of it, and the first version of this code treated it as
+if it were. The master hash covers the section's **hash table**; the hash table is
+what covers the files, one SHA-256 per data block. hactool checks those separately
+(`nca_section_check_hash_table`), and so does this project now: every block is
+verified against its entry, a hash table too short for the data is rejected, every
+offset is bounds-checked with overflow-reporting arithmetic, and nothing is written
+until all of that passes. The files are then read back and compared. The stage
+reports each step on its own line, so "master hash verified" is never shown as "the
+files are correct".
+
+### 3.4 The next stage: RomFS, and why it is a separate job
+
+RomFS (section 1 of a Program NCA) is a different filesystem, and several of its
+rules differ from the PartitionFS path. The ones that matter most corrupt output
+silently if they are assumed rather than checked:
+
+| Fact | Source | Consequence |
+|---|---|---|
+| A RomFS section's HashData is an IVFC header (magic "IVFC"), not HierarchicalSha256Data | switchbrew, NCA § IntegrityMetaInfo; hactool `nca_process_ivfc_section` | The section starts with a hash table, and the RomFS header sits at the **last** IVFC level's offset, not at 0 |
+| IVFC has several levels; level 0's hash table is covered by the master hash, and level *i*'s hash table is level *i-1*'s data | hactool, same function | The levels have to be checked in order; passing level 0 alone proves nothing about the data |
+| The final partial block is **zero-padded to a full block before hashing** | hactool passes `full_block = 1` for IVFC and `0` for PFS0 | Reusing the PFS0 rule would fail the last block of every RomFS |
+| The RomFS header gives directory, file and data offsets, and both metadata tables are read whole | `romfs_hdr_t`; `nca_process_ivfc_section` | A 26 GB image needs the metadata cached and the file data streamed |
+| An update's RomFS is not stored whole: it is a BKTR patch table over the base game's data | switchbrew, NCA § RomFS Patching; hactool `nca_process_bktr_section` | An update cannot be extracted alone; it needs the base game's section as well |
+| Each BKTR subsection carries its own CTR value, so the counter restarts per subsection | switchbrew, NCA § RomFS Patching; hactool `nca_update_bktr_ctr` | That is what section crypto type 4 (AesCtrEx) means; one running counter decrypts to noise |
+
+The order of work is therefore: unpatched base-game RomFS first — IVFC levels, then
+the header, then the metadata tables, then the file data — with BKTR layering as a
+separate step afterwards. They are not the same job, and combining them would make
+a failure in either impossible to attribute.
 
 ## 4. Performance and device realities
 

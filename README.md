@@ -70,9 +70,12 @@ What works today, on a physical iPhone:
   key area keys those headers name are present. Values are never stored, logged or
   exported.
 - **Extracting ExeFS.** Section 0 of the Program NCA is decrypted and its modules
-  written to the build folder. The result is not assumed: the section's own
-  SHA-256 master hash has to match before a single file is written, and the note
-  names the key derivation and cipher that produced the match.
+  written to the build folder. The result is not assumed at any step: the section's
+  master hash has to match, then every data block has to match its own SHA-256 in
+  the section's hash table, and only then is anything written — after which each
+  file is read back and compared. The stage's note names the key derivation and
+  cipher that worked, and reports those steps separately, so a verified master hash
+  is never presented as verified files.
 - **Compiling Metal on the device.** `MTLDevice.makeLibrary(source:options:)`
   compiles a small built-in MSL program, lists its functions and builds a compute
   pipeline from it, reporting the time in milliseconds.

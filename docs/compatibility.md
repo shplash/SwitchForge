@@ -11,8 +11,8 @@ project.
 | Read package headers (NSP, XCI, NSZ, XCZ, NUP) | **Works** | NSZ and XCZ are reported as NSP and XCI respectively, because their headers are unchanged; telling them apart needs a member read |
 | Summarise `prod.keys` | **Works** | — |
 | Check keys against a package | **Works** | A key file can only be proven against real content, so this needs a package imported first |
-| Decrypt ExeFS (Program NCA section 0) | **Works, not yet run against a real dump** | — |
-| Decrypt RomFS (Program NCA section 1) | Not built | Its IVFC/RomFS header, and for updates the BKTR patch table |
+| Decrypt ExeFS (Program NCA section 0) | **Works, not yet run against a real dump** | — ; every data block is verified against the section's hash table before anything is written |
+| Decrypt RomFS (Program NCA section 1) | Not built | Its IVFC hash levels and RomFS header; researched in `technical-research.md` § 3.4, not implemented |
 | Read an XCI game card image | Not built | Following the root HFS0 to the secure partition |
 | Rewrite modules | Not built | Upstream's rewriter plus a game profile |
 | Split and translate shaders | Not built | Upstream's splitter, the Ryujinx translator, SPIRV-Cross |
@@ -41,8 +41,10 @@ on older hardware would produce something the game cannot run on.
   produced. For the Metal stage that means: a library came back, its functions
   were listed, a pipeline was built from the kernel, and the time was recorded.
   For extraction it means: the section decrypted, its own SHA-256 master hash
-  matched the one in its FS header, and the files were written and listed. A
-  decryption that produces bytes but no matching hash is reported as a failure.
+  matched the one in its FS header, every data block matched its entry in that
+  hash table, the files were written, and each one was read back and compared. A
+  decryption that produces bytes but fails any of those is reported as a failure,
+  and nothing is left in the output folder.
 - **Blocked** means the code returns a reason instead of an output. The build
   stops there rather than continuing to a stage that would read the missing
   output.
