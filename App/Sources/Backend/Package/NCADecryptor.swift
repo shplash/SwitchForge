@@ -1,0 +1,450 @@
+import Foundation
+import CryptoKit
+
+/// The chain that turns an encrypted NCA section into readable files.
+///
+/// Nothing here assumes it got a step right. Each way of deriving a section key is
+/// offered as a *candidate*, and the section itself decides which one is true: a
+/// PartitionFS section carries a SHA-256 master hash over its own hash table
+/// (switchbrew, NCA § HierarchicalSha256Data; hactool checks the same thing in
+/// `nca_section_check_external_hash_table`), so only the correct key, cipher and
+/// counter can reproduce it. A wrong guess produces a mismatch, never
+/// plausible-looking rubbish — which is the difference between "recognised" and
+/// "extracted" that this project has to keep visible.
+enum NCADecryptor {
+
+    enum Error: LocalizedError {
+        case noTicket(String)
+        case unsupportedTitleKeyType(UInt8)
+        case missingKeys([String])
+        case unsupported(String)
+        case sectionMissing(Int)
+        case sectionTooLarge(UInt64, UInt64)
+        case noCandidateVerified(tried: [String], sectionIndex: Int)
+        case notAPFS0(String)
+
+        var errorDescription: String? {
+            switch self {
+            case .noTicket(let why):
+                return "The title key cannot be derived: \(why)"
+            case .unsupportedTitleKeyType(let type):
+                return "The ticket's title key type is \(type). Only common tickets (type 0) can be read "
+                    + "without console-unique keys, and this project does not hold those."
+            case .missingKeys(let names):
+                return "The keys this NCA needs are not in the key file: \(names.joined(separator: ", "))."
+            case .unsupported(let why):
+                return why
+            case .sectionMissing(let index):
+                return "This NCA has no section \(index), so there is nothing there to read."
+            case .sectionTooLarge(let size, let cap):
+                return "The section is \(ByteText.string(Int64(clamping: size))) and this reader holds at most "
+                    + "\(ByteText.string(Int64(clamping: cap))) in memory at once. Nothing was written."
+            case .noCandidateVerified(let tried, let index):
+                let shown = tried.prefix(6).joined(separator: "; ")
+                return "Section \(index) did not decrypt: none of \(tried.count) key, cipher and tweak "
+                    + "combination(s) reproduced the section's own SHA-256 master hash, so nothing was written. "
+                    + "Tried \(shown)\(tried.count > 6 ? "; …" : "")."
+            case .notAPFS0(let why):
+                return "The decrypted section is not the filesystem it claimed to hold: \(why)"
+            }
+        }
+    }
+
+    /// A ticket's rights ID and its still-encrypted title key.
+    struct Ticket {
+        var rightsID: String
+        var encryptedTitleKey: [UInt8]
+        var masterKeyRevision: Int
+    }
+
+    /// One way of deriving a section key, with a label for the build log.
+    ///
+    /// The key length decides the cipher: 32 bytes is an AES-XTS key, 16 bytes is
+    /// an AES-CTR key. Labels name keys, never values.
+    struct KeyCandidate {
+        var label: String
+        var key: [UInt8]
+    }
+
+    /// The parts of a section's FS header (switchbrew, NCA § FsHeader) this reader
+    /// uses. A section header starts at 0x400 + index × 0x200 in the decrypted
+    /// NCA header.
+    struct SectionHeader {
+        var fsType: UInt8           // +0x2: 0 = RomFS, 1 = PartitionFS
+        var hashType: UInt8         // +0x3
+        var encryptionType: UInt8   // +0x4: 0 Auto, 1 None, 2 AesXts, 3 AesCtr, 4 AesCtrEx
+        var ctrValue: UInt64        // +0x140, the top half of a CTR section's counter
+        var masterHash: [UInt8]     // HierarchicalSha256Data +0x0
+        var hashTableOffset: UInt64 // +0x28
+        var hashTableSize: UInt64   // +0x30
+        var pfs0Offset: UInt64      // +0x38
+        var pfs0Size: UInt64        // +0x40
+
+        var fsTypeLabel: String {
+            switch fsType {
+            case 0: return "RomFS"
+            case 1: return "PartitionFS"
+            default: return "filesystem type \(fsType)"
+            }
+        }
+
+        var encryptionLabel: String {
+            switch encryptionType {
+            case 0: return "Auto"
+            case 1: return "no encryption"
+            case 2: return "AES-XTS"
+            case 3: return "AES-CTR"
+            case 4: return "AES-CTR-EX"
+            case 5: return "AES-CTR skip-layer-hash"
+            case 6: return "AES-CTR-EX skip-layer-hash"
+            default: return "encryption type \(encryptionType)"
+            }
+        }
+    }
+
+    /// A section that decrypted and then proved itself.
+    struct DecryptedSection {
+        var bytes: [UInt8]
+        var keyLabel: String
+        var cipher: String
+        var declaredEncryption: String
+        var header: SectionHeader
+    }
+
+    // MARK: - The FS header
+
+    /// Reads section `index`'s FS header out of the decrypted NCA header.
+    static func sectionHeader(decryptedHeader: [UInt8], index: Int) -> SectionHeader {
+        let base = 0x400 + index * 0x200
+        guard decryptedHeader.count >= base + 0x200 else {
+            return SectionHeader(fsType: 0, hashType: 0, encryptionType: 0, ctrValue: 0,
+                                 masterHash: [], hashTableOffset: 0, hashTableSize: 0,
+                                 pfs0Offset: 0, pfs0Size: 0)
+        }
+        return SectionHeader(
+            fsType: decryptedHeader[base + 0x2],
+            hashType: decryptedHeader[base + 0x3],
+            encryptionType: decryptedHeader[base + 0x4],
+            ctrValue: PFS0.readU64(decryptedHeader, base + 0x140),
+            masterHash: Array(decryptedHeader[(base + 0x8)..<(base + 0x28)]),
+            hashTableOffset: PFS0.readU64(decryptedHeader, base + 0x30),
+            hashTableSize: PFS0.readU64(decryptedHeader, base + 0x38),
+            pfs0Offset: PFS0.readU64(decryptedHeader, base + 0x40),
+            pfs0Size: PFS0.readU64(decryptedHeader, base + 0x48)
+        )
+    }
+
+    // MARK: - Keys
+
+    /// The 0x40-byte key area at header +0x300, decrypted with AES-ECB.
+    ///
+    /// It is four 16-byte entries. An NCA's XTS section uses entries 0 and 1 as
+    /// its 32-byte key, and its CTR section uses entry 2 — the layout hactool's
+    /// `nca.c` relies on, and the reason a Program NCA's 0x40-byte area is
+    /// exactly enough for one RomFS section and one ExeFS section.
+    static func keyArea(header: NCAHeader, decryptingWith key: [UInt8]) throws -> [UInt8] {
+        guard header.raw.count >= 0x340 else {
+            throw Error.missingKeys(["the NCA key area at 0x300"])
+        }
+        var out = [UInt8]()
+        out.reserveCapacity(0x40)
+        for i in 0..<4 {
+            let start = 0x300 + i * 0x10
+            out.append(contentsOf: try AESXTS.ECB.decryptBlock(Array(header.raw[start..<(start + 0x10)]), key: key))
+        }
+        return out
+    }
+
+    /// Parses a common ticket and recovers its still-encrypted title key.
+    ///
+    /// The ticket data does not start at a fixed offset: it follows a signature
+    /// whose length depends on the signature type, padded to 0x40. Rather than
+    /// trust a table that cannot be checked here, the offset is found by matching
+    /// the 16-byte rights ID the NCA header already gave us — a 128-bit match that
+    /// no wrong offset produces by accident.
+    static func ticket(from bytes: [UInt8], expectedRightsID: [UInt8]) throws -> Ticket {
+        guard expectedRightsID.count == 16, expectedRightsID.contains(where: { $0 != 0 }) else {
+            throw Error.noTicket("this NCA has no rights ID to look a ticket up by")
+        }
+        let rightsID = expectedRightsID.map { String(format: "%02x", $0) }.joined()
+
+        for dataOffset in ticketDataOffsets(signatureType: PFS0.readU32(bytes, 0)) {
+            let rightsAt = dataOffset + 0x160
+            guard rightsAt + 0x10 <= bytes.count else { continue }
+            guard Array(bytes[rightsAt..<(rightsAt + 0x10)]) == expectedRightsID else { continue }
+
+            let titleKeyType = bytes[dataOffset + 0x141]
+            guard titleKeyType == 0 else { throw Error.unsupportedTitleKeyType(titleKeyType) }
+
+            return Ticket(
+                rightsID: rightsID,
+                encryptedTitleKey: Array(bytes[(dataOffset + 0x40)..<(dataOffset + 0x50)]),
+                masterKeyRevision: Int(bytes[dataOffset + 0x145])
+            )
+        }
+        throw Error.noTicket("no ticket in this package carries rights ID \(rightsID)")
+    }
+
+    /// Where a ticket's data can start, given its signature type.
+    ///
+    /// The signature lengths come from switchbrew (Ticket); the data follows it,
+    /// aligned to 0x40. The other offsets are offered too because the rights ID
+    /// match decides, not this table.
+    private static func ticketDataOffsets(signatureType: UInt32) -> [Int] {
+        let signatureLength: Int
+        switch signatureType {
+        case 0x010000, 0x010001, 0x010004, 0x010005: signatureLength = 0x200   // RSA-2048-PSS
+        case 0x010002, 0x010003: signatureLength = 0x100                        // RSA-1024-PSS
+        case 0x010006: signatureLength = 0x3C                                   // ECDSA-224
+        default: signatureLength = 0x200
+        }
+        let aligned = (0x4 + signatureLength + 0x3F) & ~0x3F
+        var offsets = [aligned]
+        for other in [0x40, 0x80, 0x140, 0x200, 0x240, 0x400] where other != aligned {
+            offsets.append(other)
+        }
+        return offsets
+    }
+
+    /// The title key, decrypted with `titlekek_<rev>` (AES-ECB).
+    ///
+    /// Which revision's titlekek applies is not worth guessing: hactool uses the
+    /// NCA's own master key revision, while the ticket carries one as well, and
+    /// they can differ. Both are offered and the master hash decides.
+    static func titleKeyCandidates(ticket: Ticket, header: NCAHeader, keys: KeySet) -> [KeyCandidate] {
+        var seen = Set<Int>()
+        var out: [KeyCandidate] = []
+        for revision in [ticket.masterKeyRevision, header.masterKeyRevision] where seen.insert(revision).inserted {
+            let name = String(format: "titlekek_%02x", revision)
+            guard let kek = keys.key(name) else { continue }
+            guard let titleKey = try? AESXTS.ECB.decryptBlock(ticket.encryptedTitleKey, key: kek) else { continue }
+            out.append(KeyCandidate(label: "the ticket's title key (via \(name))", key: titleKey))
+        }
+        return out
+    }
+
+    /// Every way this NCA's section key can plausibly be derived, with the cipher
+    /// the section declares tried first.
+    static func sectionKeyCandidates(
+        header: NCAHeader,
+        section: SectionHeader,
+        ticket: Ticket?,
+        keys: KeySet
+    ) -> [KeyCandidate] {
+        var xts: [KeyCandidate] = []
+        var ctr: [KeyCandidate] = []
+
+        // 1. A rights-ID NCA is covered by a ticket, and hactool's `nca.c` uses
+        //    the decrypted title key directly as the section key.
+        if let ticket {
+            ctr.append(contentsOf: titleKeyCandidates(ticket: ticket, header: header, keys: keys))
+        }
+
+        // 2. The key area, decrypted with key_area_key_<area>_<rev>.
+        let areaName = ["application", "ocean", "system"][min(Int(header.keyAreaEncryptionKeyIndex), 2)]
+        let revisionName = String(format: "%02x", header.masterKeyRevision)
+        if let areaKey = keys.keyAreaKey(area: Int(header.keyAreaEncryptionKeyIndex), revision: header.masterKeyRevision),
+           let area = try? keyArea(header: header, decryptingWith: areaKey), area.count >= 0x30 {
+            xts.append(KeyCandidate(
+                label: "key_area_key_\(areaName)_\(revisionName), XTS entries 0+1",
+                key: Array(area[0x00..<0x20])
+            ))
+            ctr.append(KeyCandidate(
+                label: "key_area_key_\(areaName)_\(revisionName), CTR entry 2",
+                key: Array(area[0x20..<0x30])
+            ))
+        }
+
+        // 3. The key area decrypted with the title key instead: the other way a
+        //    rights-ID NCA's key area can be wrapped.
+        if let ticket {
+            for titleKey in titleKeyCandidates(ticket: ticket, header: header, keys: keys) {
+                guard let area = try? keyArea(header: header, decryptingWith: titleKey.key), area.count >= 0x30 else { continue }
+                xts.append(KeyCandidate(
+                    label: "\(titleKey.label) → key area, XTS entries 0+1",
+                    key: Array(area[0x00..<0x20])
+                ))
+                ctr.append(KeyCandidate(
+                    label: "\(titleKey.label) → key area, CTR entry 2",
+                    key: Array(area[0x20..<0x30])
+                ))
+            }
+        }
+
+        // The FS header's own encryption type decides the order. It is only a
+        // hint: the master hash is what accepts a candidate.
+        return section.encryptionType == 2 ? xts + ctr : ctr + xts
+    }
+
+    // MARK: - Sections
+
+    /// Decrypts a section and proves it against its own master hash.
+    ///
+    /// Each candidate is tried on a probe that covers the hash table, and only the
+    /// winner is asked for the whole section, so a wrong candidate costs kilobytes
+    /// rather than megabytes. Nothing is returned unless the hash matched.
+    static func decryptSection(
+        reader: FileRangeReader,
+        section: (index: Int, offset: UInt64, length: UInt64),
+        sectionHeader: SectionHeader,
+        candidates: [KeyCandidate],
+        limit: Int
+    ) throws -> DecryptedSection {
+        guard section.length > 0 else { throw Error.sectionMissing(section.index) }
+        let cap = UInt64(max(limit, 0))
+        guard section.length <= cap else { throw Error.sectionTooLarge(section.length, cap) }
+        let length = Int(section.length)
+
+        guard !candidates.isEmpty else {
+            throw Error.missingKeys(["a key that opens section \(section.index)"])
+        }
+
+        // The probe has to reach the end of the hash table, and AES-XTS needs whole
+        // 0x200-byte sectors.
+        let tableEnd = sectionHeader.hashTableOffset.addingReportingOverflow(sectionHeader.hashTableSize)
+        let wanted = tableEnd.overflow ? UInt64(length) : tableEnd.partialValue
+        let probeTarget = max(0x1000, Int(min(UInt64(length), wanted)))
+        let probe = min(length, (probeTarget + 0x1FF) & ~0x1FF)
+
+        let encryptedProbe = try reader.read(section.offset, probe)
+        guard encryptedProbe.count == probe else {
+            throw Error.unsupported("Section \(section.index) runs past the end of the file.")
+        }
+
+        var tried: [String] = []
+        for candidate in candidates {
+            let isXTS = candidate.key.count == 32
+            // The Switch's XTS tweak byte order is documented as reversed; rather
+            // than trust that, both orders are candidates and the hash decides.
+            let orders: [AESXTS.TweakOrder] = isXTS ? AESXTS.TweakOrder.allCases : [.littleEndian]
+            for order in orders {
+                let cipher = isXTS ? "AES-XTS (\(order.rawValue) tweak)" : "AES-CTR"
+                tried.append("\(candidate.label) with \(cipher)")
+
+                guard let plain = try? decrypt(
+                    encryptedProbe,
+                    key: candidate.key,
+                    header: sectionHeader,
+                    sectionStart: section.offset,
+                    chunkStart: section.offset,
+                    order: order
+                ) else { continue }
+                guard verify(plain, header: sectionHeader) else { continue }
+
+                // Proven. Only now is the rest of the section worth decrypting.
+                var bytes = plain
+                if length > probe {
+                    let rest = try reader.read(section.offset + UInt64(probe), length - probe)
+                    guard rest.count == length - probe,
+                          let restPlain = try? decrypt(
+                            rest,
+                            key: candidate.key,
+                            header: sectionHeader,
+                            sectionStart: section.offset,
+                            chunkStart: section.offset + UInt64(probe),
+                            order: order
+                          )
+                    else {
+                        throw Error.unsupported("Section \(section.index) could not be read past byte \(probe).")
+                    }
+                    bytes.append(contentsOf: restPlain)
+                }
+
+                return DecryptedSection(
+                    bytes: bytes,
+                    keyLabel: candidate.label,
+                    cipher: cipher,
+                    declaredEncryption: sectionHeader.encryptionLabel,
+                    header: sectionHeader
+                )
+            }
+        }
+
+        throw Error.noCandidateVerified(tried: tried, sectionIndex: section.index)
+    }
+
+    /// Decrypts one chunk of a section.
+    private static func decrypt(
+        _ data: [UInt8],
+        key: [UInt8],
+        header: SectionHeader,
+        sectionStart: UInt64,
+        chunkStart: UInt64,
+        order: AESXTS.TweakOrder
+    ) throws -> [UInt8] {
+        if key.count == 32 {
+            // AES-XTS: the tweak counts 0x200-byte sectors from the section start.
+            let sector = (chunkStart - sectionStart) / 0x200
+            return try AESXTS.decrypt(data, key: key, startSector: sector, order: order)
+        }
+
+        // AES-CTR: the counter's top half is the FS header's own 8 bytes and its
+        // bottom half the chunk's absolute offset in 16-byte blocks.
+        var counter = [UInt8](repeating: 0, count: 16)
+        for i in 0..<8 { counter[i] = UInt8(truncatingIfNeeded: header.ctrValue >> (8 * UInt64(7 - i))) }
+        let block = chunkStart / 16
+        for i in 0..<8 { counter[8 + i] = UInt8(truncatingIfNeeded: block >> (8 * UInt64(7 - i))) }
+        return try AESCTR.decrypt(data, key: key, counter: counter)
+    }
+
+    /// Whether a decrypted section reproduces its own master hash.
+    ///
+    /// For a PartitionFS section the FS header carries a HierarchicalSha256Data
+    /// whose master hash is the SHA-256 of the hash-table region. A RomFS section
+    /// carries an IVFC header instead and is not covered yet, so it reports `false`
+    /// rather than claiming a match it did not make.
+    private static func verify(_ plain: [UInt8], header: SectionHeader) -> Bool {
+        guard header.fsType == 1 else { return false }
+        guard header.masterHash.count == 0x20 else { return false }
+        guard header.hashTableOffset < UInt64(plain.count),
+              header.hashTableSize > 0,
+              header.hashTableSize <= UInt64(plain.count) else { return false }
+        let start = Int(header.hashTableOffset)
+        let size = Int(header.hashTableSize)
+        guard start + size <= plain.count else { return false }
+        return Array(SHA256.hash(data: Data(plain[start..<(start + size)]))) == header.masterHash
+    }
+
+    // MARK: - Reading what a section holds
+
+    /// Reads the PFS0 that lives inside a decrypted PartitionFS section.
+    ///
+    /// The section does not begin with the PFS0: it begins with the hash table the
+    /// master hash covers, and the PFS0 starts at the offset its FS header gives
+    /// (switchbrew, NCA § PFS0). Reading a container from offset 0 would take the
+    /// hash table for a header.
+    static func pfs0(in section: DecryptedSection) throws -> (container: PFS0, offset: Int) {
+        let offset = section.header.pfs0Offset
+        guard offset < UInt64(section.bytes.count) else {
+            throw Error.notAPFS0(
+                "its PFS0 offset \(offset) is past the end of the \(section.bytes.count)-byte section"
+            )
+        }
+        let start = Int(offset)
+        let container: PFS0
+        do {
+            container = try PFS0.read { relative, count in
+                let begin = start + Int(relative)
+                guard begin >= start, begin <= section.bytes.count else { return [] }
+                let end = min(section.bytes.count, begin + count)
+                return Array(section.bytes[begin..<end])
+            }
+        } catch {
+            throw Error.notAPFS0(error.localizedDescription)
+        }
+        return (container, start)
+    }
+
+    /// One PFS0 entry's bytes, from within the decrypted section.
+    static func bytes(of entry: PFS0.Entry, in section: DecryptedSection, pfs0Offset: Int) throws -> [UInt8] {
+        guard entry.size <= UInt64(Int.max) else {
+            throw Error.notAPFS0("the entry \(entry.name) claims an impossible size")
+        }
+        let start = pfs0Offset + Int(entry.absoluteOffset)
+        let end = start + Int(entry.size)
+        guard start <= section.bytes.count, end <= section.bytes.count, end >= start else {
+            throw Error.notAPFS0("the entry \(entry.name) runs past the end of the section")
+        }
+        return Array(section.bytes[start..<end])
+    }
+}

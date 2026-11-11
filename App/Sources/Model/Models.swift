@@ -154,7 +154,7 @@ enum StageCatalog {
             return [
                 BuildStage(id: "import", title: "Read game files", detail: "Check the containers' headers, list their contents and total the sizes."),
                 BuildStage(id: "keys", title: "Check keys", detail: "Confirm the supplied prod.keys opens the newest key generation the game needs."),
-                BuildStage(id: "extract", title: "Extract code and data", detail: "Decrypt the NCAs and write the ExeFS modules and the RomFS image."),
+                BuildStage(id: "extract", title: "Extract game modules", detail: "Decrypt the Program NCA's ExeFS, check it against the section's own hash and write its modules out."),
                 BuildStage(id: "rewrite", title: "Rewrite game modules", detail: "Patch the Switch modules so they run on the host in place of Horizon."),
                 BuildStage(id: "split", title: "Split and translate shaders", detail: "Find every shader program and translate its GPU code to SPIR-V, then to MSL."),
                 BuildStage(id: "metal", title: "Compile Metal libraries", detail: "Compile each MSL source into a Metal library on the device."),

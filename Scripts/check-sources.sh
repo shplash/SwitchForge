@@ -74,10 +74,21 @@ echo
 echo "Every stage must report an outcome rather than assume success"
 stages=$(grep -c 'case "' App/Sources/Backend/BuildPipeline.swift || true)
 [ "$stages" -ge 8 ] && ok "$stages stage cases wired" || bad "only $stages stage cases found"
-if grep -n 'return .done(' App/Sources/Backend/BuildPipeline.swift | grep -vi 'done("' >/dev/null; then
-  bad "a .done outcome has no note saying what it produced"
-else
+# A .done note may sit on the same line or on the next one, which is how the
+# longer ones are written. Grepping for `done("` alone reports those as missing.
+missing_notes=$(awk '
+  /return \.done\(/ {
+    if ($0 ~ /"/) next
+    getline nxt
+    if (nxt ~ /^[[:space:]]*"/) next
+    count++
+  }
+  END { print count + 0 }
+' App/Sources/Backend/BuildPipeline.swift)
+if [ "$missing_notes" -eq 0 ]; then
   ok "every .done carries a note"
+else
+  bad "$missing_notes .done outcome(s) have no note saying what they produced"
 fi
 
 echo

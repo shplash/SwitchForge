@@ -215,7 +215,8 @@ final class AppModel: ObservableObject {
             layout: layout,
             game: game,
             keySummary: keySummary,
-            kind: kind
+            kind: kind,
+            jobID: jobID
         )
 
         var blocked: String?
