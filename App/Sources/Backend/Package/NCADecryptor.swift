@@ -583,9 +583,17 @@ enum NCADecryptor {
     }
 
     /// One PFS0 entry's bytes, from within the decrypted section.
+    ///
+    /// Both the offset and the size are bounded by the section's length *before*
+    /// they are turned into `Int`, so a corrupt container claiming an 8-exabyte
+    /// offset is refused rather than trapping the app on conversion.
     static func bytes(of entry: PFS0.Entry, in section: DecryptedSection, pfs0Offset: Int) throws -> [UInt8] {
-        guard entry.size <= UInt64(Int.max) else {
-            throw Error.notAPFS0("the entry \(entry.name) claims an impossible size")
+        let limit = UInt64(section.bytes.count)
+        guard entry.absoluteOffset <= limit, entry.size <= limit else {
+            throw Error.notAPFS0(
+                "the entry \(entry.name) (offset \(entry.absoluteOffset), size \(entry.size)) is not inside the "
+                    + "\(section.bytes.count)-byte section"
+            )
         }
         let start = pfs0Offset + Int(entry.absoluteOffset)
         let end = start + Int(entry.size)
