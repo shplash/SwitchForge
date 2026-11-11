@@ -92,7 +92,7 @@ final class NCADecryptorTests: XCTestCase {
                 keyGenerationOld: old, keyAreaEncryptionKeyIndex: 0, contentSize: 0,
                 programId: 0, contentIndex: 0, keyGeneration: new, signatureKeyGeneration: signature,
                 rightsId: [UInt8](repeating: 0, count: 16),
-                sectionStartOffsets: [], raw: []
+                sectionStartOffsets: [], baseOffset: 0, raw: []
             )
         }
         // KeyGeneration is always MasterKeyVersion + 1 (switchbrew), so a header
