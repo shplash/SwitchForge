@@ -1,0 +1,8 @@
+# The build pipeline hashes source bytes, so nothing may be converted on checkout.
+* text=auto eol=lf
+
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.ipa binary
+*.metallib binary

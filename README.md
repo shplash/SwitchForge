@@ -1,0 +1,158 @@
+<h1 align="center">SwitchForge</h1>
+
+<p align="center">
+  Turn your own Nintendo Switch dumps into installable IPAs, on the iPhone itself
+</p>
+
+<p align="center">
+  <a href="https://github.com/shplash/SwitchForge/stargazers">
+    <img src="https://img.shields.io/github/stars/shplash/SwitchForge?style=for-the-badge&label=stars&color=729864">
+  </a>
+
+  <br>
+
+  <a href="https://github.com/shplash/SwitchForge/releases/latest">
+    <img src="https://img.shields.io/github/v/release/shplash/SwitchForge?style=for-the-badge&label=release&color=0A84FF">
+  </a>
+
+  <a href="https://github.com/shplash/SwitchForge/releases/latest">
+    <img src="https://img.shields.io/badge/Download-IPA-0A84FF?style=for-the-badge">
+  </a>
+
+  <br>
+
+  <a href="https://github.com/shplash/SwitchForge/issues">
+    <img src="https://img.shields.io/github/issues/shplash/SwitchForge?style=for-the-badge&label=open%20issues&color=6E7681">
+  </a>
+</p>
+
+<p align="center">
+  If you find SwitchForge interesting, a GitHub star is always appreciated.
+</p>
+
+> **Status: research prototype.** Three stages work. The rest say exactly what
+> they are missing, and the build stops there. This app does not yet produce an
+> IPA, and it will not pretend to. Read [Status](#status) before installing it.
+
+## What it is
+
+An iPhone and iPad app that is meant to take a Nintendo Switch game dump and
+produce an unsigned IPA, using only the phone. No Mac, no PC, no build server, no
+cloud conversion.
+
+It builds on [nxnative](https://github.com/seedds/nxnative), which already
+converts Switch games into iOS apps — but only from a Mac with Xcode, or from a
+PC with a Linux runtime and Apple's Windows Metal compiler under Wine. SwitchForge
+exists to ask whether the same pipeline can run with the phone as the build
+machine, and to find out honestly where that stops.
+
+Nothing from any game is in this repository, and the project is not affiliated
+with Nintendo or Apple.
+
+## Status
+
+What works today, on a physical iPhone:
+
+- **Reading game files.** Each package is identified by its own header — `PFS0`
+  for NSP and NSZ, `HEAD` at 0x100 for XCI and XCZ, `NUP` for Switch 2
+  containers — and its size is reported. A file whose header is not recognised is
+  reported as unrecognised, never guessed at.
+- **Checking `prod.keys`.** Only the key *names* are read and stored. The summary
+  reports the count and the highest `master_key_XX` generation, which is what
+  decides whether a given game can be decrypted. Values are never stored, logged
+  or exported.
+- **Compiling Metal on the device.** `MTLDevice.makeLibrary(source:options:)`
+  compiles a small built-in MSL program, lists its functions and builds a compute
+  pipeline from it, reporting the time in milliseconds.
+
+What does not work, and why — the build stops at the first of these:
+
+- **Extraction.** Needs a native NCA reader. nxnative uses LibHac through a .NET
+  NativeAOT binary.
+- **Module rewriting.** Upstream's rewriter, plus a per-game profile.
+- **Shader splitting and translation.** Upstream's splitter, Ryujinx's
+  translator and SPIRV-Cross.
+- **Linking the app executable.** The blocker: iOS ships no linker and no
+  iPhoneOS SDK, and both cannot be redistributed. This is written up in
+  [docs/technical-research.md](docs/technical-research.md).
+- **Packaging and signing the IPA.** Trivial once the linker works; pointless
+  before.
+
+The app's build screen lists every stage with its outcome, and a blocked stage
+names the missing component. There is no progress bar that creeps towards an IPA
+that will not be produced.
+
+## Install
+
+1. Open the [latest release](https://github.com/shplash/SwitchForge/releases/latest)
+   and download the IPA.
+2. Install it with a sideloading tool that signs for your device.
+
+Use:
+- SideStore
+- AltStore
+- Feather
+- LiveContainer
+- Trollstar
+- etc
+
+## Requirements
+
+- iOS 16 or newer
+- An ARM64 device with Metal. A **physical iPhone**, not a simulator: the Metal
+  compiler and the file access this app depends on are device features.
+- Your own legally obtained game dump and your own `prod.keys`. This app never
+  supplies them, and issues asking for them will be closed.
+
+## How it is put together
+
+```
+App/Sources/
+  Model/      library, storage, build orchestration
+  Backend/    package inspection, key inspection, Metal compilation, the stages
+  Views/      SwiftUI
+docs/
+  technical-research.md   what was inspected, measured and found
+  architecture.md         how the stages fit together
+  toolchain.md            what an on-device build needs, and what is missing
+  compatibility.md        per-stage state, and what "works" means here
+  modshelf-conventions.md the release conventions this project follows
+```
+
+The UI talks to `BuildPipeline` and nothing else, so the execution backend can be
+replaced without touching a screen. Every stage either produces its output or
+reports why it cannot.
+
+## Building
+
+On a Mac with Xcode 16 or later and XcodeGen:
+
+```sh
+brew install xcodegen
+xcodegen generate
+open SwitchForge.xcodeproj
+```
+
+The Xcode project is generated from `project.yml` and never committed. The CI
+builds it unsigned and packages an IPA, exactly as described in
+[docs/modshelf-conventions.md](docs/modshelf-conventions.md).
+
+## Notes & Licensing
+
+Nintendo Switch is a trademark of Nintendo. SwitchForge is not made by, endorsed
+by or affiliated with Nintendo. Apple, iPhone and iPad are trademarks of Apple
+Inc. SwitchForge is not affiliated with Apple.
+
+SwitchForge is licensed under [GPL-3.0](LICENSE).
+
+It is designed to incorporate code from [nxnative](https://github.com/seedds/nxnative)
+(MIT) and, through it, work by Ryujinx (MIT), LibHac (MIT), SPIRV-Cross
+(Apache-2.0) and others. None of that code is in this repository yet; when it is,
+its notices will be recorded here and in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+Apple's iPhoneOS SDK and Metal Developer Tools are Apple's, are not part of this
+repository, and are not redistributed by it.
+
+This project contains no games, no game files, no keys and no firmware. You must
+supply files you dumped yourself from hardware and software you legally own.
