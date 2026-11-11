@@ -89,7 +89,9 @@ final class NCADecryptorTests: XCTestCase {
                 sectionStartOffsets: [], raw: []
             )
         }
-        XCTAssertEqual(header(old: 0x0C, new: 0x0D, signature: 0x03).masterKeyRevision, 0x0B)
+        // KeyGeneration is always MasterKeyVersion + 1 (switchbrew), so a header
+        // whose two crypto fields say 0x0C and 0x0D needs revision 0x0C.
+        XCTAssertEqual(header(old: 0x0C, new: 0x0D, signature: 0x03).masterKeyRevision, 0x0C)
         // Both fields 0 or 1 mean revision 0, never negative.
         XCTAssertEqual(header(old: 0, new: 1, signature: 0).masterKeyRevision, 0)
         // The larger of the two crypto fields wins, as hactool does it.
