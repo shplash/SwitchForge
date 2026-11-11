@@ -49,13 +49,20 @@ enum SyntheticPackage {
         var mode: Mode
 
         /// A `prod.keys` file in the format `KeySet` reads.
+        ///
+        /// `hex` is written out with its type because a nested type cannot call an
+        /// enclosing type's static method unqualified.
         func keyText(omitting: [String] = []) -> String {
             var lines: [String] = []
-            if !omitting.contains("header_key") { lines.append("header_key = \(hex(headerKey))") }
-            if !omitting.contains("key_area_key_application_00") {
-                lines.append("key_area_key_application_00 = \(hex(areaKey))")
+            if !omitting.contains("header_key") {
+                lines.append("header_key = \(SyntheticPackage.hex(headerKey))")
             }
-            if !omitting.contains("titlekek_00") { lines.append("titlekek_00 = \(hex(titlekek))") }
+            if !omitting.contains("key_area_key_application_00") {
+                lines.append("key_area_key_application_00 = \(SyntheticPackage.hex(areaKey))")
+            }
+            if !omitting.contains("titlekek_00") {
+                lines.append("titlekek_00 = \(SyntheticPackage.hex(titlekek))")
+            }
             return lines.joined(separator: "\n")
         }
 
