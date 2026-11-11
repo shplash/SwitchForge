@@ -14,8 +14,10 @@ on:
 permissions:
   contents: write
 
+# The group name is versioned for the same reason as build.yml: an orphaned run
+# cannot be cancelled and would otherwise block every later release forever.
 concurrency:
-  group: switchforge-release
+  group: switchforge-release-v2
   cancel-in-progress: false
 
 env:

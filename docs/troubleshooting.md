@@ -49,6 +49,30 @@ iOS will silently suspend would be worse than not promising it.
 - The summary shows only names. If you need to know whether a specific key is
   present, the list of names in the summary answers it without exposing values.
 
+## A CI run is stuck "in progress" and cannot be cancelled
+
+Two different problems look like this, and only one of them is in the workflow.
+
+**A test step that fails but never finishes.** `xcodebuild test` launches the
+app as the bundle's test host, prints its failures, and then waits for that app
+process to exit. When tests fail the app can stay alive, so the step is already
+failed while the job still reports "in progress", and Cancel does nothing because
+GitHub believes work is happening. The unit-test bundle therefore has no test
+host: it compiles the package layer into itself and runs as logic tests. The step
+also carries its own `timeout-minutes`.
+
+**A run whose runner was lost.** If a hosted runner disappears, the job stays
+"in progress" past its own `timeout-minutes`, and it cannot be cancelled because
+there is no live runner to deliver the cancel to. Worse, it keeps holding the
+workflow's `concurrency` group, so every later run sits queued behind it and
+never starts — the queue looks like a capacity problem and is not one.
+
+The concurrency group names in `.github/workflows/` are versioned
+(`switchforge-ipa-v2`) for exactly this: a new run joins a group the orphan does
+not own and starts at once. If it happens again, bump the suffix in a commit.
+GitHub reaps orphaned jobs on its own eventually, but "eventually" is not a
+schedule to wait on.
+
 ## Reporting a bug
 
 Include:

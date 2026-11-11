@@ -12,8 +12,15 @@ on:
 permissions:
   contents: write
 
+# One build at a time, and a newer push replaces an older one.
+#
+# The group name is deliberately versioned. A run whose runner is lost stays
+# "in progress" and cannot be cancelled from the UI, because there is no live
+# runner to deliver the cancel to; while it holds this group, every later run
+# sits queued behind it forever. Bumping the suffix is the escape hatch: new
+# runs join a group the orphan does not own and start immediately.
 concurrency:
-  group: switchforge-ipa
+  group: switchforge-ipa-v2
   cancel-in-progress: true
 
 env:
