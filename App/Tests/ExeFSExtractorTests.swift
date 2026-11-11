@@ -1,5 +1,4 @@
 import XCTest
-@testable import SwitchForge
 
 /// Tests for the extract stage end to end: a synthetic NSP goes in, files come
 /// out, and the output is compared with what the fixture put in.

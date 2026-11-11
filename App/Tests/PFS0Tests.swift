@@ -1,5 +1,4 @@
 import XCTest
-@testable import SwitchForge
 
 /// Tests for the PFS0 container reader, on its own.
 ///

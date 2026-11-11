@@ -1,6 +1,5 @@
 import XCTest
 import CryptoKit
-@testable import SwitchForge
 
 /// Tests for the NCA reader, driven by synthetic content only.
 ///

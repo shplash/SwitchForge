@@ -76,6 +76,11 @@ jobs:
         run: echo "BUILD_NUMBER=$(git rev-list --count HEAD)" >> "$GITHUB_ENV"
 
       - name: Run the unit tests
+        # A step-level limit on top of the job's: `xcodebuild test` has been known
+        # to print its failures and then wait forever on a simulator or a test host.
+        # Without this, the job sits with a failed step and never reports, and the
+        # run cannot be cancelled from the UI because it is still "in progress".
+        timeout-minutes: 15
         run: |
           set -euo pipefail
           # A simulator is only a host for the tests: the code under test is plain
@@ -102,6 +107,9 @@ jobs:
             -configuration Debug \
             -derivedDataPath build-tests \
             -destination "$destination" \
+            -parallel-testing-enabled NO \
+            -test-timeouts-enabled YES \
+            -default-test-execution-time-allowance 120 \
             CODE_SIGNING_ALLOWED=NO \
             test
 

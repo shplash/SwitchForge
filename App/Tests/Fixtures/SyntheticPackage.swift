@@ -1,6 +1,5 @@
 import Foundation
 import CryptoKit
-@testable import SwitchForge
 
 /// Builds a synthetic NSP holding one synthetic Program NCA.
 ///

@@ -54,9 +54,9 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         CODE_SIGNING_ALLOWED: NO
       configs:
-        # `@testable import SwitchForge` needs the app module built with testability.
-        # Xcode's template sets this for Debug; stating it here means the test target
-        # cannot break because a default changed.
+        # The app is not linked by the test bundle any more, so testability is not
+        # needed for the tests. It is left on for Debug because Xcode's template
+        # sets it, and it costs nothing at run time.
         Debug:
           ENABLE_TESTABILITY: YES
 
@@ -64,20 +64,25 @@ targets:
   # simulator in CI. Nothing here touches Metal or a real game dump: the fixtures
   # build synthetic content and encrypt it with the same primitives the reader
   # decrypts with.
+  #
+  # The bundle deliberately has **no test host**. The package layer and the one
+  # Foundation-only model file are compiled straight into the bundle, which makes
+  # these logic tests: they start no app. A hosted bundle launches the app as its
+  # test host, and if a test fails while that app is still running, xcodebuild can
+  # wait on it forever — which is exactly how a run ends up with a failed step that
+  # never terminates.
   SwitchForgeTests:
     type: bundle.unit-test
     platform: iOS
     sources:
       - path: App/Tests
-    dependencies:
-      - target: SwitchForge
+      - path: App/Sources/Backend/Package
+      - path: App/Sources/Model/Storage.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.shplash.switchforge.tests
         GENERATE_INFOPLIST_FILE: YES
         CODE_SIGNING_ALLOWED: NO
-        TEST_HOST: $(BUILT_PRODUCTS_DIR)/SwitchForge.app/SwitchForge
-        BUNDLE_LOADER: $(TEST_HOST)
 
 schemes:
   SwitchForge:

@@ -102,11 +102,14 @@ jobs:
         run: echo "BUILD_NUMBER=$(git rev-list --count HEAD)" >> "$GITHUB_ENV"
 
       - name: Run the unit tests
+        # A step-level limit on top of the job's: `xcodebuild test` has been known
+        # to print its failures and then wait forever on a simulator or a test host.
+        # A release must not sit in that state.
+        timeout-minutes: 15
         run: |
           set -euo pipefail
-          # A release must not go out with failing tests. The device list goes to a
-          # file rather than into a pipe, because `grep -q` exiting early would
-          # SIGPIPE `simctl` under `pipefail`.
+          # The device list goes to a file rather than into a pipe, because
+          # `grep -q` exiting early would SIGPIPE `simctl` under `pipefail`.
           xcrun simctl list devices available > simulators.txt
           destination=""
           for name in "iPhone 16" "iPhone 15" "iPhone 14" "iPhone SE (3rd generation)"; do
@@ -127,6 +130,9 @@ jobs:
             -configuration Debug \
             -derivedDataPath build-tests \
             -destination "$destination" \
+            -parallel-testing-enabled NO \
+            -test-timeouts-enabled YES \
+            -default-test-execution-time-allowance 120 \
             CODE_SIGNING_ALLOWED=NO \
             test
 
