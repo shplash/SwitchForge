@@ -301,10 +301,12 @@ enum SyntheticPackage {
         put(&h, base + 0x8, masterHash)               // HierarchicalSha256Data.MasterHash
         put(&h, base + 0x28, u32(UInt32(blockSize)))  // HierarchicalSha256Data.BlockSize
         put(&h, base + 0x2C, u32(2))                  // LayerCount
-        put(&h, base + 0x28, u64(hashTableOffset))    // LayerRegions[0].Offset
-        put(&h, base + 0x30, u64(hashTableSize))      // LayerRegions[0].Size
-        put(&h, base + 0x38, u64(pfs0Offset))         // LayerRegions[1].Offset
-        put(&h, base + 0x40, u64(pfs0Size))           // LayerRegions[1].Size
+        // The two LayerRegions follow LayerCount, so they start at +0x30, not
+        // +0x28: writing them at +0x28 would land on top of BlockSize.
+        put(&h, base + 0x30, u64(hashTableOffset))    // LayerRegions[0].Offset
+        put(&h, base + 0x38, u64(hashTableSize))      // LayerRegions[0].Size
+        put(&h, base + 0x40, u64(pfs0Offset))         // LayerRegions[1].Offset
+        put(&h, base + 0x48, u64(pfs0Size))           // LayerRegions[1].Size
         put(&h, base + 0x140, u64(ctrValue))          // section CTR
         return h
     }
