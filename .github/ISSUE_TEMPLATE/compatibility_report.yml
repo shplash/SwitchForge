@@ -1,0 +1,67 @@
+name: Game compatibility report
+description: Report what happened with a specific game and device
+labels: [compatibility]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        No game has been built into a working IPA by this app yet, because the
+        pipeline stops before linking. This form is for recording what the app
+        did with your files: which packages it recognised, what it reported, and
+        where it stopped. That record is still useful, and it is the only way the
+        compatibility list will ever become real.
+
+        Do not attach game files, keys or firmware.
+  - type: input
+    id: game
+    attributes:
+      label: Game and version
+      description: Title and version, and its title ID if you know it.
+      placeholder: Super Mario Bros. Wonder 1.2.1, 010015100B514000
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Device and iOS version
+      placeholder: iPhone 15 Pro, iOS 26.1
+    validations:
+      required: true
+  - type: checkboxes
+    id: packages
+    attributes:
+      label: Which packages did you import?
+      options:
+        - label: Base game
+        - label: Update
+        - label: DLC
+  - type: dropdown
+    id: format
+    attributes:
+      label: Container format
+      options:
+        - NSP
+        - XCI
+        - NSZ
+        - XCZ
+        - NUP (Switch 2)
+        - A folder of extracted files
+        - Not sure
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What the app reported
+      description: The stages it marked done, and the first one it marked blocked or failed, with its note.
+    validations:
+      required: true
+  - type: checkboxes
+    id: confirm
+    attributes:
+      label: Confirmation
+      options:
+        - label: These files were dumped from hardware and software I own.
+          required: true
+        - label: This report contains no game files, no keys and no firmware.
+          required: true

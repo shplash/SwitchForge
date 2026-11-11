@@ -1,0 +1,173 @@
+name: Release SwitchForge
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version number, without the v (e.g. 0.1.0)
+        required: true
+      notes:
+        description: Release notes (Markdown). The field is one line, so put \n between lines.
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: switchforge-release
+  cancel-in-progress: false
+
+env:
+  HOMEBREW_NO_AUTO_UPDATE: "1"
+  HOMEBREW_NO_INSTALL_CLEANUP: "1"
+  HOMEBREW_NO_ENV_HINTS: "1"
+  HOMEBREW_NO_ANALYTICS: "1"
+
+jobs:
+  build:
+    name: Build, tag and publish
+    runs-on: macos-15
+    timeout-minutes: 40
+    env:
+      VERSION: ${{ inputs.version }}
+      NOTES: ${{ inputs.notes }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check the version is new
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          VERSION="${VERSION#v}"
+          if ! printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+(\.[0-9]+)?$'; then
+            echo "ERROR: '$VERSION' is not a version number like 0.1.0."
+            exit 1
+          fi
+          if gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "ERROR: a release called v$VERSION already exists."
+            exit 1
+          fi
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+
+      - name: Set the version in the project
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os
+          import re
+          import sys
+
+          version = os.environ["VERSION"]
+          with open("project.yml", encoding="utf-8") as handle:
+              text = handle.read()
+          updated, count = re.subn(r'MARKETING_VERSION: "[^"]*"', f'MARKETING_VERSION: "{version}"', text, count=1)
+          if count == 0:
+              sys.exit("MARKETING_VERSION is missing from project.yml")
+          if updated != text:
+              with open("project.yml", "w", encoding="utf-8") as handle:
+                  handle.write(updated)
+          PY
+          if git diff --quiet -- project.yml; then
+            echo "project.yml already says $VERSION."
+          else
+            git config user.name "shplash-bot"
+            git config user.email "actions@github.com"
+            git add project.yml
+            git commit -m "Release v$VERSION"
+            git push
+          fi
+
+      - name: Restore the Homebrew cache
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/Homebrew
+          key: homebrew-${{ runner.os }}-xcodegen
+          restore-keys: homebrew-${{ runner.os }}-
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Run the source checks
+        run: bash Scripts/check-sources.sh
+
+      - name: Generate the Xcode project
+        run: xcodegen generate
+
+      - name: Set the build number
+        run: echo "BUILD_NUMBER=$(git rev-list --count HEAD)" >> "$GITHUB_ENV"
+
+      - name: Build the app
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project SwitchForge.xcodeproj \
+            -scheme SwitchForge \
+            -sdk iphoneos \
+            -configuration Release \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
+            build
+
+      - name: Package and sign the IPA
+        run: |
+          set -euo pipefail
+          APP_PATH="build/Build/Products/Release-iphoneos/SwitchForge.app"
+          if [ ! -d "$APP_PATH" ]; then
+            echo "ERROR: App bundle not found: $APP_PATH"
+            find build/Build/Products -maxdepth 3 -name '*.app' -print || true
+            exit 1
+          fi
+
+          rm -rf Payload SwitchForge.ipa
+          mkdir -p Payload
+          cp -R "$APP_PATH" Payload/SwitchForge.app
+
+          rm -rf Payload/SwitchForge.app/_CodeSignature
+          test -f Payload/SwitchForge.app/THIRD_PARTY_NOTICES.md
+
+          /usr/bin/codesign --force --deep --sign - --timestamp=none Payload/SwitchForge.app
+          /usr/bin/codesign --verify --deep --strict Payload/SwitchForge.app
+
+          /usr/bin/zip -qry SwitchForge.ipa Payload
+          /usr/bin/unzip -t SwitchForge.ipa >/dev/null
+          /usr/bin/unzip -Z1 SwitchForge.ipa | grep -qx 'Payload/SwitchForge.app/Info.plist'
+
+          APP_VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" Payload/SwitchForge.app/Info.plist)
+          echo "app version: $APP_VERSION"
+          if [ "$APP_VERSION" != "$VERSION" ]; then
+            echo "ERROR: the app says $APP_VERSION but this release is $VERSION."
+            exit 1
+          fi
+
+          SIZE=$(stat -f%z SwitchForge.ipa)
+          if [ "$SIZE" -lt 200000 ]; then
+            echo "ERROR: IPA is only $SIZE bytes; it would not be installable."
+            exit 1
+          fi
+          shasum -a 256 SwitchForge.ipa
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -n "${NOTES:-}" ]; then
+            printf '%s' "$NOTES" | sed 's/\\n/\n/g' > release-notes.md
+          else
+            printf 'Release v%s\n' "$VERSION" > release-notes.md
+          fi
+          cp SwitchForge.ipa "SwitchForge-v$VERSION.ipa"
+          gh release create "v$VERSION" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target main \
+            --title "SwitchForge v$VERSION" \
+            --notes-file release-notes.md \
+            "SwitchForge-v$VERSION.ipa"
+          gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" --json url --jq .url

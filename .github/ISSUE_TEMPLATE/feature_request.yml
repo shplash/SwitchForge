@@ -1,0 +1,43 @@
+name: Feature request
+description: Suggest a change to the app, the pipeline or the documentation
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem does this solve?
+      description: Describe the situation, not only the change you have in mind.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What you would like to happen
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Library and importing
+        - Build stages and the pipeline
+        - Metal compilation
+        - Storage and performance
+        - Interface
+        - Documentation
+        - Distribution
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Evidence or references
+      description: If this touches a technical claim, cite the file, upstream document or measurement it rests on.
+  - type: checkboxes
+    id: confirm
+    attributes:
+      label: Confirmation
+      options:
+        - label: This does not ask the project to supply game files, keys or firmware.
+          required: true

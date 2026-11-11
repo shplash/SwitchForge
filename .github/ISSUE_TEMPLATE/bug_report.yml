@@ -1,0 +1,71 @@
+name: Bug report
+description: Something in the app does not behave as documented
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Before filing: read [docs/compatibility.md](https://github.com/shplash/SwitchForge/blob/main/docs/compatibility.md).
+        A stage reported as **blocked** is not a bug — it says what it is missing.
+        Do not attach game files, keys or screenshots containing them.
+  - type: input
+    id: device
+    attributes:
+      label: Device and iOS version
+      placeholder: iPhone 15 Pro, iOS 26.1
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: SwitchForge version
+      description: Settings → About → Version
+      placeholder: 0.1.0 (12)
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Where it happened
+      options:
+        - Library / importing files
+        - Keys
+        - Build stages
+        - Metal compilation
+        - Storage
+        - Settings
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: The stage that stopped and the exact note it gave, if there was one.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected instead
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Import ...
+        2. Open ...
+        3. Tap ...
+    validations:
+      required: true
+  - type: checkboxes
+    id: confirm
+    attributes:
+      label: Confirmation
+      options:
+        - label: I have read docs/compatibility.md and this is not a stage that is documented as blocked.
+          required: true
+        - label: This report contains no game files, no keys and no firmware.
+          required: true

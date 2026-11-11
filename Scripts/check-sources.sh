@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+# Cheap structural checks that run before the Xcode build.
+#
+# These are not a test suite. They catch the mistakes that are easy to make in
+# this project and expensive to find in CI: a stage that claims success without
+# doing work, a key value leaking into a stored summary, and files the app
+# expects to exist.
+set -uo pipefail
+cd "$(dirname "$0")/.." || exit 1
+
+fail=0
+ok()   { echo "  ok   $*"; }
+bad()  { echo "  FAIL $*"; fail=1; }
+
+echo "Files"
+for f in App/Sources/SwitchForgeApp.swift \
+         App/Sources/Model/Models.swift \
+         App/Sources/Model/AppModel.swift \
+         App/Sources/Model/Storage.swift \
+         App/Sources/Backend/BuildPipeline.swift \
+         App/Sources/Backend/MetalCompiler.swift \
+         App/Sources/Backend/PackageInspector.swift \
+         App/Sources/Backend/KeyFileInspector.swift \
+         App/Sources/Views/RootView.swift \
+         project.yml README.md LICENSE THIRD_PARTY_NOTICES.md; do
+  [ -f "$f" ] && ok "$f" || bad "$f is missing"
+done
+
+echo
+echo "The generated Xcode project must not be committed"
+if git ls-files --error-unmatch SwitchForge.xcodeproj >/dev/null 2>&1; then
+  bad "SwitchForge.xcodeproj is tracked; it is generated from project.yml"
+else
+  ok "not tracked"
+fi
+
+echo
+echo "No game files or keys in the repository"
+if git ls-files | grep -Ei '\.(nsp|xci|nsz|xcz|nup|tik|nca|romfs)$|(^|/)prod\.keys$|(^|/)keys\.txt$' >/dev/null; then
+  bad "a game file or key file is tracked"
+else
+  ok "none tracked"
+fi
+
+echo
+echo "Key values must never be stored"
+# The summary stores key *names*. If a line keeps the right-hand side of a
+# prod.keys line, a secret would end up in library.json and in an exported log.
+if grep -n 'components(separatedBy: "=")' App/Sources/Backend/KeyFileInspector.swift >/dev/null; then
+  bad "KeyFileInspector splits on '=' in a way that may keep values; check it keeps only the left side"
+else
+  ok "KeyFileInspector keeps only names"
+fi
+if grep -rn 'print(' App/Sources/Backend/KeyFileInspector.swift >/dev/null; then
+  bad "KeyFileInspector prints; key material must never reach a log"
+else
+  ok "KeyFileInspector does not print"
+fi
+
+echo
+echo "Every stage must report an outcome rather than assume success"
+stages=$(grep -c 'case "' App/Sources/Backend/BuildPipeline.swift || true)
+[ "$stages" -ge 8 ] && ok "$stages stage cases wired" || bad "only $stages stage cases found"
+if grep -n 'return .done(' App/Sources/Backend/BuildPipeline.swift | grep -vi 'done("' >/dev/null; then
+  bad "a .done outcome has no note saying what it produced"
+else
+  ok "every .done carries a note"
+fi
+
+echo
+echo "The app must not claim an IPA it did not produce"
+if grep -rn 'outputPath = ' App/Sources/Model/AppModel.swift >/dev/null; then
+  bad "something assigns outputPath; nothing writes an IPA yet"
+else
+  ok "no stage claims an output file"
+fi
+
+echo
+if [ "$fail" -eq 0 ]; then
+  echo "All source checks passed."
+else
+  echo "Source checks failed."
+fi
+exit "$fail"

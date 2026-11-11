@@ -1,0 +1,160 @@
+name: Build SwitchForge IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'LICENSE'
+      - '.github/ISSUE_TEMPLATE/**'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: switchforge-ipa
+  cancel-in-progress: true
+
+env:
+  HOMEBREW_NO_AUTO_UPDATE: "1"
+  HOMEBREW_NO_INSTALL_CLEANUP: "1"
+  HOMEBREW_NO_ENV_HINTS: "1"
+  HOMEBREW_NO_ANALYTICS: "1"
+
+jobs:
+  build:
+    name: Build and package the IPA
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Restore the Homebrew cache
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/Homebrew
+          key: homebrew-${{ runner.os }}-xcodegen
+          restore-keys: homebrew-${{ runner.os }}-
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Verify the source files
+        run: |
+          set -euo pipefail
+          for f in project.yml README.md LICENSE THIRD_PARTY_NOTICES.md \
+                   App/Sources/SwitchForgeApp.swift \
+                   App/Sources/Model/AppModel.swift \
+                   App/Sources/Model/Models.swift \
+                   App/Sources/Model/Storage.swift \
+                   App/Sources/Backend/BuildPipeline.swift \
+                   App/Sources/Backend/MetalCompiler.swift \
+                   App/Sources/Backend/PackageInspector.swift \
+                   App/Sources/Backend/KeyFileInspector.swift \
+                   App/Sources/Views/RootView.swift \
+                   App/Sources/Views/LibraryView.swift \
+                   App/Sources/Views/NewBuildView.swift \
+                   App/Sources/Views/BuildsView.swift \
+                   App/Sources/Views/StorageView.swift \
+                   App/Sources/Views/SettingsView.swift \
+                   docs/technical-research.md \
+                   docs/architecture.md; do
+            test -f "$f" || { echo "ERROR: $f is missing."; exit 1; }
+          done
+
+      - name: Run the source checks
+        run: bash Scripts/check-sources.sh
+
+      - name: Generate the Xcode project
+        run: xcodegen generate
+
+      - name: Set the build number
+        run: echo "BUILD_NUMBER=$(git rev-list --count HEAD)" >> "$GITHUB_ENV"
+
+      - name: Build the app
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project SwitchForge.xcodeproj \
+            -scheme SwitchForge \
+            -sdk iphoneos \
+            -configuration Release \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
+            build
+
+      - name: Package and sign the IPA
+        run: |
+          set -euo pipefail
+          APP_PATH="build/Build/Products/Release-iphoneos/SwitchForge.app"
+          if [ ! -d "$APP_PATH" ]; then
+            echo "ERROR: App bundle not found: $APP_PATH"
+            find build/Build/Products -maxdepth 3 -name '*.app' -print || true
+            exit 1
+          fi
+
+          rm -rf Payload SwitchForge.ipa
+          mkdir -p Payload
+          cp -R "$APP_PATH" Payload/SwitchForge.app
+
+          rm -rf Payload/SwitchForge.app/_CodeSignature
+          test -f Payload/SwitchForge.app/THIRD_PARTY_NOTICES.md
+
+          /usr/bin/codesign --force --deep --sign - --timestamp=none Payload/SwitchForge.app
+          /usr/bin/codesign --verify --deep --strict Payload/SwitchForge.app
+
+          /usr/bin/zip -qry SwitchForge.ipa Payload
+
+          echo "Checking the IPA archive..."
+          /usr/bin/unzip -t SwitchForge.ipa
+          /usr/bin/unzip -Z1 SwitchForge.ipa | head -20
+          /usr/bin/unzip -Z1 SwitchForge.ipa | grep -qx 'Payload/SwitchForge.app/Info.plist'
+          /usr/bin/unzip -Z1 SwitchForge.ipa | grep -qx 'Payload/SwitchForge.app/SwitchForge'
+          /usr/bin/unzip -Z1 SwitchForge.ipa | grep -q '^Payload/SwitchForge.app/_CodeSignature/'
+
+          /usr/bin/plutil -p Payload/SwitchForge.app/Info.plist | head -30
+
+          APP_MINIMUM=$(/usr/libexec/PlistBuddy -c "Print :MinimumOSVersion" Payload/SwitchForge.app/Info.plist 2>/dev/null || true)
+          echo "app: MinimumOSVersion ${APP_MINIMUM:-unset}, CFBundleVersion $(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' Payload/SwitchForge.app/Info.plist)"
+          if [ -n "$APP_MINIMUM" ] && [ "$APP_MINIMUM" != "16.0" ]; then
+            echo "ERROR: the app asks for iOS $APP_MINIMUM."
+            exit 1
+          fi
+
+          SIZE=$(stat -f%z SwitchForge.ipa)
+          if [ "$SIZE" -lt 200000 ]; then
+            echo "ERROR: IPA is only $SIZE bytes; it would not be installable."
+            exit 1
+          fi
+          shasum -a 256 SwitchForge.ipa
+          ls -lh SwitchForge.ipa
+
+      - name: Attach the IPA to the private build draft
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          PLIST="build/Build/Products/Release-iphoneos/SwitchForge.app/Info.plist"
+          VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$PLIST")
+          BUILD=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$PLIST")
+          TAG="builds"
+          if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$TAG" --draft \
+              --title "SwitchForge builds" \
+              --notes "Draft release holding CI builds. It is never published, so only people with write access can see it." \
+              --repo "$GITHUB_REPOSITORY"
+          fi
+          cp SwitchForge.ipa "SwitchForge-$VERSION-$BUILD.ipa"
+          gh release upload "$TAG" "SwitchForge-$VERSION-$BUILD.ipa" --clobber --repo "$GITHUB_REPOSITORY"
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' |
+            while read -r asset; do
+              [ -z "$asset" ] && continue
+              [ "$asset" = "SwitchForge-$VERSION-$BUILD.ipa" ] && continue
+              gh release delete-asset "$TAG" "$asset" --yes --repo "$GITHUB_REPOSITORY" || true
+            done
