@@ -65,18 +65,22 @@ targets:
   # build synthetic content and encrypt it with the same primitives the reader
   # decrypts with.
   #
-  # The bundle deliberately has **no test host**. The package layer and the one
-  # Foundation-only model file are compiled straight into the bundle, which makes
+  # The bundle deliberately has **no test host**. The package layer and the
+  # Foundation-only model files are compiled straight into the bundle, which makes
   # these logic tests: they start no app. A hosted bundle launches the app as its
   # test host, and if a test fails while that app is still running, xcodebuild can
   # wait on it forever — which is exactly how a run ends up with a failed step that
   # never terminates.
+  #
+  # Both model files are here because `Storage.swift` names `GameRecord` in
+  # `folder(for:)`, so the two only compile together. Both are Foundation-only.
   SwitchForgeTests:
     type: bundle.unit-test
     platform: iOS
     sources:
       - path: App/Tests
       - path: App/Sources/Backend/Package
+      - path: App/Sources/Model/Models.swift
       - path: App/Sources/Model/Storage.swift
     settings:
       base:
