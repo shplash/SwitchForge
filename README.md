@@ -51,24 +51,36 @@ with Nintendo or Apple.
 
 ## Status
 
+None of the stages below has been run against a real game dump yet: no dump and no
+`prod.keys` were available while they were written. What follows is what the code
+does, and where it cannot prove a result it reports the obstacle instead of
+success.
+
 What works today, on a physical iPhone:
 
 - **Reading game files.** Each package is identified by its own header — `PFS0`
   for NSP and NSZ, `HEAD` at 0x100 for XCI and XCZ, `NUP` for Switch 2
   containers — and its size is reported. A file whose header is not recognised is
   reported as unrecognised, never guessed at.
-- **Checking `prod.keys`.** Only the key *names* are read and stored. The summary
-  reports the count and the highest `master_key_XX` generation, which is what
-  decides whether a given game can be decrypted. Values are never stored, logged
-  or exported.
+- **Reading a package's contents.** The `PFS0` entry table is parsed and every
+  NCA header is decrypted with `header_key`, so the app reports each NCA's content
+  type, title ID and master key revision rather than a file name.
+- **Checking `prod.keys` against the game.** Only the key *names* are read and
+  stored. The check that matters decrypts the NCA headers and confirms that the
+  key area keys those headers name are present. Values are never stored, logged or
+  exported.
+- **Extracting ExeFS.** Section 0 of the Program NCA is decrypted and its modules
+  written to the build folder. The result is not assumed: the section's own
+  SHA-256 master hash has to match before a single file is written, and the note
+  names the key derivation and cipher that produced the match.
 - **Compiling Metal on the device.** `MTLDevice.makeLibrary(source:options:)`
   compiles a small built-in MSL program, lists its functions and builds a compute
   pipeline from it, reporting the time in milliseconds.
 
 What does not work, and why — the build stops at the first of these:
 
-- **Extraction.** Needs a native NCA reader. nxnative uses LibHac through a .NET
-  NativeAOT binary.
+- **RomFS extraction.** Section 1 is a different filesystem with its own header,
+  and a game update layers it through a BKTR patch table.
 - **Module rewriting.** Upstream's rewriter, plus a per-game profile.
 - **Shader splitting and translation.** Upstream's splitter, Ryujinx's
   translator and SPIRV-Cross.

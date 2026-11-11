@@ -9,7 +9,7 @@ This document is a working list of the unknowns, not a promise.
 |---|---|---|
 | Python 3.12+ | `shader_split.py`, `build_ipa_from_nsp.py` and the rest of the pipeline | Runs in LinuxRunner's distributions; untested here for these specific scripts |
 | .NET 10 | Only to *build* the NativeAOT tools; the shipped tools need no runtime | Not needed at run time, if the NativeAOT binaries are used |
-| `nx_extract` (LibHac, NativeAOT) | Decrypting NCAs, reading NSP/XCI, layering updates | ARM64 Linux build not produced yet |
+| `nx_extract` (LibHac, NativeAOT) | Reading NSP/XCI and layering updates, if a native reader is ever not enough | Not needed for ExeFS: `App/Sources/Backend/Package/` reads it natively. ARM64 Linux build not produced yet |
 | `dmsh_xlate` (Ryujinx translator, NativeAOT) | Switch GPU code → SPIR-V | ARM64 Linux build not produced yet |
 | SPIRV-Cross | SPIR-V → MSL | Builds from source with CMake on ARM64 Linux |
 | glslang | GLSL → SPIR-V, for OpenGL games only | Builds from source; not needed for NVN games |

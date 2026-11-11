@@ -125,11 +125,11 @@ struct ResearchView: View {
     var body: some View {
         List {
             Section("What works today") {
-                Text("Reading a game's package headers, summarising a prod.keys file, and compiling Metal source on this device.")
+                Text("Reading a game's package headers and their contents, checking a prod.keys against that content, decrypting the Program NCA's ExeFS, and compiling Metal source on this device.")
                     .font(.subheadline)
             }
             Section("What does not") {
-                Text("Extraction, module rewriting, shader translation, linking the game's code and writing an IPA. Each of those stages reports what it is missing instead of pretending to run.")
+                Text("RomFS extraction, module rewriting, shader translation, linking the game's code and writing an IPA. Each of those stages reports what it is missing instead of pretending to run.")
                     .font(.subheadline)
             }
             Section {

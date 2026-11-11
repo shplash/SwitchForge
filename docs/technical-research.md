@@ -253,7 +253,7 @@ its own README is explicit that it is emulation and therefore slower.
 |---|---|---|
 | Read NSP/XCI/NSZ/XCZ headers | **Yes, done** | `PackageInspector.swift`, verified against the PFS0/XCI/HEAD/NUP magics upstream reads |
 | Parse and check prod.keys | **Yes, done** | `KeyFileInspector.swift`; upstream's check is `nx_extract --keys` |
-| Decrypt NCAs, extract ExeFS/RomFS | Not built | Needs a native NCA reader; upstream uses LibHac via a NativeAOT binary |
+| Decrypt NCAs, extract ExeFS/RomFS | **Partly done** | A native Swift reader (`App/Sources/Backend/Package/`); ExeFS extracts and is proven by the section's own SHA-256 master hash, RomFS is next |
 | Rewrite modules | Not built | Needs `patch_nso.py` and a game profile |
 | Split and translate shaders | Not built | Needs `shader_split.py` plus Ryujinx's translator (NativeAOT) plus SPIRV-Cross |
 | Compile MSL on device | **Yes, done** | `MetalCompiler.swift`; nxnative's own history proves the API works |
@@ -266,6 +266,37 @@ is not a matter of effort; it is a missing component that Apple does not ship an
 licensing that forbids shipping. Any claim of a working IPA before that is
 resolved would be false, which is why the app's stages report blockers instead of
 progress.
+
+### 3.3 Extracting on the device without LibHac
+
+The first plan for extraction was to build upstream's `nx_extract` — a .NET
+NativeAOT binary around LibHac — for ARM64 and run it inside LinuxRunner. It is
+not needed. Reading an NCA is AES and a handful of little-endian fields, both of
+which the device already provides through CommonCrypto and CryptoKit, so
+`App/Sources/Backend/Package/` is a native Swift reader that adds no dependency.
+What it had to get right, and where each fact came from:
+
+| Fact | Source | How the code protects itself |
+|---|---|---|
+| The first 0xC00 bytes are AES-XTS with `header_key`, 0x200-byte sectors, reversed tweak | switchbrew, NCA § Encryption | Both tweak byte orders are tried and the one yielding an `NCAx` magic is kept |
+| The key area at +0x300 is 0x40 bytes: four 16-byte entries, decrypted with AES-ECB | hactool `nca.c` (`decrypted_keys[4][0x10]`) | An XTS section uses entries 0+1, a CTR section entry 2 |
+| A rights-ID NCA's section key comes from the ticket's title key, decrypted with `titlekek_<rev>` | hactool `nca.c`; switchbrew, Ticket | The ticket is found by matching the 16-byte rights ID, so no signature-length table has to be trusted |
+| A CTR section's counter is the FS header's 8 bytes at +0x140 over the section's absolute offset in 16-byte blocks | hactool `nca_update_ctr` | Passed in explicitly; a wrong counter fails the hash check rather than producing plausible bytes |
+| A PartitionFS section carries a SHA-256 master hash over its hash table | switchbrew, NCA § HierarchicalSha256Data; hactool `nca_section_check_external_hash_table` | **This is the proof**: no wrong key, cipher, counter or tweak can reproduce it |
+
+That last row is what keeps the stage honest. The app does not report "extracted"
+because a decryption produced bytes; it reports it because the section's own hash
+matched, and the note names the derivation that produced the match. Where more
+than one derivation is plausible — the title key or the key area, either XTS byte
+order, either titlekek revision — all of them are offered as candidates and the
+hash picks the winner, rather than the code committing to a guess that cannot be
+tested in this repository.
+
+What is left: RomFS (section 1) is a different filesystem. Its section starts with
+an IVFC hash table rather than a container, its header sits at the last IVFC
+level's offset, and an update's RomFS is not stored whole at all — it is a BKTR
+patch table over the base game's data. That is the next piece of work, and until
+it exists the extract stage says so in its own note.
 
 ## 4. Performance and device realities
 

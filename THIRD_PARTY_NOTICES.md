@@ -24,6 +24,8 @@ because incorporating them later has licensing consequences.
 | [mxhm11cr/LinuxRunner](https://github.com/mxhm11cr/LinuxRunner) | GPL-3.0 | An iSH-derived ARM64 Linux userspace runtime for iOS; a candidate execution backend. |
 | [imxieyi/Kernarium](https://github.com/imxieyi/Kernarium) | GPL-2.0-or-later | A user-mode Linux kernel on iOS; the other candidate execution backend. |
 | [Leviidev/Henge](https://github.com/Leviidev/Henge) | GPL-2.0-or-later | An arm64 macOS VM for iOS. Evaluated and rejected for this project. |
+| [SciresM/hactool](https://github.com/SciresM/hactool) | ISC | Reference implementation read for the NCA key area, ticket and section-crypto layout. No code was copied: the reader in `App/Sources/Backend/Package/` is written from the format description, and where a detail was ambiguous it tries the documented possibilities and lets the content's own hash decide. |
+| [switchbrew](https://switchbrew.org) | Documentation | The format descriptions for NCA, Ticket, ExeFS and RomFS that the reader follows. |
 
 ### What incorporation would mean
 

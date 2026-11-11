@@ -10,19 +10,21 @@ project.
 |---|---|---|
 | Read package headers (NSP, XCI, NSZ, XCZ, NUP) | **Works** | NSZ and XCZ are reported as NSP and XCI respectively, because their headers are unchanged; telling them apart needs a member read |
 | Summarise `prod.keys` | **Works** | — |
-| Check keys against a package | Not built | Needs an NCA header reader |
-| Decrypt and extract (ExeFS, RomFS) | Not built | A native NCA reader, or `nx_extract` for ARM64 |
+| Check keys against a package | **Works** | A key file can only be proven against real content, so this needs a package imported first |
+| Decrypt ExeFS (Program NCA section 0) | **Works, not yet run against a real dump** | — |
+| Decrypt RomFS (Program NCA section 1) | Not built | Its IVFC/RomFS header, and for updates the BKTR patch table |
+| Read an XCI game card image | Not built | Following the root HFS0 to the secure partition |
 | Rewrite modules | Not built | Upstream's rewriter plus a game profile |
 | Split and translate shaders | Not built | Upstream's splitter, the Ryujinx translator, SPIRV-Cross |
 | Compile MSL on device | **Works** (self-test program) | Real translated shaders have not been tried |
 | Link the app executable | **Blocked** | A linker and the iPhoneOS SDK on iOS |
 | Package and sign the IPA | Not built | Depends on the linker |
-| Split data archive | Not built | Depends on extraction |
+| Split data archive | Not built | Depends on RomFS extraction |
 
 ## Games
 
-No game has been built with this app, because the pipeline stops at extraction.
-The games nxnative supports are listed in its own
+No game has been built with this app, because the pipeline stops at RomFS
+extraction. The games nxnative supports are listed in its own
 [games table](https://github.com/seedds/nxnative/blob/main/dm/games/README.md);
 this project has not verified any of them and will not claim otherwise until it
 has produced an IPA for one.
@@ -38,6 +40,9 @@ on older hardware would produce something the game cannot run on.
 - **Works** means the code runs, produces its output, and the app reports what it
   produced. For the Metal stage that means: a library came back, its functions
   were listed, a pipeline was built from the kernel, and the time was recorded.
+  For extraction it means: the section decrypted, its own SHA-256 master hash
+  matched the one in its FS header, and the files were written and listed. A
+  decryption that produces bytes but no matching hash is reported as a failure.
 - **Blocked** means the code returns a reason instead of an output. The build
   stops there rather than continuing to a stage that would read the missing
   output.

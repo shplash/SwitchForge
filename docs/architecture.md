@@ -75,12 +75,16 @@ would show a progress bar creeping towards a finished IPA it will never produce.
 ### The stages
 
 1. **import** — scans the game folder, identifies each file by its header
-   (`PFS0`, `HEAD` at 0x100, `NUP`), totals sizes, and refuses to start if the
-   device does not have twice the game's size plus 10 GB free. *Works.*
-2. **keys** — reports how many key names were found and the highest master key
-   generation. *Works.*
-3. **extract** — decrypt NCAs, write ExeFS and RomFS. *Blocked: no native NCA
-   reader.*
+   (`PFS0`, `HEAD` at 0x100, `NUP`), parses the `PFS0` entry table, decrypts each
+   NCA header with `header_key`, totals sizes, and refuses to start if the device
+   does not have twice the game's size plus 10 GB free. *Works.*
+2. **keys** — decrypts every NCA header and checks that the key area keys those
+   headers name are present. A key file is proven against the game, not against
+   itself. *Works.*
+3. **extract** — decrypts section 0 of the Program NCA and writes its ExeFS
+   modules to `Builds/<job>/extract/ExeFS`. The decryption is accepted only when
+   the section's own SHA-256 master hash matches, and the note names the key
+   derivation and cipher that worked. *Works for ExeFS; RomFS is not built.*
 4. **rewrite** — patch the Switch modules. *Blocked: upstream's rewriter and a
    game profile are not vendored.*
 5. **split** — find and translate shaders. *Blocked: needs upstream's splitter,
@@ -90,7 +94,8 @@ would show a progress bar creeping towards a finished IPA it will never produce.
 7. **link** — link the host and the game's code into a Mach-O. *Blocked: no
    linker and no SDK on iOS.*
 8. **package** — write `Payload/`, sign, zip. *Blocked: nothing to package.*
-9. **data** — write the split data archive. *Blocked: depends on extraction.*
+9. **data** — write the split data archive. *Blocked: depends on RomFS
+   extraction.*
 
 ## Why a generic app cannot host any game
 
