@@ -58,6 +58,33 @@ RomFS extraction is the newest stage, so its state is spelled out:
   `filepath_append` path rule, and `nca_section_fseek` for the XTS sector numbering
   and the CTR counter. hactool itself was not run: there is no Mac, PC or Linux
   machine in this project's loop.
+
+  The struct offsets were then re-checked against hactool's own headers, field by
+  field, because a synthetic fixture agrees with whatever it was built to match:
+
+  | Claim in this project | hactool's header | Verdict |
+  |---|---|---|
+  | The FS-specific superblock starts at `+0x8` of the FS header | `nca_fs_header_t`: `_0x0`, `_0x1`, `partition_type`, `fs_type`, `crypt_type`, `_0x5[3]`, then the union | confirmed: 1+1+1+1+1+3 = 8 |
+  | `partition_type == 0` and `fs_type == 3` mean a RomFS section | `PARTITION_ROMFS = 0`, `FS_TYPE_ROMFS = 3` | confirmed |
+  | The IVFC header is `0xE0` bytes, master hash at `0xC0`, six level headers at `0x10` of `0x18` | `ivfc_hdr_t` | confirmed |
+  | The level "block size" is a log2 shift | `ivfc_level_hdr_t.block_size`, used as `1 << block_size` | confirmed |
+  | `romfs_hdr_t` is `0x50` bytes with those ten `u64` fields in that order | `romfs_hdr_t` | confirmed |
+  | A directory entry is `0x18` bytes, name at `+0x18` | `romfs_direntry_t` | confirmed |
+  | A file entry is `0x20` bytes, name at `+0x20` | `romfs_fentry_t` | confirmed |
+  | A file's offset is relative to `data_offset`, which is relative to the RomFS header | `romfs_read_file`: `header.data_offset + entry->offset` | confirmed |
+  | An empty entry is `0xFFFFFFFF` | `ROMFS_ENTRY_EMPTY` | confirmed |
+  | An update's RomFS is BKTR, not this layout | `bktr_superblock_t`, `CRYPT_BKTR = 4` | confirmed |
+  | A RomFS section is gated on `0x2 == 0` **and** `0x3 == 3` | `PARTITION_ROMFS = 0`, `FS_TYPE_ROMFS = 3`, and `nca_process` dispatches on both | confirmed |
+  | The IVFC level chain: master hash over level 0, level *i* hashed by level *i-1*'s data, `full_block = 1` | `nca_process_ivfc_section`, `nca_section_check_external_hash_table` | confirmed |
+  | A file's bytes are at `romfs_offset + data_offset + entry->offset` | `nca_visit_romfs_file` | confirmed |
+  | A directory's files go under its own path, its child under its own path, its sibling under its **parent's** path | `nca_visit_romfs_dir` | confirmed |
+  | AES-XTS sectors are numbered from the section's start | `nca_section_fread`; the per-section `sector_num` starts at 0, and NCA0's own FS headers use `(offset - 0x400) >> 9` | confirmed |
+  | AES-CTR's counter low half is the block's **absolute** file offset | `nca_update_ctr(ctr, section_contexts[i].offset)` is called with the section's absolute offset | confirmed |
+  | The final short block is zero-padded then hashed over the **whole** block | `memset(block, 0, read_size)` before the short read, then `sha256_hash_buffer(..., full_block ? block_size : read_size)` | confirmed |
+
+  What that does **not** establish is that a real dump extracts correctly. It
+  establishes that the offsets are not a misreading of the format, which is the
+  failure a synthetic fixture cannot catch.
 - **Not device-tested.** It has not been run on an iPhone.
 - **Not real-dump-tested.** No game dump was available. A synthetic fixture can
   agree with a mistaken reading of the format, which is why the reference check
