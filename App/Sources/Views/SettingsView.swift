@@ -111,7 +111,7 @@ struct SettingsView: View {
 
                 Section("About") {
                     DetailRow(label: "Version", value: version)
-                    DetailRow(label: "Licence", value: "GPL-3.0")
+                    DetailRow(label: "Licence", value: "MIT")
                     NavigationLink("Technical research") { ResearchView() }
                     Link("Upstream nxnative", destination: URL(string: "https://github.com/seedds/nxnative")!)
                 }
@@ -159,7 +159,7 @@ struct ResearchView: View {
     var body: some View {
         List {
             Section("What works today") {
-                Text("Reading a game's package headers and their contents, checking a prod.keys against that content, decrypting the Program NCA, extracting its ExeFS, extracting the base game's RomFS with its IVFC chain verified, writing the game data as one verified index and shards, and compiling Metal source on this device.")
+                Text("Reading a game's package headers and their contents, checking a prod.keys against that content, decrypting the Program NCA, extracting its ExeFS, extracting the base game's RomFS with its IVFC chain verified, writing the game data as one verified image, and compiling Metal source on this device.")
                     .font(.subheadline)
             }
             Section("What does not") {

@@ -31,7 +31,7 @@
 </p>
 
 > **Status: research prototype.** Reading a package, checking keys against it,
-> extracting ExeFS, extracting RomFS, writing the game-data archive and compiling
+> extracting ExeFS, extracting RomFS, writing the game-data image and compiling
 > Metal on the device all run. Everything after that is blocked and says why. This
 > app does not yet produce an IPA, and it will not pretend to. Read
 > [Status](#status) before installing it.
@@ -79,7 +79,7 @@ real-dump-tested.
 | Check `prod.keys` against the package | yes | yes | yes | — | yes | no |
 | Extract ExeFS | yes | yes | yes | hactool `nca.c` | yes | no |
 | Extract RomFS | yes | yes | yes | hactool `nca.c`, `ivfc.h`, `romfs.c` | no | no |
-| Write the game-data archive | yes | yes | yes | its own format; sized from a fork's measurements | no | n/a |
+| Write the game-data image | yes | yes | yes | upstream's `DMROMFS1` format | no | n/a |
 | Compile Metal on the device | yes | yes | no | — | yes | n/a |
 | Rewrite a Mach-O (append sections) | yes | yes | yes | Apple `loader.h`, `otool` in CI | no | n/a |
 | Find an appended section with `getsectiondata` | yes | yes | no | upstream `loader.c` | **no** | n/a |
@@ -120,17 +120,18 @@ What the code does today:
     source's identity and the hash of every file already written, so a later run
     re-checks those files and writes only the rest. The checkpoint holds no key
     material, only a *label* naming the key derivation that worked.
-- **Writing the game-data archive.** A 15 GB game must not mean a 15 GB IPA:
+- **Writing the game-data image.** A 15 GB game must not mean a 15 GB IPA:
   packed whole, Tears of the Kingdom is 372,660 archive entries and iOS refuses it
-  with `PackageExtractionFailed`, while copying 300,000 files through Files costs a
-  round trip each and hours of waiting. The archive stage turns a verified RomFS
-  extraction into one index plus shards of at most 200 MiB — about 127 files for
-  that game instead of 300,000. Paths are sorted in the index so a file is found by
-  binary search and a directory is one contiguous run; bytes are copied in 1 MiB
-  pieces with every file hashed as it is written; the whole archive is then read
-  back out of its shards and hashed again before a manifest that covers the index
-  is written and the folder is published by rename. A second run of the same
-  extraction re-checks the archive and rewrites nothing.
+  with `PackageExtractionFailed`, while copying 300,000 files through Files runs the
+  phone's file service out of descriptors. The image stage turns a verified RomFS
+  extraction into one indexed file — the `DMROMFS1` format nxnative's host already
+  mounts, so a vendored host reads it unchanged. Paths are sorted per directory, so
+  a file is found by binary search and a directory is one contiguous run; the index
+  is written last, so a copy cut off part way is refused rather than mounted. Bytes
+  are copied in 1 MiB pieces with every file hashed as it is written, the whole image
+  is then read back and hashed again, and a manifest covering it is written before
+  the folder is published by rename. A second run of the same extraction re-checks
+  the image and rewrites nothing.
 - **Compiling Metal on the device.** `MTLDevice.makeLibrary(source:options:)`
   compiles a small built-in MSL program, lists its functions and builds a compute
   pipeline from it, reporting the time in milliseconds.
@@ -144,12 +145,11 @@ What does not work, and why — the build stops at the first of these:
 - **Module rewriting.** Upstream's rewriter, plus a per-game profile.
 - **Shader splitting and translation.** Upstream's splitter, Ryujinx's
   translator and SPIRV-Cross.
-- **Reading the archive at run time.** The archive stage writes the format and
-  verifies it, and a `GameDataArchive.Reader` finds a path by binary search and
-  streams one file out of its shard. What does not exist yet is the host's
-  filesystem layer that answers a game's file calls from it, and the Files import
-  screen that copies an archive into the app. Both belong to the host, which is the
-  next bullet.
+- **Reading the image at run time.** The image stage writes the format and verifies
+  it, and a `GameDataArchive.Image` finds a path by binary search and streams one
+  file out of the image. What does not exist yet is the host's filesystem layer that
+  answers a game's file calls from it, and the Files import screen that copies an
+  image into the app. Both belong to the host, which is the next bullet.
 - **Generating the app executable.** The design is a prebuilt host template built
   once by this project's own CI, with the game's sections appended to it on the
   phone — no linker, no SDK, nothing proprietary shipped. The half that does not
@@ -229,13 +229,19 @@ Nintendo Switch is a trademark of Nintendo. SwitchForge is not made by, endorsed
 by or affiliated with Nintendo. Apple, iPhone and iPad are trademarks of Apple
 Inc. SwitchForge is not affiliated with Apple.
 
-SwitchForge is licensed under [GPL-3.0](LICENSE).
+SwitchForge is licensed under [MIT](LICENSE) — the same licence as
+[nxnative](https://github.com/seedds/nxnative), so code can move between the two
+projects in either direction without asking anyone's permission.
 
-It is designed to incorporate code from [nxnative](https://github.com/seedds/nxnative)
-(MIT) and, through it, work by Ryujinx (MIT), LibHac (MIT), SPIRV-Cross
-(Apache-2.0) and others. None of that code is in this repository yet; when it is,
-its notices will be recorded here and in
+It is designed to incorporate code from nxnative and, through it, work by Ryujinx
+(MIT), LibHac (MIT), SPIRV-Cross (Apache-2.0) and others. None of that code is in
+this repository yet; when it is, its notices will be recorded here and in
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+What MIT rules out is linking GPL code into the app. The GPL runtime backends that
+were researched for the on-device toolchain (LinuxRunner, Kernarium, Henge) are
+therefore not available, and the design does not need them: the executable route is
+a prebuilt MIT host template, not a Linux runtime on the phone.
 
 Apple's iPhoneOS SDK and Metal Developer Tools are Apple's, are not part of this
 repository, and are not redistributed by it.

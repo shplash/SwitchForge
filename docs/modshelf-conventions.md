@@ -128,9 +128,10 @@ Adopted directly:
 Deliberately different:
 
 - **Bundle ID and prefix.** `com.shplash.switchforge`, not anything ModShelf's.
-- **Licence.** ModShelf is GPL-3.0; this project is also GPL-3.0, but for its own
-  reasons: it is designed to incorporate upstream nxnative code, and mixing an
-  MIT upstream into a GPL work is straightforward while the reverse is not.
+- **Licence.** MIT, the same as upstream nxnative, so code can move between the two
+  projects in either direction. ModShelf's own GPL-3.0 is its business: this project
+  shares its conventions, not its licence. The cost of MIT is that GPL code — the
+  Linux runtime backends that were researched — cannot be linked in.
 - **Deployment target.** iOS 16.0, matching ModShelf, but `TARGETED_DEVICE_FAMILY`
   is `1,2` because a build tool benefits from an iPad's screen.
 - **No alt-store job.** There is no alt-store repository for this project yet, so

@@ -1,8 +1,7 @@
 # Third-party notices
 
-SwitchForge is licensed under GPL-3.0. This file records every third-party
-component the project uses or is designed to incorporate, and the terms that
-apply.
+SwitchForge is licensed under MIT. This file records every third-party component
+the project uses or is designed to incorporate, and the terms that apply.
 
 ## In this repository
 
@@ -29,12 +28,14 @@ because incorporating them later has licensing consequences.
 
 ### What incorporation would mean
 
-- **nxnative (MIT).** MIT permits use inside a GPL-3.0 work, provided the MIT
-  copyright notice and permission notice are retained. Any file copied or adapted
-  must carry that notice, and the change must be recorded.
-- **LinuxRunner and Kernarium (GPL).** Linking either into this app makes the
-  combined work GPL. This project is already GPL-3.0 so that option stays open;
-  GPL-2.0-or-later from Kernarium is compatible with GPL-3.0.
+- **nxnative (MIT).** MIT permits use inside an MIT work, provided the copyright
+  notice and permission notice are retained. Any file copied or adapted must carry
+  that notice, and the change must be recorded.
+- **LinuxRunner and Kernarium (GPL).** Linking either into this app would make the
+  combined work GPL, which an MIT work cannot do. They are not usable as backends
+  unless this project is relicensed, and the chosen design does not need them: the
+  game's code goes into the host executable as Mach-O sections, so nothing on the
+  phone has to run a compiler or a Linux runtime.
 - **Henge (GPL-2.0-or-later).** Rejected on technical grounds, not licensing: it
   needs JIT, needs about 43 GB for macOS, and is emulation.
 
@@ -54,7 +55,7 @@ The ones that matter for a future on-device pipeline:
 | [d2r-mobile](https://github.com/jhaizhou-ops/d2r-mobile) | MIT | The native-execution approach nxnative began from |
 | [MacNativeGames](https://github.com/ly05010419/MacNativeGames) | MIT | GPU widening and visibility-counter lowering |
 
-Apache-2.0 code (SPIRV-Cross, glslang) may be combined with GPL-3.0 code, but the
+Apache-2.0 code (SPIRV-Cross, glslang) may be combined with MIT code, but the
 Apache-2.0 notices, the licence text and any `NOTICE` file must be preserved, and
 modifications must be stated.
 
