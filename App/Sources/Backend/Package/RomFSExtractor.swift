@@ -112,9 +112,15 @@ enum RomFSExtractor {
             if ticket == nil { throw NCADecryptor.Error.noTicket(problem) }
         }
 
-        // The RomFS is the section whose FS header says fs_type 0.
+        // hactool requires both halves of the section's own description before it
+        // treats a section as RomFS: partition_type == PARTITION_ROMFS (0) and
+        // fs_type == FS_TYPE_ROMFS (3), in `nca_process`. This project's
+        // `SectionHeader` names those two fields `fsType` and `hashType`, which is
+        // what hactool's struct calls them at +0x2 and +0x3 of the FS header; the
+        // values being compared are the right ones.
         let candidates = header.enabledSections.filter { section in
-            NCADecryptor.sectionHeader(decryptedHeader: header.raw, index: section.index).fsType == 0
+            let fs = NCADecryptor.sectionHeader(decryptedHeader: header.raw, index: section.index)
+            return fs.fsType == 0 && fs.hashType == 3
         }
         guard !candidates.isEmpty else {
             let described = header.enabledSections.map { section -> String in
