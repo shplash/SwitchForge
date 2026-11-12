@@ -79,24 +79,58 @@ A 15 GB game must not mean a 15 GB IPA. Upstream's `--romfs separate` exists for
 exactly this, but its transfer step uses a Mac and `devicectl`, which the product
 requirement forbids.
 
-The shape that fits this app:
+NX2Apple, a fork of the same upstream, has measured why the naive version fails and
+what fixes it. Its numbers are the constraint rather than an opinion, so they are
+recorded here:
 
-- The extractor already produces a published RomFS folder with a manifest. A
-  packing step turns that folder into **one archive file**: a header, the file
-  data concatenated, and a footer index of path, offset, length and SHA-256.
-- The archive goes to a folder the user can reach through Files, so it can be
-  imported once and reused across rebuilds, and it is written the same way
-  everything else is: to a temporary name, verified against the manifest, then
-  renamed into place.
-- The game's runtime reads the archive through a small filesystem layer: an index
-  in memory (a few megabytes for a hundred thousand files) and `pread`-style reads
-  for the data, which is what a RomFS read already is.
-- The IPA then contains the executable, the shader library and the index — not the
-  game's assets.
+- Tears of the Kingdom is 304,243 files / 15.9 GiB. Packed into one IPA with the
+  game inside, it is 16.6 GB with 372,660 archive entries, and iOS refuses it with
+  `PackageExtractionFailed`. One directory holds 75,941 files, and the ZIP64 central
+  directory alone starts at 17.8 GB.
+- The same game as an archive — one 28 MB index plus 126 shards of 200 MiB, source
+  bytes verbatim — is 127 files, and the slim IPA without the game inside is 743 MB
+  and installs.
+- Copying 300,000 small files to a phone takes hours, because Files and Finder do a
+  round trip per file, and costs about 1 GB of block overhead besides.
 
-Nothing of this is built. It is written down here because it changes what the
+The shape that fits this app is therefore the same one, and the parts SwitchForge
+would have to build are:
+
+- **Packing.** The extractor already publishes a RomFS folder with a manifest. A
+  packing step turns it into `<name>.idx` plus `<name>.00…N`, grouped by top-level
+  directory so one shard holds one kind of content, and never more shards than the
+  reader can hold open (256 in that implementation). Written to a temporary name,
+  verified against the manifest, then renamed.
+- **Reading.** The index is mapped, a path is found by binary search over a sorted
+  file table, a directory listing walks one contiguous child range, shards are
+  opened lazily, and reads go straight to `pread`. That is the same shape as a
+  RomFS read, which is why it belongs in the host's filesystem layer rather than in
+  the game.
+- **Reaching the phone without a Mac.** The archive lands in a folder the user can
+  reach in Files and imports once; the IPA carries the executable, the shader
+  library and the index. That is the part of `--romfs separate` this project has to
+  replace. The archive format itself is not Mac-specific.
+
+Two consequences that reach back into earlier stages:
+
+- **An update is a layer, not a second archive.** That fork does not merge BKTR
+  itself: LibHac's `OpenFileSystemWithPatch` presents the base RomFS with the
+  update's patches applied, and extraction then reads the merged tree. So the BKTR
+  work this project is missing is a *virtual* filesystem over two sections rather
+  than a rewrite of the data — the same conclusion hactool's relocation and
+  subsection tables point at.
+- **The memory entitlement is a build requirement.** Without
+  `com.apple.developer.kernel.increased-memory-limit` a large game is killed by
+  jetsam, and the entitlement has to be in the signature the sideloader keeps. That
+  belongs in the packaging stage's own notes, not in a troubleshooting page.
+
+Nothing of this is built here. It is written down because it changes what the
 packaging stage has to do, and because doing it the other way round — putting the
 assets in the IPA first — would produce an artifact that cannot be installed.
+
+The design above is taken from that project's description of its archive; no code
+from it has been copied, and its licence builds on upstream's MIT. Anything adopted
+later will be recorded in [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).
 
 ## What this project will not do
 
