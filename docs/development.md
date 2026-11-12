@@ -105,6 +105,29 @@ What is covered:
 - `ExeFSExtractorTests` — the stage end to end. Files on disk are compared with
   what the fixture put in, the reported steps are checked for order, and every
   refusal is checked to leave the output folder empty.
+- `RomFSTests` — the IVFC chain against a synthetic image that carries a real one:
+  the header at its real FS-header offset, the log2 block size, a declared level
+  count or master hash size that is not the NCA's, every level verified, a damaged
+  block named by level and offset, the zero-padded final block, and the refusals a
+  damaged image earns. Plus the RomFS walk — nested directories, an empty
+  directory, an empty file, a traversing name, a directory cycle — and the section
+  reader across data-unit boundaries, a partial final unit, a CTR counter taken
+  from the absolute offset, and an XTS tweak counted from the section rather than
+  from the file.
+- `RomFSExtractorTests` — the whole path from a synthetic NSP to a published
+  folder: the manifest and its digest, a second run reporting "already extracted",
+  a changed file forcing a rewrite, cancellation publishing nothing, a resumed run
+  reusing what was written, a staging folder from another source being discarded, a
+  failed run leaving the previous extraction intact, a wrong section key, an edited
+  manifest, a manifest of another format, two entries naming one path, two names
+  differing only in case, and read-back hashing a file larger than one chunk.
+- `MachOTests` — parsing, every structural refusal, and the layout `loader.c`
+  requires: 16 KB sections, the code in an executable segment, `__img` in a
+  read/write one.
+- `MachOWriterTests` — placement, alignment, protections, that nothing existing
+  moves, that every kept command survives in order, that the stale signature and
+  the blob it pointed at are gone, that the signer's own room is held back, and
+  that a template without enough header padding is refused with the numbers.
 
 Three units still have no tests, and should get them: `PackageInspector.inspect`,
 `KeyFileInspector.inspect` (asserting the value side never reaches the summary),
