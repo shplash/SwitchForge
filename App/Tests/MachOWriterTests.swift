@@ -191,8 +191,23 @@ final class MachOWriterTests: XCTestCase {
 
         // The signature's own bytes are gone from the file, and the new content
         // starts exactly where the blob did.
-        XCTAssertLessThan(UInt64(result.bytes.count), built.fileLength)
+        //
+        // The result is *longer* than the file that went in, because appending adds
+        // content to it, so "shorter than before" is not the property to check. What
+        // must hold is that the file is exactly the kept prefix plus the placed
+        // sections and nothing else, and that the first bytes where the 0xAB blob
+        // used to be are the first section's content.
         XCTAssertEqual(result.contentOffset, built.signatureOffset)
+        let placedBytes = result.placed.reduce(UInt64(0)) { $0 + $1.size }
+        XCTAssertEqual(
+            UInt64(result.bytes.count), result.contentOffset + placedBytes,
+            "the file must be the kept prefix plus the aligned sections, with nothing left of the blob"
+        )
+        XCTAssertEqual(
+            Array(result.bytes[Int(built.signatureOffset)..<(Int(built.signatureOffset) + 8)]),
+            Array("SWFORGE".utf8) + [0],
+            "the bytes where the signature blob was must now be the first section's content"
+        )
     }
 
     func testAnExecutableWithNoSignatureIsHandled() throws {
