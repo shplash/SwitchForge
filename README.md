@@ -30,9 +30,10 @@
   If you find SwitchForge interesting, a GitHub star is always appreciated.
 </p>
 
-> **Status: research prototype.** Three stages work. The rest say exactly what
-> they are missing, and the build stops there. This app does not yet produce an
-> IPA, and it will not pretend to. Read [Status](#status) before installing it.
+> **Status: research prototype.** Four stages work end to end on synthetic
+> content. The rest say exactly what they are missing, and the build stops there.
+> This app does not yet produce an IPA, and it will not pretend to. Read
+> [Status](#status) before installing it.
 
 ## What it is
 
@@ -76,21 +77,31 @@ What works today, on a physical iPhone:
   file is read back and compared. The stage's note names the key derivation and
   cipher that worked, and reports those steps separately, so a verified master hash
   is never presented as verified files.
+- **Extracting RomFS.** Section 1 holds the game's data. It is decrypted and
+  verified the way that section actually verifies — its IVFC chain, where each
+  level's data is covered by the hash table at the level above it and the final
+  short block is hashed zero-padded — and then walked as a filesystem. Every file
+  is streamed out in bounded pieces, written to a temporary name and renamed only
+  when complete, then read back and compared. Nothing is held in memory: a game's
+  RomFS can be tens of gigabytes.
 - **Compiling Metal on the device.** `MTLDevice.makeLibrary(source:options:)`
   compiles a small built-in MSL program, lists its functions and builds a compute
   pipeline from it, reporting the time in milliseconds.
 
 What does not work, and why — the build stops at the first of these:
 
-- **RomFS extraction.** Section 1 is a different filesystem with its own header,
-  and a game update layers it through a BKTR patch table.
+- **Merging a game update.** An update's RomFS is a BKTR patch layered over the
+  base game, with its own relocation table and per-subsection counters. It is
+  refused by name rather than half-read.
 - **Module rewriting.** Upstream's rewriter, plus a per-game profile.
 - **Shader splitting and translation.** Upstream's splitter, Ryujinx's
   translator and SPIRV-Cross.
-- **Linking the app executable.** The blocker: iOS ships no linker and no
-  iPhoneOS SDK, and both cannot be redistributed. This is written up in
-  [docs/technical-research.md](docs/technical-research.md).
-- **Packaging and signing the IPA.** Trivial once the linker works; pointless
+- **Generating the app executable.** The design is a prebuilt host template
+  built once by this project's own CI, with the game's sections appended to it on
+  the phone as a new Mach-O segment — no linker, no SDK, nothing proprietary
+  shipped. It is not built yet. This is written up in
+  [docs/executable-generation.md](docs/executable-generation.md).
+- **Packaging and signing the IPA.** Trivial once the executable works; pointless
   before.
 
 The app's build screen lists every stage with its outcome, and a blocked stage

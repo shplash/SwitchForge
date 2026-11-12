@@ -12,19 +12,20 @@ project.
 | Summarise `prod.keys` | **Works** | — |
 | Check keys against a package | **Works** | A key file can only be proven against real content, so this needs a package imported first |
 | Decrypt ExeFS (Program NCA section 0) | **Works, not yet run against a real dump** | — ; every data block is verified against the section's hash table before anything is written |
-| Decrypt RomFS (Program NCA section 1) | Not built | Its IVFC hash levels and RomFS header; researched in `technical-research.md` § 3.4, not implemented |
+| Decrypt RomFS (Program NCA section 1) | **Works, not yet run against a real dump** | Base game only. Every IVFC level is verified before anything is written, and each file is streamed to a temporary name and renamed when complete |
+| Merge a game update (BKTR) | Not built | The relocation and subsection tables, and a per-subsection CTR. Until this works, an update's RomFS is refused by name rather than half-read |
 | Read an XCI game card image | Not built | Following the root HFS0 to the secure partition |
 | Rewrite modules | Not built | Upstream's rewriter plus a game profile |
 | Split and translate shaders | Not built | Upstream's splitter, the Ryujinx translator, SPIRV-Cross |
 | Compile MSL on device | **Works** (self-test program) | Real translated shaders have not been tried |
-| Link the app executable | **Blocked** | A linker and the iPhoneOS SDK on iOS |
-| Package and sign the IPA | Not built | Depends on the linker |
-| Split data archive | Not built | Depends on RomFS extraction |
+| Generate the app executable | **Designed, not built** | A prebuilt host template plus a Mach-O segment append on device; see [executable-generation.md](executable-generation.md) |
+| Package and sign the IPA | Not built | Depends on the executable |
+| Split data archive | Not built | Depends on RomFS extraction, which now works |
 
 ## Games
 
-No game has been built with this app, because the pipeline stops at RomFS
-extraction. The games nxnative supports are listed in its own
+No game has been built with this app, because the pipeline stops before the
+executable can be generated. The games nxnative supports are listed in its own
 [games table](https://github.com/seedds/nxnative/blob/main/dm/games/README.md);
 this project has not verified any of them and will not claim otherwise until it
 has produced an IPA for one.
