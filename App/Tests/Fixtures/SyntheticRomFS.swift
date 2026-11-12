@@ -88,7 +88,7 @@ enum SyntheticRomFS {
         SyntheticPackage.put(&ivfc, 0x00, Array("IVFC".utf8))
         SyntheticPackage.put(&ivfc, 0x04, SyntheticPackage.u32(0x0002_0000))
         SyntheticPackage.put(&ivfc, 0x08, SyntheticPackage.u32(0x20))
-        SyntheticPackage.put(&ivfc, 0x0C, SyntheticPackage.u32(IVFC.maxLevels))
+        SyntheticPackage.put(&ivfc, 0x0C, SyntheticPackage.u32(UInt32(IVFC.maxLevels)))
         for i in 0..<IVFC.maxLevels {
             let base = 0x10 + i * 0x18
             SyntheticPackage.put(&ivfc, base, SyntheticPackage.u64(offsets[i]))
