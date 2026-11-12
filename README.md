@@ -79,6 +79,8 @@ real-dump-tested.
 | Extract ExeFS | yes | yes | yes | hactool `nca.c` | yes | no |
 | Extract RomFS | yes | yes | yes | hactool `nca.c`, `ivfc.h`, `romfs.c` | no | no |
 | Compile Metal on the device | yes | yes | no | — | yes | n/a |
+| Rewrite a Mach-O (append sections) | yes | yes | yes | Apple `loader.h`, `otool` in CI | no | n/a |
+| Find an appended section with `getsectiondata` | yes | yes | no | upstream `loader.c` | **no** | n/a |
 | Everything after extraction | no | — | — | — | — | — |
 
 What the code does today:
@@ -129,10 +131,15 @@ What does not work, and why — the build stops at the first of these:
 - **Module rewriting.** Upstream's rewriter, plus a per-game profile.
 - **Shader splitting and translation.** Upstream's splitter, Ryujinx's
   translator and SPIRV-Cross.
-- **Generating the app executable.** The design is a prebuilt host template
-  built once by this project's own CI, with the game's sections appended to it on
-  the phone — no linker, no SDK, nothing proprietary shipped. It is not built yet,
-  and the structural questions it has to answer are written up honestly in
+- **Generating the app executable.** The design is a prebuilt host template built
+  once by this project's own CI, with the game's sections appended to it on the
+  phone — no linker, no SDK, nothing proprietary shipped. The half that does not
+  need a compiler is built: `MachOWriter` appends a segment and its sections to an
+  already-linked executable and rewrites the load commands, and CI runs it on the
+  real app executable and reads the result back with Apple's `otool`. What is still
+  unproven is whether iOS launches such a file and returns its sections to
+  `getsectiondata`; a separate `machotest` IPA exists to answer that in one
+  sideloaded run. The host itself is not vendored yet. See
   [docs/executable-generation.md](docs/executable-generation.md).
 - **Packaging and signing the IPA.** Trivial once the executable works; pointless
   before.

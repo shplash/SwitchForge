@@ -53,6 +53,14 @@ targets:
         # produces actool warnings. Add Assets.xcassets and this setting with it.
         GENERATE_INFOPLIST_FILE: YES
         CODE_SIGNING_ALLOWED: NO
+        # Room in the __TEXT header for load commands written after linking.
+        #
+        # `MachOWriter` appends `LC_SEGMENT_64` commands for the game's sections, and a
+        # header with no padding left cannot take them. Reserving it here is what makes
+        # the app's own executable a usable template, and it is what the `machotest`
+        # build in CI rewrites. 32 KB costs nothing in the file and is far more than the
+        # four or so commands a game needs.
+        OTHER_LDFLAGS: "-Wl,-headerpad,0x8000"
       configs:
         # The app is not linked by the test bundle any more, so testability is not
         # needed for the tests. It is left on for Debug because Xcode's template

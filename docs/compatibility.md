@@ -33,8 +33,9 @@ A stage is never called "works" on the strength of its source existing.
 | Rewrite modules | Not built | — | — | — |
 | Split and translate shaders | Not built | — | — | — |
 | Compile MSL on device | **In source** (self-test program) | — | yes | n/a |
-| Parse and validate a Mach-O | **In source, unit-tested** | Apple `loader.h`, upstream `loader.c` | no | n/a |
-| Append a segment and rewrite load commands | Not built | — | — | — |
+| Parse and validate a Mach-O | **In source, unit-tested** | Apple `loader.h`, upstream `loader.c` | n/a | n/a |
+| Append a segment and rewrite load commands | **In source, unit-tested**, and run on a real executable in CI | Apple `loader.h`, `otool` | no | n/a |
+| `getsectiondata` finds an appended section | Built, on a separate test IPA | upstream `loader.c` | **no — needs one sideloaded run** | n/a |
 | Generate the app executable | Designed, not built | upstream `loader.c`, `gen_embed.py` | — | — |
 | Package and sign the IPA | Not built | — | — | — |
 | Split data archive | Not built | — | — | — |
@@ -65,6 +66,40 @@ RomFS extraction is the newest stage, so its state is spelled out:
 What it does not do: merge an update. An update's RomFS is a BKTR patch, with a
 relocation table and per-subsection counters, and it is refused by name rather
 than half-read. So RomFS output today is the base game's data only.
+
+### The Mach-O writer in detail
+
+Appending a section to an already-linked executable is the second-newest stage, and
+its state is worth spelling out the same way:
+
+- **In source.** `MachOWriter.swift` takes a parsed `MachO.Image` and a list of
+  segments to add, and produces a new file: existing commands preserved in order,
+  `LC_CODE_SIGNATURE` and the blob it pointed at removed, `__LINKEDIT`'s file size
+  shrunk to what is left, the new commands written into the header padding the
+  linker left, and the new content placed after the old file end and after the
+  highest segment in memory.
+- **Unit-tested.** `App/Tests/MachOWriterTests.swift` proves placement, the
+  16 KB alignment `loader.c` requires, the segment protections, that nothing
+  existing moves, that every kept command survives, that the stale signature is
+  gone, and that a template without enough header padding is refused with the
+  numbers rather than overwritten.
+- **Run on a real executable, in CI.** The workflow builds a small Swift harness
+  from the same two source files, runs it over the `SwitchForge` executable that
+  same job produced, and then reads the result with Apple's own `otool`: the two
+  new segments and all three sections must be listed, the four original segments
+  must still be there, `LC_CODE_SIGNATURE` must be gone, and the seven marker bytes
+  must be at the offset `otool` reports for `__dmpocx0`.
+- **Re-signed, in CI.** The rewritten bundle is ad-hoc signed with `codesign` and
+  verified, which is the operation a sideloader performs. That is what the writer's
+  16-byte reserve for the signer's own `LC_CODE_SIGNATURE` exists for.
+- **Not device-tested.** The separate `machotest` IPA carries the same rewritten
+  executable. Nothing has yet confirmed that iOS launches it or that
+  `getsectiondata` returns the marker. Settings › Executable runs that check, and
+  it reports plainly when the running build has no such section, which is the
+  ordinary IPA's case.
+
+What it does not do: rewrite a real game's modules into sections. It takes bytes
+and a name; producing those bytes is the module-rewriting stage, which is not built.
 
 ## Games
 

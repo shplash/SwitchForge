@@ -147,6 +147,85 @@ jobs:
             CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
             build
 
+      - name: Prove the Mach-O writer on a real executable
+        # The unit tests run the writer on synthetic fixtures, which cannot disagree
+        # with a mistake the fixtures were built to match. This runs it on the
+        # executable this same job produced, then reads the result with Apple's own
+        # `otool` and `codesign` so the proof does not rest on this project's parser.
+        #
+        # Nothing here needs a game, a key or a device. It proves the file is
+        # structurally valid and that the section is where the writer says; whether
+        # iOS loads it is what the machotest IPA is for.
+        run: |
+          set -euo pipefail
+          mkdir -p macho-poc
+          xcrun --sdk macosx swiftc -O \
+            -target "$(uname -m)-apple-macos13" \
+            -o macho-poc/machopoc \
+            Scripts/macho-poc/main.swift \
+            App/Sources/Backend/MachO/MachO.swift \
+            App/Sources/Backend/MachO/MachOWriter.swift
+
+          ORIGINAL=build/Build/Products/Release-iphoneos/SwitchForge.app/SwitchForge
+          REWRITTEN=macho-poc/SwitchForge
+
+          ./macho-poc/machopoc "$ORIGINAL" "$REWRITTEN"
+
+          echo "===== the original, read by Apple's otool ====="
+          xcrun otool -hv "$ORIGINAL"
+          xcrun otool -l "$ORIGINAL" > original-load-commands.txt
+          echo "segments: $(grep -c 'cmd LC_SEGMENT_64' original-load-commands.txt || true)"
+          echo "sections: $(grep -c 'sectname ' original-load-commands.txt || true)"
+          echo "code signature: $(grep -c 'cmd LC_CODE_SIGNATURE' original-load-commands.txt || true)"
+
+          echo "===== the rewritten executable, read by Apple's otool ====="
+          xcrun otool -hv "$REWRITTEN"
+          xcrun otool -l "$REWRITTEN" > rewritten-load-commands.txt
+          echo "segments: $(grep -c 'cmd LC_SEGMENT_64' rewritten-load-commands.txt || true)"
+          echo "sections: $(grep -c 'sectname ' rewritten-load-commands.txt || true)"
+
+          # The checks that matter, made by a tool this project did not write.
+          grep -q 'segname __DMPOCT' rewritten-load-commands.txt || {
+            echo "ERROR: otool does not see the appended __DMPOCT segment."; exit 1; }
+          grep -q 'sectname __dmpocx0' rewritten-load-commands.txt || {
+            echo "ERROR: otool does not see the appended __dmpocx0 section."; exit 1; }
+          grep -q 'sectname __img' rewritten-load-commands.txt || {
+            echo "ERROR: otool does not see the appended __img section."; exit 1; }
+          grep -q 'segname __DMPOCW' rewritten-load-commands.txt || {
+            echo "ERROR: otool does not see the appended __DMPOCW segment."; exit 1; }
+          # Every segment the original had must still be there. The list is taken from
+          # otool's own reading of the original rather than hard-coded, because a Swift
+          # app's segments differ from a C one's.
+          grep 'segname ' original-load-commands.txt | awk '{ print $2 }' | sort -u > original-segments.txt
+          echo "the original's segments:"; cat original-segments.txt
+          while read -r name; do
+            [ -z "$name" ] && continue
+            grep -q "segname $name\$" rewritten-load-commands.txt || {
+              echo "ERROR: the rewrite lost segment $name."; exit 1; }
+          done < original-segments.txt
+          # The stale signature must be gone, not merely ignored.
+          if grep -q 'cmd LC_CODE_SIGNATURE' rewritten-load-commands.txt; then
+            echo "ERROR: LC_CODE_SIGNATURE survived the rewrite; a stale blob would be"
+            echo "handed to the sideloader alongside pages it does not describe."
+            exit 1
+          fi
+          # The marker, at the offset otool reports for the section.
+          SECTION_OFFSET=$(awk '
+            /sectname __dmpocx0/ { found = 1 }
+            found && /^ *offset / { print $2; exit }
+          ' rewritten-load-commands.txt)
+          [ -n "$SECTION_OFFSET" ] || { echo "ERROR: no offset for __dmpocx0."; exit 1; }
+          echo "__dmpocx0 is at file offset $SECTION_OFFSET"
+          MARKER=$(xxd -s "$SECTION_OFFSET" -l 7 -p "$REWRITTEN" | tr 'a-f' 'A-F')
+          echo "bytes there: $MARKER"
+          [ "$MARKER" = "5357464f524745" ] || {
+            echo "ERROR: the marker is not at the offset otool reports."; exit 1; }
+
+          # A rewritten executable has no signature, so codesign must say so rather
+          # than fail on a blob that no longer matches the file.
+          xcrun codesign --verify "$REWRITTEN" 2>&1 || true
+          echo "the rewritten executable parses and carries the marker where otool says it does"
+
       - name: Package and sign the IPA
         run: |
           set -euo pipefail
@@ -203,6 +282,51 @@ jobs:
           shasum -a 256 SwitchForge.ipa
           ls -lh SwitchForge.ipa
 
+      - name: Package the executable-rewrite test build
+        # A second IPA whose executable was rewritten by the same writer, and which
+        # the same ad-hoc signing step then signs — the step a sideloader performs.
+        # Installing it answers the two questions the writer cannot: does iOS load a
+        # bundle whose load commands were written after linking, and does
+        # getsectiondata return bytes a patcher appended?
+        #
+        # It gets its own bundle identifier so it installs beside the ordinary build
+        # rather than replacing it.
+        run: |
+          set -euo pipefail
+          APP_PATH="build/Build/Products/Release-iphoneos/SwitchForge.app"
+          rm -rf PayloadTest SwitchForge-machotest.ipa
+          mkdir -p PayloadTest
+          cp -R "$APP_PATH" PayloadTest/SwitchForge.app
+
+          /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier com.shplash.switchforge.machotest" \
+            PayloadTest/SwitchForge.app/Info.plist
+          /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName SwitchForge Mach-O" \
+            PayloadTest/SwitchForge.app/Info.plist
+
+          # The writer replaces the executable in place, so the copy is rewritten
+          # rather than the build product the ordinary IPA already used.
+          ./macho-poc/machopoc \
+            PayloadTest/SwitchForge.app/SwitchForge \
+            PayloadTest/SwitchForge.app/SwitchForge.rewritten
+          mv PayloadTest/SwitchForge.app/SwitchForge.rewritten \
+             PayloadTest/SwitchForge.app/SwitchForge
+          chmod +x PayloadTest/SwitchForge.app/SwitchForge
+
+          rm -rf PayloadTest/SwitchForge.app/_CodeSignature
+          /usr/bin/codesign --force --deep --sign - --timestamp=none PayloadTest/SwitchForge.app
+          /usr/bin/codesign --verify --deep --strict PayloadTest/SwitchForge.app
+          echo "the rewritten bundle re-signs and verifies"
+
+          # The signature the signing step just made must be a valid one for the
+          # rewritten pages, which is the thing a sideloader has to be able to do.
+          /usr/bin/codesign --display --verbose=2 PayloadTest/SwitchForge.app 2>&1 | sed -n '1,12p'
+
+          /usr/bin/zip -qry SwitchForge-machotest.ipa PayloadTest
+          /usr/bin/unzip -t SwitchForge-machotest.ipa
+          SIZE=$(stat -f%z SwitchForge-machotest.ipa)
+          echo "machotest IPA: $SIZE bytes"
+          shasum -a 256 SwitchForge-machotest.ipa
+
       - name: Attach the IPA to the private build draft
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -220,9 +344,15 @@ jobs:
           fi
           cp SwitchForge.ipa "SwitchForge-$VERSION-$BUILD.ipa"
           gh release upload "$TAG" "SwitchForge-$VERSION-$BUILD.ipa" --clobber --repo "$GITHUB_REPOSITORY"
+          if [ -f SwitchForge-machotest.ipa ]; then
+            cp SwitchForge-machotest.ipa "SwitchForge-machotest-$VERSION-$BUILD.ipa"
+            gh release upload "$TAG" "SwitchForge-machotest-$VERSION-$BUILD.ipa" --clobber \
+              --repo "$GITHUB_REPOSITORY"
+          fi
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' |
             while read -r asset; do
               [ -z "$asset" ] && continue
               [ "$asset" = "SwitchForge-$VERSION-$BUILD.ipa" ] && continue
+              [ "$asset" = "SwitchForge-machotest-$VERSION-$BUILD.ipa" ] && continue
               gh release delete-asset "$TAG" "$asset" --yes --repo "$GITHUB_REPOSITORY" || true
             done

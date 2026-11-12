@@ -6,9 +6,9 @@ is written down separately from the stage list.
 The question: **can an iPhone turn a rewritten Switch module into a valid,
 installable iOS executable without a Mac, a PC or a cloud service?**
 
-Nothing in this document has been built, appended or run on a device. It records
-what the upstream source actually does, what that forces, and the experiment that
-would settle it.
+Nothing here has been run on a device. It records what the upstream source actually
+does, what that forces, what has been built and proven on a Mac, and the one
+experiment that settles the rest.
 
 ## What the target actually is
 
@@ -172,46 +172,67 @@ segment `initprot = r-x`.
 **(B) is the route that scales**, and it is the one worth testing first. (A) stays
 as the fallback that keeps upstream's loader untouched.
 
-## Code signing
+**`MachOWriter` implements (B).** It creates one new `LC_SEGMENT_64` per planned
+segment, each holding only sections whose `segname` is that segment's name, with
+`initprot` of `r-x` for the module's code and `rw` for `__img`. Nothing in the file
+moves. The cost that (B) names — a host lookup that does not assume `__TEXT` — is
+paid later, when the host is vendored; it is not paid by the writer.
 
-Appending at the very end of the file leaves every existing offset valid, so the
-existing `LC_CODE_SIGNATURE` blob still describes the pages it was made for and is
-simply stale. The sideloader re-signs the bundle, which replaces it. SwitchForge
-should nevertheless:
+The proof of concept deliberately uses a segment name of its own, `__DMPOCT`, rather
+than `__TEXT`, so that a successful device run also proves the new segment is
+reachable at all. If the marker came back only from `__TEXT` and never from a new
+segment, route (B) would be dead and (A) would be the only option.
 
-- never write into or before the existing signature blob;
-- remove `_CodeSignature/` from the app bundle it assembles, exactly as the CI
-  packaging step already does for SwitchForge's own IPA;
-- verify, before publishing, that the rewritten executable still parses: header
-  magic and `cputype`, every `LC_SEGMENT_64` inside the file, no overlapping file
-  ranges, no overlapping virtual ranges, every section inside its segment, and
-  `sizeofcmds` matching the sum of the commands.
-
-None of this has been tried. In particular it is **unverified** whether a
-sideloader re-signs a Mach-O whose load commands were written on the device
-rather than by a linker.
-
-## What has to be true for it to work, and what is unverified
+## What has to be true, and its state
 
 | Requirement | State |
 |---|---|
-| The host builds from source in CI without a Mac in the loop | CI already builds an iOS app on a macOS runner; the host sources are not vendored yet |
-| A Mach-O can be parsed and structurally validated | **Built and unit-tested**: `App/Sources/Backend/MachO/MachO.swift` |
-| A Mach-O can be extended without moving existing content | Route (B) appends at end of file and adds load commands; **not implemented or tested** |
-| Load-command space can be reserved at template build time | Planned: padding after the load commands plus spare `section_64` slots; **not done** |
-| `getsectiondata` can find a section in an appended segment | Only with a modified lookup, since it matches segment names exactly; **not done** |
-| iOS accepts a bundle whose executable was rewritten after linking | Unverified. The sideloader re-signs, so the signature is not the issue; whether anything else validates the layout is unknown |
+| The host builds from source in CI without a Mac in the loop | CI already builds an iOS app on a macOS runner; the host sources are **not vendored yet** |
+| A Mach-O can be parsed and structurally validated | **Built and unit-tested** |
+| A Mach-O can be extended without moving existing content | **Built, unit-tested, and run on the real app executable in CI** |
+| Load-command space can be reserved at template build time | **Solved without reservation**: the writer measures the linker's own padding and refuses when it is short. The real template will need `-Wl,-headerpad_max_install_names` or an explicit pad |
+| The signer can still sign the result | **Proven in CI**: the rewritten bundle is `codesign`-ed and verified; the writer holds 16 bytes back for the signer's command |
+| `getsectiondata` can find a section in an appended segment | **Built**; needs one sideloaded run |
+| iOS accepts a bundle whose executable was rewritten after linking | **Unverified.** The one remaining question |
 | Section and segment names fit 16 bytes | A hard limit `gen_embed.py` asserts, and `MachO` enforces it |
 | The whole thing is legal to distribute | Yes: no Apple SDK, no Apple binaries, no game data ships. The template is built from MIT-licensed host sources by the project's own CI |
 
-## What is already built
+## Code signing
 
-`MachO` reads a 64-bit executable's header, every load command, every
-`LC_SEGMENT_64` with its `section_64` records, and `LC_CODE_SIGNATURE`, and then
-checks what the design depends on:
+Appending at the very end of the file leaves every existing offset valid, so the
+existing `LC_CODE_SIGNATURE` blob would still describe the pages it was made for.
+`MachOWriter` therefore **removes** it rather than leaving it stale:
 
-- every command's size is a multiple of 8, they add up to `sizeofcmds`, and they
-  do not run past the file;
+1. every load command except `LC_CODE_SIGNATURE` is copied, in order;
+2. `__LINKEDIT`'s file size is shrunk to the bytes before the blob, so the segment
+   no longer claims it — its **virtual** size is left alone, which keeps the address
+   range reserved so nothing new can be placed inside it;
+3. the file is truncated where the blob began, so the stale hashes are gone rather
+   than contradicted;
+4. the new commands are written into the header padding, and **16 bytes of that
+   padding are held back** for the `LC_CODE_SIGNATURE` the signer will add. Without
+   that reserve a writer could fill the padding exactly and produce a structurally
+   perfect file that `codesign` refuses — a failure this project would otherwise
+   only find on the phone.
+
+What CI does with the result, which is what a sideloader does:
+
+- copies the built `.app`, rewrites its executable, removes `_CodeSignature/`,
+- runs `codesign --force --deep --sign -`, then `codesign --verify --deep --strict`.
+
+That succeeds today for a rewritten executable, on the CI runner. It is still
+**unverified** whether a sideloader on a phone re-signs a Mach-O whose load commands
+were written on the device rather than by a linker. The `machotest` IPA exists to
+answer exactly that, and it is the next thing to run.
+
+## What has been built
+
+`MachO` (`App/Sources/Backend/MachO/MachO.swift`) reads a 64-bit executable's
+header, every load command, every `LC_SEGMENT_64` with its `section_64` records, and
+`LC_CODE_SIGNATURE`, and checks:
+
+- every command's size is a multiple of 8, they add up to `sizeofcmds`, and they do
+  not run past the file;
 - `ncmds` matches what is actually there;
 - every segment is page aligned and inside the file;
 - no two segments overlap in the file or in memory;
@@ -221,21 +242,75 @@ checks what the design depends on:
   its own `align`;
 - no name fills the whole 16-byte field, which would leave it unterminated;
 - the code signature does not overlap section content;
-- the sections `loader.c` looks for are present, 16 KB aligned, with the code in
-  an executable segment and `__img` in a read/write one.
+- the sections `loader.c` looks for are present, 16 KB aligned, with the code in an
+  executable segment and `__img` in a read/write one.
 
 It also reports the spare room between the end of the load commands and the first
 byte of content, which is the budget any added command has to fit in.
 
-`App/Tests/MachOTests.swift` exercises all of that against
-`App/Tests/Fixtures/SyntheticMachO.swift`, a hand-built arm64 executable with and
-without the game's section layout. Each check is tested in both directions: a
-correct layout passes, and the specific way of breaking it is caught by the check
-that claims to catch it.
+`MachOWriter` (`MachO/MachOWriter.swift`) is the other half. Given a parsed image
+and a list of segments to add, it produces a new file in which:
 
-What none of that proves is that iOS will load such an executable, or that
-`getsectiondata` returns bytes written by the patcher. That needs a device, and it
-is the experiment below.
+- nothing existing moved — every original section keeps its offset, address and
+  bytes, which is checked after writing rather than assumed;
+- each new section is in a segment whose name **is** its `segname`, and its size,
+  offset and address are multiples of 16 KB;
+- the code's segment is `r-x` and `__img`'s is `rw`, so only one segment is
+  executable;
+- the new content is placed after the old end of file and after the highest segment
+  in memory, so no existing range is touched;
+- the stale signature and its blob are gone and the signer's room is reserved;
+- the result is parsed again from scratch, put through every rule above, and each
+  new section is looked up by its exact `(segment, section)` pair and compared with
+  where it was meant to go.
+
+`MachOSelfTest` (`MachO/MachOSelfTest.swift`) is the device half: it reads this
+build's own executable, and asks `getsectiondata` for the section a patcher would
+add. On the ordinary IPA it reports that the section is absent, which is correct
+rather than a failure.
+
+### What has been run
+
+| Check | Where | Result |
+|---|---|---|
+| The writer on synthetic executables, in both directions | `App/Tests/MachOWriterTests.swift` | passes in CI |
+| The writer on the **real** `SwitchForge` executable | `.github/workflows/build.yml` | runs in CI |
+| The result read by Apple's `otool` (segments, sections, no `LC_CODE_SIGNATURE`, marker at the reported offset) | same workflow step | runs in CI |
+| The rewritten bundle re-signed and verified with `codesign` | same workflow step | runs in CI |
+| iOS launches a rewritten executable | `machotest` IPA on a device | **not yet** |
+| `getsectiondata` returns the marker | Settings › Executable on a device | **not yet** |
+
+The last two are the whole remaining question. Everything up to them is answered.
+
+## The experiment that settles it
+
+1. Download `SwitchForge-machotest-<version>-<build>.ipa` from the `builds` draft
+   release. Its executable is the ordinary build's, rewritten by `MachOWriter` and
+   then ad-hoc signed, and it carries `__DMPOCT,__dmpocx0` holding `53 57 46 4F 52
+   47 45`.
+2. Sideload it beside the ordinary build (it has its own bundle identifier,
+   `com.shplash.switchforge.machotest`, so it installs rather than replaces).
+3. Open Settings › Executable and tap **Check the executable's sections**.
+4. If it launches and reports "Section in file: yes, Section in memory: yes, Marker
+   matches: yes", the architecture is proven: iOS accepted a load-command table
+   written after linking, and `getsectiondata` returned the appended bytes.
+
+If it fails, the failure is specific and each case has a next step: an app that
+does not install points at the signature; one that installs and does not launch
+points at the layout dyld validates; one that launches and finds the section in the
+file but not in memory points at the segment's protection or the page mapping. The
+report says which of those happened, so the next change is a response to evidence
+rather than a guess.
+
+Only after that is worth porting `patch_nso.py`, `shader_split.py`, the Ryujinx
+translator or SPIRV-Cross.
+
+## The honest state
+
+The writer is built, tested, and exercised on a real executable. What is **not**
+proven is that iOS loads the result — and until a `machotest` build has been
+sideloaded and reported its marker, nothing here should be read as a claim that a
+game will launch. The furthest verified stage of the product is still extraction.
 
 ## The rejected alternatives, and why
 
@@ -253,29 +328,3 @@ executable, and `loader.c` is explicitly built around embedding as signed
 segments instead.
 
 **Asking the user for a Mac.** Rejected by the product requirement.
-
-## The honest state
-
-The decision above is the most realistic route, and it is the one this project is
-built around. It is **not yet proven**: no section has been appended to a real
-executable, no rewritten game has been run, and no template exists. Until that
-experiment succeeds, the furthest verified stage of this project is extraction,
-and nothing here should be read as a claim that a game will launch.
-
-The next concrete step is a small, safe experiment that needs no game:
-
-1. Build a template executable whose `__TEXT` has spare `section_64` slots and
-   spare `sizeofcmds` room.
-2. Append, at the end of the file, a segment containing a few bytes under the
-   name `__TEXT,__dmtestx0`, and a second segment `__DMTESTW` with a section
-   `__img`, and add the load commands for both.
-3. Validate the result with a Mach-O parser in Swift: header, every command,
-   every section inside its segment, no overlap, file offsets inside the file.
-4. Sideload it, confirm the app still launches, and confirm that
-   `getsectiondata` returns the exact bytes written — `53 57 46 4F 52 47 45`
-   ("SWFORGE") is enough. No game code, no execution of the bytes.
-5. Repeat for the `__DM…W` lookup, and for a section found through the modified
-   lookup if route (B) is chosen.
-
-Only after that is worth porting `patch_nso.py`, `shader_split.py`, the Ryujinx
-translator or SPIRV-Cross.

@@ -34,6 +34,8 @@ for f in App/Sources/SwitchForgeApp.swift \
          App/Sources/Backend/Package/RomFS.swift \
          App/Sources/Backend/Package/RomFSExtractor.swift \
          App/Sources/Backend/MachO/MachO.swift \
+         App/Sources/Backend/MachO/MachOWriter.swift \
+         App/Sources/Backend/MachO/MachOSelfTest.swift \
          App/Tests/NCADecryptorTests.swift \
          App/Tests/AESXTSKnownAnswerTests.swift \
          App/Tests/PFS0Tests.swift \
@@ -41,10 +43,12 @@ for f in App/Sources/SwitchForgeApp.swift \
          App/Tests/RomFSTests.swift \
          App/Tests/RomFSExtractorTests.swift \
          App/Tests/MachOTests.swift \
+         App/Tests/MachOWriterTests.swift \
          App/Tests/ExeFSExtractorTests.swift \
          App/Tests/Fixtures/SyntheticPackage.swift \
          App/Tests/Fixtures/SyntheticRomFS.swift \
          App/Tests/Fixtures/SyntheticMachO.swift \
+         Scripts/macho-poc/main.swift \
          App/Sources/Views/RootView.swift \
          project.yml README.md LICENSE THIRD_PARTY_NOTICES.md; do
   [ -f "$f" ] && ok "$f" || bad "$f is missing"

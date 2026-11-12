@@ -41,8 +41,13 @@ enum SyntheticMachO {
 
     /// A plain executable: `__TEXT,__text`, `__DATA,__data`, `__LINKEDIT` and a
     /// code signature.
-    static func build() -> Built {
-        build(gameSections: [], writableSegment: nil)
+    ///
+    /// `headerPad` is where the first section's bytes begin, which is also the room
+    /// available for load commands written after linking. The default is one page
+    /// past the commands; a template that carries a whole game's sections needs far
+    /// more, so a test that builds the real layout passes a larger value.
+    static func build(headerPad: UInt64 = 0x400) -> Built {
+        build(gameSections: [], writableSegment: nil, headerPad: headerPad)
     }
 
     /// An executable carrying the sections upstream's `loader.c` looks for: text
@@ -67,18 +72,23 @@ enum SyntheticMachO {
         var flags: UInt32
     }
 
-    private static func build(gameSections: [String], writableSegment: String?) -> Built {
-        // __TEXT: the real text at +0x400, then one page per game text section.
+    private static func build(
+        gameSections: [String],
+        writableSegment: String?,
+        headerPad: UInt64 = 0x400
+    ) -> Built {
+        // __TEXT: the real text at `headerPad`, then one page per game text section.
         var textSections: [SectionSpec] = [
             SectionSpec(
                 name: "__text", segment: "__TEXT",
-                address: textAddress + 0x400, size: 0x10, offset: 0x400,
+                address: textAddress + headerPad, size: 0x10, offset: headerPad,
                 alignLog2: 4, flags: 0x8000_0400      // S_REGULAR | S_ATTR_PURE_INSTRUCTIONS
             )
         ]
         var gameOffsets: [UInt64] = []
         var gameAddresses: [UInt64] = []
-        var textEnd = page
+        // Game sections sit at the start of a page, so the text ends on a page edge.
+        var textEnd = ((max(page, headerPad + 0x10) + page - 1) / page) * page
         for name in gameSections {
             textSections.append(SectionSpec(
                 name: name, segment: "__TEXT",
@@ -176,7 +186,7 @@ enum SyntheticMachO {
         precondition(at == 0x20 + sizeofcmds, "the fixture's command sizes must add up")
 
         // Content, so a section's bytes are recognisable.
-        put(&bytes, 0x400, Array("TEXTBYTES".utf8))
+        put(&bytes, Int(headerPad), Array("TEXTBYTES".utf8))
         put(&bytes, Int(dataSection.offset), Array("DATABYTES".utf8))
         if let writableSection {
             put(&bytes, Int(writableSection.offset), Array("IMAGE".utf8))
@@ -190,9 +200,9 @@ enum SyntheticMachO {
             bytes: bytes,
             fileLength: fileLength,
             commandEnd: 0x20 + UInt64(sizeofcmds),
-            textOffset: 0x400,
+            textOffset: headerPad,
             textSize: 0x10,
-            textAddress: textAddress + 0x400,
+            textAddress: textAddress + headerPad,
             gameOffsets: gameOffsets,
             gameAddresses: gameAddresses,
             signatureOffset: signatureOffset

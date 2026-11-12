@@ -30,6 +30,10 @@ App/Sources/
       IVFC.swift            the RomFS integrity chain, verified level by level
       RomFS.swift           the RomFS metadata walk
       RomFSExtractor.swift  section 1 → files, staged, manifested, published
+    MachO/
+      MachO.swift           a 64-bit executable parsed, and its layout checked
+      MachOWriter.swift     a segment and its sections appended to one
+      MachOSelfTest.swift   whether this build's own executable carries them
   Views/
     RootView.swift          tabs, shared small views, colour and symbol maps
     LibraryView.swift       imported games and their files
@@ -131,8 +135,12 @@ what its note claims.
    Ryujinx's translator and SPIRV-Cross.*
 7. **metal** — compile MSL on the device. *In source; works on the built-in
    self-test program, and the note says so explicitly.*
-8. **link** — write the game's code into the executable. *Blocked, and the design
-   is the subject of [executable-generation.md](executable-generation.md).*
+8. **link** — write the game's code into the executable. *Blocked on the host
+   template being vendored, but no longer on the writing itself: `MachOWriter`
+   appends a segment and its sections to an already-linked executable and is run
+   against the real app executable in CI. The design and the one experiment that
+   settles the rest are in
+   [executable-generation.md](executable-generation.md).*
 9. **package** — write `Payload/`, sign, zip. *Blocked: nothing to package.*
 10. **data** — write the split data archive. *Blocked: depends on packaging.*
 

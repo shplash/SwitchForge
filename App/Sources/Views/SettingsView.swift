@@ -7,6 +7,7 @@ struct SettingsView: View {
     @State private var metalReport: MetalCompileReport?
     @State private var metalError: String?
     @State private var testingMetal = false
+    @State private var machOReport: MachOSelfTest.Report?
 
     private var version: String {
         let short = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
@@ -69,6 +70,39 @@ struct SettingsView: View {
                     Text("Compiles a small built-in Metal program on this device and builds a compute pipeline from it. This proves the runtime compiler works here. It does not compile a game's shaders: that needs the shader translation stage, which is not built yet.")
                 }
 
+                Section {
+                    if let report = machOReport {
+                        DetailRow(label: "Section in file", value: report.sectionInFile ? "yes" : "no")
+                        DetailRow(label: "Section in memory", value: report.sectionInMemory ? "yes" : "no")
+                        DetailRow(label: "Marker matches", value: report.markerMatches ? "yes" : "no")
+                        if let size = report.declaredSize {
+                            DetailRow(label: "Section size", value: "\(size) bytes")
+                        }
+                        if let address = report.memoryAddress {
+                            DetailRow(
+                                label: "Address",
+                                value: "0x" + String(address, radix: 16)
+                            )
+                        }
+                        if let bytes = report.memoryBytes {
+                            DetailRow(
+                                label: "Read back",
+                                value: bytes.map { String(format: "%02X", $0) }.joined(separator: " ")
+                            )
+                        }
+                        Text(report.note).font(.caption).foregroundStyle(.secondary)
+                    }
+                    Button {
+                        machOReport = MachOSelfTest.run()
+                    } label: {
+                        Label("Check the executable's sections", systemImage: "doc.badge.gearshape")
+                    }
+                } header: {
+                    Text("Executable")
+                } footer: {
+                    Text("Reads this app's own executable and asks the system for a section the Mach-O generator would add. The ordinary build has no such section; the separate machotest build does, and only that build can report the marker coming back.")
+                }
+
                 Section("Build") {
                     Text("Builds run in the foreground only. iOS suspends apps in the background, so a build that is interrupted is reported as stopped rather than resumed automatically.")
                         .font(.caption)
@@ -125,11 +159,11 @@ struct ResearchView: View {
     var body: some View {
         List {
             Section("What works today") {
-                Text("Reading a game's package headers and their contents, checking a prod.keys against that content, decrypting the Program NCA's ExeFS, and compiling Metal source on this device.")
+                Text("Reading a game's package headers and their contents, checking a prod.keys against that content, decrypting the Program NCA, extracting its ExeFS, extracting the base game's RomFS with its IVFC chain verified, and compiling Metal source on this device.")
                     .font(.subheadline)
             }
             Section("What does not") {
-                Text("RomFS extraction, module rewriting, shader translation, linking the game's code and writing an IPA. Each of those stages reports what it is missing instead of pretending to run.")
+                Text("Merging a game update's RomFS, module rewriting, shader translation, and the game's executable. The Mach-O half of the executable design is built and tested, but no game's code has been appended to a real executable yet. Each stage reports what it is missing instead of pretending to run.")
                     .font(.subheadline)
             }
             Section {
