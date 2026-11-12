@@ -97,6 +97,14 @@ than half-read. So RomFS output today is the base game's data only. It also refu
 an image holding two paths that differ only in case: the RomFS is case-sensitive and
 iOS's volume is not, so those would be one file on the device.
 
+It also does not carry a directory that holds no files. The extraction manifest lists
+files, so an empty directory in the RomFS metadata is dropped and never reaches the
+disk or the image — while upstream's packer walks a folder and keeps it. A game that
+counts a directory's entries, or opens one it expects to exist, would see the
+difference. Fixing it means recording directories in the extraction manifest (a
+format bump, and the checkpoint with it), which is the next change to this stage
+rather than a claim that it already works.
+
 ### The game-data image in detail
 
 The image exists because of a measurement, not a preference: a 15.9 GiB game packed

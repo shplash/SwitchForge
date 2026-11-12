@@ -113,8 +113,12 @@ the format for it, so this project writes that format rather than inventing one:
 - **Reaching the phone without a Mac — not built.** The image is written inside the
   app's own `Documents`, which Files already reaches, so the transfer half is a
   matter of the import screen: pick an image in Files, verify it against its
-  manifest, and record it against the game. Upstream's host already looks for
-  `Documents/romfs.img`, which is the name this stage writes.
+  manifest, and record it against the game. The name matters and the two halves
+  differ upstream: an extraction folder holds `RomFS.img` (which is what this stage
+  writes), while the copy the iOS startup compares against the app's `romfs.id` is
+  `Documents/romfs.img`. iOS's volume matches case-insensitively so one file serves
+  both, but an import that has to work on a case-sensitive volume must land on the
+  lower-case name.
 
 Two consequences that reach back into earlier stages:
 
