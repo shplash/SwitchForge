@@ -225,6 +225,36 @@ That succeeds today for a rewritten executable, on the CI runner. It is still
 were written on the device rather than by a linker. The `machotest` IPA exists to
 answer exactly that, and it is the next thing to run.
 
+### The one thing that could still break it: `__LINKEDIT`
+
+Appending after the end of the file is what keeps every existing offset valid. It
+also means the new segments sit **after** `__LINKEDIT` in the file, and that is the
+part of this design that has not been checked against a real signer.
+
+`codesign` puts its signature at the end of the file, and to do that it extends
+`__LINKEDIT` to cover everything from that segment's file offset to the new end —
+which, in a rewritten executable, includes the appended segments. A linker and
+`codesign_allocate` both keep a segment's `vmsize` at least as large as its
+`filesize`. If both of those hold, `__LINKEDIT`'s **virtual** range grows over the
+appended segments, and dyld rejects a Mach-O whose segments overlap.
+
+This has not been measured here, so it is written down as the question the device
+run settles rather than as a defect. There are three outcomes:
+
+| What happens | What it means |
+|---|---|
+| It launches, and `getsectiondata` returns the marker | The layout is fine as it is. Nothing to change. |
+| `codesign` refuses the rewritten bundle | CI catches it first, in the packaging step, and prints the signer's own message. |
+| It installs but iOS does not launch it, or dyld reports an overlap | The writer must place the new segments **before** `__LINKEDIT` and move `__LINKEDIT` after them. |
+
+The third case is the expensive one, which is why the writer is not being changed
+on a guess. Moving `__LINKEDIT` means adding one delta to every offset that points
+into it: `LC_SYMTAB`'s two, `LC_DYSYMTAB`'s several, `LC_DYLD_INFO_ONLY`'s three,
+`LC_FUNCTION_STARTS`, `LC_DATA_IN_CODE`, `LC_DYLD_EXPORTS_TRIE` and
+`LC_DYLD_CHAINED_FIXUPS`. Each is an absolute file offset, so one missed offset
+gives a binary that signs cleanly and crashes on launch. That work is worth doing
+only once the experiment says it is needed.
+
 ## What has been built
 
 `MachO` (`App/Sources/Backend/MachO/MachO.swift`) reads a 64-bit executable's

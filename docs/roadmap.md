@@ -13,21 +13,34 @@ Nothing else matters if this fails, and no amount of shader work makes it work.
 See [executable-generation.md](executable-generation.md) for the evidence and the
 structural problem in full.
 
-1. Build a template executable in CI from SwitchForge's own vendored host sources,
-   with spare `sizeofcmds` room and spare `section_64` slots in `__TEXT`.
-2. Write, in Swift, the code that appends a segment at the end of the file and adds
-   the load commands for it. `MachO` already parses and validates the result; this
-   is the writing half.
-3. Put a known byte sequence — `53 57 46 4F 52 47 45`, "SWFORGE" — into a section
-   named `__dmtestx0` under `__TEXT`, and a second segment `__DMTESTW` with an
-   `__img` section.
-4. Validate the rewritten executable with `MachO.validate` and
-   `MachO.checkGameSectionLayout`, both of which already exist and are unit-tested.
-5. Sideload it, confirm the app launches, and confirm `getsectiondata` returns
-   exactly those bytes.
-6. If `getsectiondata` cannot find a section in an appended segment, the host's
-   lookup has to change: it matches segment names exactly, so it would need its own
-   scan by section name. That is a small change in code this project builds.
+Steps 1–4 are done; step 5 is the one that decides the product.
+
+1. ~~Build a template executable in CI with spare `sizeofcmds` room.~~ The writer
+   instead measures the room the linker already left and refuses, with the numbers,
+   when it is short. A real template only needs `-Wl,-headerpad_max_install_names`.
+2. ~~Write, in Swift, the code that appends a segment at the end of the file and
+   adds the load commands for it.~~ `MachOWriter` does this, and `MachO` parses and
+   validates the result. Both are unit-tested, and CI runs them on the executable
+   the same job built.
+3. ~~Put a known byte sequence into a section, plus a second segment with `__img`.~~
+   CI writes `__DMPOCT,__dmpocx0` (`53 57 46 4F 52 47 45`, "SWFORGE"),
+   `__DMPOCT,__dmpocx1` and `__DMPOCW,__img`, then reads the result back with
+   Apple's `otool` so the proof does not rest on this project's own parser.
+4. ~~Validate the rewritten executable.~~ Done, with `otool` and `codesign` as well
+   as `MachO.validate`.
+5. **Open.** Sideload `SwitchForge-machotest.ipa`, confirm the app launches, and
+   confirm `getsectiondata` returns exactly those bytes. Settings › Executable runs
+   that check on the device and reports what it found.
+6. **The naming question, which the writer has already answered one way.**
+   Upstream's `loader.c` looks up `__TEXT,__dm<name>x0`. But a section's `segname`
+   must be the name of the segment that holds it, so a section appended at the end
+   of the file cannot live under `__TEXT` without extending `__TEXT`'s file range
+   over every segment after it. The writer therefore gives the game's code its own
+   executable segment. Since SwitchForge builds its own host from vendored sources,
+   the host's lookup is changed to that segment's name. The alternative — a
+   placeholder region reserved inside `__TEXT` when the template is built — costs a
+   template as large as the reservation, for every game. Both are described in
+   [executable-generation.md](executable-generation.md).
 
 Only after step 5 passes is it worth doing any of the rest.
 
