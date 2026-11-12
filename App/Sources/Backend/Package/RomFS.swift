@@ -246,6 +246,12 @@ enum RomFS {
                 throw Error.badEntry("a file name at 0x\(String(offset, radix: 16)) runs past the table")
             }
             let name = try safeName(Array(fileTable[(base + 0x20)..<(base + 0x20 + nameSize)]))
+            // Only the root directory entry has an empty name. A *file* with one
+            // would resolve to its directory's own path, so writing it would clash
+            // with that directory rather than produce a file.
+            guard !name.isEmpty else {
+                throw Error.badName("a file entry at 0x\(String(offset, radix: 16)) has no name")
+            }
 
             let start = dataOffset.addingReportingOverflow(fileOffset)
             let end = start.partialValue.addingReportingOverflow(size)

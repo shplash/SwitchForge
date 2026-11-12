@@ -183,6 +183,44 @@ than `__TEXT`, so that a successful device run also proves the new segment is
 reachable at all. If the marker came back only from `__TEXT` and never from a new
 segment, route (B) would be dead and (A) would be the only option.
 
+### What upstream's own linker output contains
+
+Read from `dm/ios/tools/gen_embed.py` and `dm/host/loader.c` in nxnative at
+`0c07813`, rather than inferred. For one module `<name>` the generated assembly is:
+
+| Section | Segment | Contents |
+|---|---|---|
+| `__dm<name>x0` | `__TEXT` | original text, `[0, round16K(TEXT_END))` |
+| `__img` | `__DM<name>W` | read/write: rest of ro + data + bss, `[round16K(TEXT_END), PATCH_OFF)` |
+| `__dm<name>x1` | `__TEXT` | patch area, `[PATCH_OFF, round16K(end of file))` |
+| `__dm<name>x2` | `__TEXT` | only with a back patch area: the last `BACK_LEN` bytes |
+
+Three facts follow, and two of them change what this document assumed:
+
+1. **The code sections really are in `__TEXT`**, and the loader really does call
+   `getsectiondata(IMAGE_MH, "__TEXT", "__dm<name>x0", &z0)`. So a section appended
+   under a new segment name is *not* what upstream produces, and the host's lookup
+   has to be this project's own — which is why (B) below costs a host change.
+2. **Upstream is limited to one executable segment, deliberately.** `gen_embed.py`
+   line 1: *"code going into the single executable segment `__TEXT` only (Apple
+   ITMS-90999: only one segment with execute permission is allowed)"*. That rule is
+   App Store submission validation, not a dyld rule, and a sideloaded IPA never goes
+   through it — but it is the reason upstream cannot do what (B) does, and it is
+   worth knowing before assuming the two designs are interchangeable.
+3. **The whole image is remapped at run time.** The pieces are not adjacent in the
+   executable; `loader.c` reserves one contiguous address range and `vm_remap`s them
+   back at their original relative offsets, so PC-relative addressing inside the game
+   needs no fixups. That is why each piece must be 16 KB aligned at both ends, which
+   is the alignment `MachO` and `MachOWriter` enforce.
+
+Two limits from the same source are worth recording because they bound the design: a
+Mach-O holds at most 255 sections, so the game's separately loaded NRO modules are
+*packed* into `__dm_nro_x0` / `__DM_NRO_W,__img` / `__dm_nro_x1` with a table in
+`__DATA,__dm_nro_tab` (three sections per module would pass 255 for a game with 98
+of them); and a game whose code comes through `nn::jit` gets a captured image in
+`__TEXT,__dm_jit`. A generator that appends one segment per module would hit the
+section limit on exactly the games upstream had to work around.
+
 ## What has to be true, and its state
 
 | Requirement | State |

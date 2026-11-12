@@ -265,7 +265,7 @@ enum GameDataArchive {
                 current = 0
             }
             plan.append((file, currentShard, current))
-            shardBytes[currentShard] += file.bytes
+            shardBytes[currentShard] += Int64(file.bytes)
             shardFiles[currentShard] += 1
             current += size
         }
