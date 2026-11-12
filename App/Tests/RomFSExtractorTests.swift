@@ -150,6 +150,36 @@ final class RomFSExtractorTests: XCTestCase {
         )
     }
 
+    /// iOS keeps this folder on a case-insensitive volume, so two names that differ
+    /// only in case are one file there. Refusing says why; writing both would fail
+    /// read-back later with a hash mismatch that names neither cause.
+    func testTwoPathsDifferingOnlyInCasePublishNothing() throws {
+        let built = try SyntheticRomFS.buildNSP(files: [
+            ("A.txt", Array("UPPER".utf8)),
+            ("a.txt", Array("lower".utf8))
+        ])
+        let url = directory.appendingPathComponent("case.nsp")
+        try Data(built.nsp).write(to: url)
+        let keys = try KeySet.parse(built.keyText)
+        let scan = try PackageScanner.scan(url: url, keys: keys)
+        let member = try XCTUnwrap(scan.programNCA)
+        let header = try XCTUnwrap(member.header)
+
+        XCTAssertThrowsError(try RomFSExtractor.extract(
+            package: url, scan: scan, member: member, header: header,
+            keys: keys, output: output()
+        )) { error in
+            guard case RomFSExtractor.Error.caseCollision(let first, let second) = error else {
+                return XCTFail("expected caseCollision, got \(error)")
+            }
+            XCTAssertEqual([first, second].sorted(), ["A.txt", "a.txt"])
+        }
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: output().path),
+            "an image with two names differing only in case must publish nothing"
+        )
+    }
+
     func testTheManifestCarriesAKeyLabelAndNoKeyValue() throws {
         let prepared = try prepare()
         _ = try run(prepared)

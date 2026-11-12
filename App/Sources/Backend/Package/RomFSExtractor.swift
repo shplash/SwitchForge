@@ -126,6 +126,7 @@ enum RomFSExtractor {
         case readBackSize(path: String, expected: Int, found: Int)
         case noFiles
         case duplicatePath(String)
+        case caseCollision(String, String)
         case cancelled(Int, Int)
         case manifestInvalid(String)
         case publishFailed(String)
@@ -156,6 +157,9 @@ enum RomFSExtractor {
             case .duplicatePath(let path):
                 return "The RomFS lists \(path) more than once, so the image's metadata is damaged and one of "
                     + "the two would silently replace the other. Nothing was published."
+            case .caseCollision(let first, let second):
+                return "The RomFS lists both \(first) and \(second). iOS keeps this folder on a case-insensitive "
+                    + "volume, where those are one file, so one would overwrite the other. Nothing was published."
             case .cancelled(let done, let total):
                 return "Extraction was stopped after \(done) of \(total) file(s). What was written is kept so "
                     + "the next run can resume; nothing was published."
@@ -420,10 +424,24 @@ enum RomFSExtractor {
 
     /// Two entries resolving to the same path would silently overwrite each other,
     /// and the manifest would then describe a file the user does not have.
+    ///
+    /// The same is true of two paths that differ only in case. A RomFS is
+    /// case-sensitive, but iOS keeps this folder on a case-insensitive volume, so
+    /// `A.txt` and `a.txt` are one file there. Catching it here says what is wrong;
+    /// the alternative is writing both, then failing the read-back with a hash
+    /// mismatch that names neither cause.
     private static func checkForDuplicates(_ entries: [RomFS.Entry]) throws {
         var seen = Set<String>()
-        for entry in entries where !seen.insert(entry.path).inserted {
-            throw Error.duplicatePath(entry.path)
+        var folded: [String: String] = [:]
+        for entry in entries {
+            guard seen.insert(entry.path).inserted else {
+                throw Error.duplicatePath(entry.path)
+            }
+            let key = entry.path.lowercased()
+            if let other = folded[key], other != entry.path {
+                throw Error.caseCollision(other, entry.path)
+            }
+            folded[key] = entry.path
         }
     }
 
