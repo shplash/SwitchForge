@@ -159,7 +159,7 @@ enum StageCatalog {
                 // Before the code stages, because it depends only on the extraction
                 // and because it is the step that lets a 15 GB game install: the
                 // archive is imported through Files, not carried inside the IPA.
-                BuildStage(id: "data", title: "Write the game data archive", detail: "Pack the extracted game data into an index and shards, verify every file against it and publish it for import through Files."),
+                BuildStage(id: "data", title: "Write the game data image", detail: "Pack the extracted game data into one indexed image, verify every file against it and publish it for import through Files."),
                 BuildStage(id: "rewrite", title: "Rewrite game modules", detail: "Patch the Switch modules so they run on the host in place of Horizon."),
                 BuildStage(id: "split", title: "Split and translate shaders", detail: "Find every shader program and translate its GPU code to SPIR-V, then to MSL."),
                 BuildStage(id: "metal", title: "Compile Metal libraries", detail: "Compile each MSL source into a Metal library on the device."),

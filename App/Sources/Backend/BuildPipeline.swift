@@ -49,7 +49,7 @@ struct BuildPipeline {
         case "package":
             return packageStage(context: context)
         case "data":
-            return await dataStage(context: context)
+            return await dataStage(context: context, report: report)
         default:
             return .failed("The stage \(stage.id) is not implemented in this build.")
         }
@@ -615,7 +615,7 @@ struct BuildPipeline {
         )
     }
 
-    private static func dataStage(context: Context) async -> StageOutcome {
+    private static func dataStage(context: Context, report: Reporter) async -> StageOutcome {
         // The archive is written from a published RomFS extraction, so it depends on
         // the `romfs` stage having run in this job and published its manifest.
         let extractFolder = context.layout.builds
@@ -662,24 +662,27 @@ struct BuildPipeline {
             let result = try await Task.detached(priority: .userInitiated) {
                 try GameDataArchive.write(romFS: romfs, extraction: extraction, output: output)
             }.value
+            for step in result.steps {
+                report(LogLine(level: .good, text: "\(step.title): \(step.detail)"))
+            }
             if result.alreadyComplete {
                 return .done(
-                    "The game data archive was already written and verified: \(result.fileCount) file(s), "
-                        + "\(ByteText.string(result.totalBytes)), \(result.shardCount) shard(s) and a "
-                        + "\(ByteText.string(result.indexBytes)) index, every file re-checked against it. "
-                        + "Nothing was rewritten. It is at \(result.archivePath)."
+                    "The game data image was already written and verified: \(result.fileCount) file(s), "
+                        + "\(ByteText.string(result.totalBytes)), every one re-checked against it. Nothing was "
+                        + "rewritten. It is at \(result.imagePath)."
                 )
             }
             return .done(
-                "Game data archived: \(result.fileCount) file(s), \(ByteText.string(result.totalBytes)), in "
-                    + "\(result.shardCount) shard(s) and a \(ByteText.string(result.indexBytes)) index. Every "
-                    + "file was read back out of its shard and its SHA-256 matched before the archive was "
-                    + "published. Import it through Files; it is at \(result.archivePath)."
+                "Game data imaged: \(result.fileCount) file(s), \(ByteText.string(result.totalBytes)), as one "
+                    + "\(ByteText.string(result.imageBytes)) file with a "
+                    + "\(ByteText.string(result.indexBytes)) index over \(result.entryCount) entries. Every file "
+                    + "was read back out of the image and its SHA-256 matched before it was published. Its "
+                    + "identity is \(result.identity); it is at \(result.imagePath)."
             )
         } catch let error as GameDataArchive.Error {
             return .failed(error.localizedDescription)
         } catch {
-            return .failed("Archiving failed: \(error.localizedDescription)")
+            return .failed("Imaging failed: \(error.localizedDescription)")
         }
     }
 }

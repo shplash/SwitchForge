@@ -35,7 +35,7 @@ App/Sources/
       MachOWriter.swift     a segment and its sections appended to one
       MachOSelfTest.swift   whether this build's own executable carries them
     Archive/
-      GameDataArchive.swift a game's data as one index, shards and a manifest
+      GameDataArchive.swift a game's data as one DMROMFS1 image plus a manifest
   Views/
     RootView.swift          tabs, shared small views, colour and symbol maps
     LibraryView.swift       imported games and their files
@@ -65,7 +65,7 @@ SwitchForge/
   Builds/<job>/extract/ExeFS.partial/ staging, only while that stage runs
   Builds/<job>/extract/RomFS/         a published RomFS: files/ + manifest.json
   Builds/<job>/extract/RomFS.partial/ staging: files/ + checkpoint.json
-  Builds/<job>/data/GameData/         an archive: index.sfidx, shard-NNN.bin, archive.json
+  Builds/<job>/data/GameData/         an image: RomFS.img + archive.json
   Cache/                reusable stage output (empty until stages write to it)
 ```
 
@@ -73,11 +73,12 @@ Two folders in the app claim to hold a finished output, and each says so with a
 manifest that covers itself: a published `RomFS`, whose `manifest.json` records
 every file's path, length and SHA-256 plus the source's identity, the section it
 came from, the key *label* that opened it and the extractor's version; and a
-published `GameData`, whose `archive.json` records the index's size and SHA-256 and
-every shard's size and file count. Reading either back and re-hashing what it
-claims is what `verifyPublished` and `GameDataArchive.verify` do, and nothing
-treats a folder as complete without it. The `.partial` folders beside them are work
-in progress; they are never mistaken for a result.
+published `GameData`, whose `archive.json` records the image's size, its index
+offset and size, the index's SHA-256, the `DMROMFSID1` identity line the host
+compares, and every file's hash. Reading either back and re-hashing what it claims
+is what `verifyPublished` and `GameDataArchive.verify` do, and nothing treats a
+folder as complete without it. The `.partial` folders beside them are work in
+progress; they are never mistaken for a result.
 
 `UIFileSharingEnabled` and `LSSupportsOpeningDocumentsInPlace` are on, so the
 folder is reachable in Files, which is also how a split data archive will be
@@ -136,12 +137,13 @@ what its note claims.
    material. *In source, unit-tested, reference-checked against hactool; not
    device-tested and not real-dump-tested. Base game only: an update's BKTR
    RomFS is refused by name.*
-5. **data** — turns that published extraction into the game's data archive: one
-   `index.sfidx` with paths sorted, shards of at most 200 MiB holding whole files,
-   and an `archive.json` that covers the index and every shard. It sits here, before
-   the code stages, because it depends only on the extraction and because it is what
-   keeps a 15 GB game from being a 15 GB IPA. *In source, unit-tested; not
-   device-tested and not real-dump-tested.*
+5. **data** — turns that published extraction into the game's data image: one
+   `RomFS.img` in nxnative's `DMROMFS1` layout, whose entries are breadth-first with
+   each directory's children sorted, so a path is a binary search per component. The
+   index is written last, so a truncated copy is refused rather than mounted. It sits
+   here, before the code stages, because it depends only on the extraction and
+   because it is what keeps a 15 GB game from being a 15 GB IPA. *In source,
+   unit-tested; not device-tested and not real-dump-tested.*
 6. **rewrite** — patch the Switch modules. *Blocked: upstream's rewriter and a
    game profile are not vendored.*
 7. **split** — find and translate shaders. *Blocked: needs upstream's splitter,

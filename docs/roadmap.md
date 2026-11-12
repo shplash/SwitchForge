@@ -93,23 +93,28 @@ recorded here:
 - Copying 300,000 small files to a phone takes hours, because Files and Finder do a
   round trip per file, and costs about 1 GB of block overhead besides.
 
-The shape that fits this app is therefore the same one, and it is now built as far
-as it can be without the host:
+The shape that fits this app is therefore the same one, and upstream already ships
+the format for it, so this project writes that format rather than inventing one:
 
 - **Packing — built.** `GameDataArchive.write` takes a published RomFS extraction
-  and writes `<archive>/index.sfidx` plus `shard-NNN.bin`, grouped in path order so
-  one shard holds one kind of content, never more than 512 shards, and every file
-  hashed as it is copied. It is written to a staging folder, read back out of its
-  shards in full, covered by an `archive.json`, and only then renamed into place.
-- **Reading — built, as far as the archive.** `GameDataArchive.open` maps the index
-  and `Reader.stream` walks a path by binary search and reads its bytes with
-  `pread` in 1 MiB pieces. What is missing is the host's filesystem layer that a
-  game's file calls would land in; that belongs with the host, not with the archive.
-- **Reaching the phone without a Mac — not built.** The archive is written inside
-  the app's own `Documents`, which Files already reaches, so the transfer half is
-  a matter of the import screen: pick the archive in Files, verify it against its
-  manifest, and record it against the game. The IPA then carries the executable,
-  the shader library and the index, and not the game's data.
+  and writes one `RomFS.img` in nxnative's `DMROMFS1` layout: a 32-byte header, the
+  files' bytes, then an index of 24-byte entries and a name pool. Each directory's
+  children are consecutive entries sorted by name bytes, and directories are
+  numbered breadth-first, so a path is a binary search per component and a listing
+  is one contiguous run. The index is last, so a copy cut off part way is refused
+  rather than mounted. Every file is hashed as it is copied, the whole image is read
+  back and hashed again, and only then is it renamed into place with an
+  `archive.json` beside it.
+- **Reading — built, as far as the image.** `GameDataArchive.open` reads the header
+  and the whole index, `Image.entry` walks a path by binary search, and
+  `Image.stream` reads its bytes in 1 MiB pieces. What is missing is the host's
+  filesystem layer that a game's file calls would land in; that belongs with the
+  host, not with the image.
+- **Reaching the phone without a Mac — not built.** The image is written inside the
+  app's own `Documents`, which Files already reaches, so the transfer half is a
+  matter of the import screen: pick an image in Files, verify it against its
+  manifest, and record it against the game. Upstream's host already looks for
+  `Documents/romfs.img`, which is the name this stage writes.
 
 Two consequences that reach back into earlier stages:
 
@@ -124,11 +129,11 @@ Two consequences that reach back into earlier stages:
   jetsam, and the entitlement has to be in the signature the sideloader keeps. That
   belongs in the packaging stage's own notes, not in a troubleshooting page.
 
-Nothing of the archive needs a Mac, and the packing half is written and tested
-against synthetic extractions. What is left is the import screen and the host's
-read path. It is written down because it changes what the packaging stage has to
-do, and because doing it the other way round — putting the assets in the IPA first
-— would produce an artifact that cannot be installed.
+Nothing of the image needs a Mac, and the packing half is written and tested against
+synthetic extractions. What is left is the import screen and the host's read path. It
+is written down because it changes what the packaging stage has to do, and because
+doing it the other way round — putting the assets in the IPA first — would produce an
+artifact that cannot be installed.
 
 The design above is taken from that project's description of its archive; no code
 from it has been copied, and its licence builds on upstream's MIT. Anything adopted

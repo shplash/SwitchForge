@@ -91,8 +91,8 @@ targets:
       # The Mach-O reader and validator are plain Swift over bytes, so the tests
       # that prove them are logic tests too.
       - path: App/Sources/Backend/MachO
-      # The game-data archive is Foundation and CryptoKit only: an index, shard
-      # files and a manifest that covers both, all over ordinary file I/O.
+      # The game-data image is Foundation and CryptoKit only: one image file, an index
+      # of 24-byte entries and a manifest that covers both, all over ordinary file I/O.
       - path: App/Sources/Backend/Archive
       - path: App/Sources/Model/Models.swift
       - path: App/Sources/Model/Storage.swift

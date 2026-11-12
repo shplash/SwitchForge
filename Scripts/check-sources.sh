@@ -168,36 +168,43 @@ else
 fi
 
 echo
-echo "The game-data archive must stream and publish atomically"
-# The archive copies the whole game. Loading a shard or a source file whole would
-# get the app killed on a phone, so every read is bounded and every write goes
-# through a staging folder that is renamed only after the archive verifies.
+echo "The game-data image must stream and publish atomically"
+# The image copies the whole game. Loading a source file whole would get the app
+# killed on a phone, so every read is bounded and the image is written to a staging
+# folder that is renamed only after it verifies.
 if grep -n 'Data(contentsOf:.*\.path' App/Sources/Backend/Archive/GameDataArchive.swift >/dev/null; then
   bad "GameDataArchive loads a file whole; every read must stream"
 else
-  ok "no game file or shard is loaded whole"
+  ok "no game file is loaded whole"
 fi
 if grep -q 'read(upToCount:' App/Sources/Backend/Archive/GameDataArchive.swift; then
-  ok "the archive reads and writes in bounded pieces"
+  ok "the image reads and writes in bounded pieces"
 else
   bad "GameDataArchive has no bounded read"
 fi
-for name in manifestName indexName; do
+for name in manifestName imageName identityMagic; do
   if grep -q "static let $name" App/Sources/Backend/Archive/GameDataArchive.swift; then
     ok "$name is defined"
   else
     bad "GameDataArchive does not define $name"
   fi
 done
-if grep -q 'stagingFolder(for: output)' App/Sources/Backend/Archive/GameDataArchive.swift; then
-  ok "the archive is written to a staging folder and published by rename"
+# The layout is upstream's DMROMFS1, which a vendored host already reads. Writing a
+# format of this project's own would mean changing the host as well.
+if grep -q 'magic = Array("DMROMFS1"' App/Sources/Backend/Archive/GameDataArchive.swift; then
+  ok "the image is upstream's DMROMFS1, which its host mounts"
 else
-  bad "nothing stages the archive before publishing it"
+  bad "the image magic is not DMROMFS1"
 fi
-if grep -q 'func verify(at folder: URL)' App/Sources/Backend/Archive/GameDataArchive.swift; then
-  ok "a published archive is re-checked against its own manifest"
+if grep -q 'stagingFolder(for: output)' App/Sources/Backend/Archive/GameDataArchive.swift; then
+  ok "the image is written to a staging folder and published by rename"
 else
-  bad "nothing re-checks a published archive"
+  bad "nothing stages the image before publishing it"
+fi
+if grep -q 'func verify(at folder: URL' App/Sources/Backend/Archive/GameDataArchive.swift; then
+  ok "a published image is re-checked against its own manifest"
+else
+  bad "nothing re-checks a published image"
 fi
 if grep -q 'App/Sources/Backend/Archive' project.yml; then
   ok "the test target compiles the archive sources"

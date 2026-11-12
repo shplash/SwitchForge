@@ -28,8 +28,8 @@ A stage is never called "works" on the strength of its source existing.
 | Check keys against a package | **In source, unit-tested** | — | yes | no |
 | Decrypt ExeFS (Program NCA section 0) | **In source, unit-tested** | hactool `nca.c` | yes | no |
 | Decrypt RomFS (Program NCA section 1) | **In source, unit-tested** | hactool `nca.c`, `ivfc.h`, `romfs.c` | no | no |
-| Write the game-data archive (index + shards) | **In source, unit-tested** | its own format, sized from a fork's measurements | no | n/a |
-| Read a game-data archive at run time | **In source, unit-tested** (the reader only) | — | no | n/a |
+| Write the game-data image (`DMROMFS1`) | **In source, unit-tested** | upstream `dm/tools/romfs_image.py` | no | n/a |
+| Read a game-data image at run time | **In source, unit-tested** (the reader only) | upstream `romfs_image.py` | no | n/a |
 | Merge a game update (BKTR) | Not built | — | — | — |
 | Read an XCI game card image | Not built | — | — | — |
 | Rewrite modules | Not built | — | — | — |
@@ -97,41 +97,47 @@ than half-read. So RomFS output today is the base game's data only. It also refu
 an image holding two paths that differ only in case: the RomFS is case-sensitive and
 iOS's volume is not, so those would be one file on the device.
 
-### The game-data archive in detail
+### The game-data image in detail
 
-The archive exists because of a measurement, not a preference: a 15.9 GiB game
-packed whole is 372,660 archive entries and iOS refuses the install with
-`PackageExtractionFailed`, and copying its 300,000 files one at a time through
-Files costs a round trip per file.
+The image exists because of a measurement, not a preference: a 15.9 GiB game packed
+whole is 372,660 archive entries and iOS refuses the install with
+`PackageExtractionFailed`, and copying its 300,000 files one at a time through Files
+runs the phone's file service out of open files.
 
 - **In source.** `App/Sources/Backend/Archive/GameDataArchive.swift` writes one
-  index (`index.sfidx`) plus shards of at most 200 MiB, and a manifest
-  (`archive.json`) that covers the index and every shard. Entries are sorted by
-  path, so a path is found by binary search and a directory is one contiguous run.
-  A file is never split across two shards.
+  `RomFS.img` in nxnative's `DMROMFS1` layout, plus an `archive.json` that covers it.
+  Entries are breadth-first with each directory's children sorted by name bytes, so a
+  path is found by binary search per component and a listing is one contiguous run.
+  The index is written last, so a copy cut off part way is refused rather than
+  mounted.
+- **Reference-checked, and the format is not this project's own.** The layout, the
+  entry record, the breadth-first numbering, the sorted child runs and the
+  `DMROMFSID1` identity line are all taken from `dm/tools/romfs_image.py` at upstream
+  `0c07813`, and the host already mounts that format. That is the strongest form of
+  reference check available here: the bytes are what another implementation reads.
+  The identity is additionally recomputed in the tests from upstream's description of
+  it (FNV-1a 64 over the header and index), independently of the code under test.
 - **Unit-tested.** `App/Tests/GameDataArchiveTests.swift` builds a synthetic
-  extracted RomFS and checks the round trip of every file's bytes, binary-search
-  lookup over 200 paths, that a shard holds whole files, that an oversized file
-  gets a shard of its own, and that a second run rewrites nothing. It also checks
-  every refusal: a file that changed since the extraction was verified, a missing
-  file, a path that could escape the folder, an edited manifest, an index that
-  disagrees with its manifest, a missing shard, a damaged shard, a cancelled run
-  publishing nothing, a failed run leaving the previous archive intact, too many
-  shards, and bounded read-back pieces.
-- **Reference-checked: no.** The format is this project's own, so there is no
-  independent implementation to compare it with. What *is* taken from outside is
-  the sizing: one index plus shards, 200 MiB each, from the measurements the fork
-  of upstream published (recorded in [roadmap.md](roadmap.md)).
-- **Not device-tested and not real-dump-tested.** No archive has been written from
-  a real game's data.
+  extracted RomFS and checks the round trip of every file's bytes, nested lookups two
+  levels deep, binary-search lookup over 200 paths, the breadth-first entry order, the
+  header's own sizes, the identity line, and that a second run rewrites nothing. It
+  also checks every refusal: a file that changed since the extraction was verified, a
+  missing file, a path that could escape, an edited manifest, a truncated image, a
+  missing image, a damaged data byte, an edited index, a cancelled run publishing
+  nothing, a failed run leaving the previous image intact, and bounded read-back
+  pieces.
+- **Not device-tested and not real-dump-tested.** No image has been written from a
+  real game's data, and nothing has mounted one.
 - **What is missing around it.** A reader exists and is tested, but the host's
-  filesystem layer that would answer a game's file calls from an archive does not,
-  and neither does the Files import screen. Until those exist the archive is a
-  verified artifact, not something a game can use.
+  filesystem layer that would answer a game's file calls from an image does not, and
+  neither does the Files import screen. Until those exist the image is a verified
+  artifact, not something a game can use.
 
-What it does not do: compress. Shards hold the bytes verbatim, which is deliberate
-— the game reads them directly and a compressed container would put a decompressor
-in the read path.
+What it does not do: compress. The image holds the bytes verbatim, which is
+deliberate — the host reads file ranges straight out of it and a compressed container
+would put a decompressor in the read path. It also cannot mark a file as damaged
+(upstream's `flags` byte is 1 in that case): this writer only images what it verified,
+and its reader refuses a flagged entry rather than mounting it.
 
 ### The Mach-O writer in detail
 

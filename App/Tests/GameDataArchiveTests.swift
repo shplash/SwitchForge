@@ -2,12 +2,18 @@ import XCTest
 import Foundation
 import CryptoKit
 
-/// Tests for the game-data archive: the index, the shards, the manifest that covers
-/// both, and the reader that a game's filesystem layer would use.
+/// Tests for the game-data image: the `DMROMFS1` index, the entry table, the
+/// identity line the host compares, and the reader a filesystem layer would use.
 ///
 /// These build a synthetic extracted RomFS on disk, which is the same input the
-/// archive stage gets in a real build: a `files/` tree plus the extraction's own
+/// image stage gets in a real build: a `files/` tree plus the extraction's own
 /// manifest. Nothing here needs a game, a key or a device.
+///
+/// The format is upstream's, so the expectations are upstream's too: the index is
+/// last, entries are breadth-first with each directory's children sorted by name
+/// bytes, and the identity is FNV-1a 64 over the header and index. The identity is
+/// recomputed here from the description in `dm/tools/romfs_image.py`, independently
+/// of the code under test.
 final class GameDataArchiveTests: XCTestCase {
 
     private var directory: URL!
@@ -67,17 +73,35 @@ final class GameDataArchiveTests: XCTestCase {
             digest: ""
         )
         manifest.digest = RomFSExtractor.digest(of: manifest)
-        let data = try JSONEncoder().encode(manifest)
-        try data.write(to: romfs.appendingPathComponent(RomFSExtractor.manifestName))
+        try JSONEncoder().encode(manifest)
+            .write(to: romfs.appendingPathComponent(RomFSExtractor.manifestName))
         return romfs
     }
 
-    private func loadExtraction(_ romfs: URL) throws -> RomFSExtractor.Manifest {
+    /// The manifest a published extraction carries. Named so that a local variable can
+    /// be called `extraction` without shadowing this call.
+    private func published(_ romfs: URL) throws -> RomFSExtractor.Manifest {
         try RomFSExtractor.loadManifest(at: romfs)
     }
 
-    private func archiveURL() -> URL {
+    private func output() -> URL {
         directory.appendingPathComponent("GameData", isDirectory: true)
+    }
+
+    private func writeImage(_ romfs: URL, isCancelled: @escaping () -> Bool = { false }) throws
+        -> GameDataArchive.Result
+    {
+        try GameDataArchive.write(
+            romFS: romfs,
+            extraction: try published(romfs),
+            output: output(),
+            isCancelled: isCancelled
+        )
+    }
+
+    /// The raw bytes of the published image.
+    private func imageBytes() throws -> [UInt8] {
+        [UInt8](try Data(contentsOf: GameDataArchive.imageURL(in: output())))
     }
 
     // MARK: - Round trip
@@ -91,30 +115,50 @@ final class GameDataArchiveTests: XCTestCase {
             "empty.bin": []
         ]
         let romfs = try makeExtraction(contents)
-        let extraction = try loadExtraction(romfs)
+        let result = try writeImage(romfs)
 
-        let result = try GameDataArchive.write(
-            romFS: romfs, extraction: extraction, output: archiveURL(), shardSize: 4096
-        )
         XCTAssertFalse(result.alreadyComplete)
         XCTAssertEqual(result.fileCount, contents.count)
         XCTAssertEqual(result.totalBytes, Int64(contents.values.reduce(0) { $0 + $1.count }))
+        XCTAssertEqual(result.verifiedBytes, result.totalBytes)
 
-        let reader = try GameDataArchive.open(at: archiveURL())
-        XCTAssertEqual(reader.entries.count, contents.count)
-
+        let image = try GameDataArchive.open(at: output())
         for (path, expected) in contents {
-            let entry = try XCTUnwrap(reader.entry(path), "\(path) is not in the index")
+            let entry = try XCTUnwrap(image.entry(path), "\(path) is not in the index")
+            XCTAssertFalse(entry.isDirectory, "\(path) came back as a directory")
             var read: [UInt8] = []
-            try reader.stream(entry) { read.append(contentsOf: $0) }
+            try image.stream(entry) { read.append(contentsOf: $0) }
             XCTAssertEqual(read, expected, "\(path) came back different")
         }
-        XCTAssertNil(reader.entry("data/missing.bin"))
+        XCTAssertNil(image.entry("data/missing.bin"))
+        XCTAssertNil(image.entry("nothing/at/all"))
     }
 
-    /// A path found by binary search over a sorted table must be found whatever the
-    /// file order was on disk, including names that differ only after a long common
-    /// prefix.
+    /// A file inside `data` must be found as `data/b.bin`, not `datab.bin`, and a
+    /// nested file must be found through two directory runs.
+    func testNestedPathsAreFoundThroughEveryLevel() throws {
+        let romfs = try makeExtraction([
+            "data/b.bin": [1],
+            "data/sub/deeper/c.bin": [2],
+            "data/sub/d.bin": [3],
+            "other/e.bin": [4]
+        ])
+        _ = try writeImage(romfs)
+
+        let image = try GameDataArchive.open(at: output())
+        XCTAssertEqual(try XCTUnwrap(image.entry("data/b.bin")).size, 1)
+        XCTAssertEqual(try XCTUnwrap(image.entry("data/sub/deeper/c.bin")).size, 1)
+        XCTAssertEqual(try XCTUnwrap(image.entry("data/sub/d.bin")).size, 1)
+        XCTAssertEqual(try XCTUnwrap(image.entry("other/e.bin")).size, 1)
+
+        let names = image.children(of: "data").map { $0.name }.sorted()
+        XCTAssertEqual(names, ["b.bin", "sub"])
+        XCTAssertTrue(try XCTUnwrap(image.entry("data/sub")).isDirectory)
+        XCTAssertEqual(image.children(of: "data/sub").map { $0.name }.sorted(), ["d.bin", "deeper"])
+    }
+
+    /// A path found by binary search over a sorted run must be found whatever the
+    /// file order was, including names that share a long prefix.
     func testEveryPathIsFoundByBinarySearch() throws {
         var contents: [String: [UInt8]] = [:]
         for index in 0..<200 {
@@ -124,157 +168,166 @@ final class GameDataArchiveTests: XCTestCase {
         contents["zzz"] = [1]
         contents["a"] = [2]
         let romfs = try makeExtraction(contents)
+        _ = try writeImage(romfs)
 
-        _ = try GameDataArchive.write(
-            romFS: romfs, extraction: try loadExtraction(romfs), output: archiveURL(), shardSize: 1 << 20
-        )
-        let reader = try GameDataArchive.open(at: archiveURL())
+        let image = try GameDataArchive.open(at: output())
         for path in contents.keys {
-            XCTAssertNotNil(reader.entry(path), "\(path) is not found")
+            XCTAssertNotNil(image.entry(path), "\(path) is not found")
         }
-        XCTAssertEqual(reader.entries.map { $0.path }, reader.entries.map { $0.path }.sorted())
+        let names = image.children(of: "romfs/region/common").map { $0.name }
+        XCTAssertEqual(names, names.sorted(), "a directory's children must be in name order")
     }
 
-    func testTheArchiveIsVerifiedBeforeItIsPublished() throws {
+    // MARK: - The format upstream reads
+
+    /// The header is 32 bytes, the index is last, and the sizes in the header are the
+    /// ones the file really has.
+    func testTheImageHeaderDescribesTheFileItIsIn() throws {
+        let romfs = try makeExtraction(["a.txt": Array("hello".utf8), "b/c.txt": Array("there".utf8)])
+        let result = try writeImage(romfs)
+        let bytes = try imageBytes()
+
+        XCTAssertEqual(Array(bytes[0..<8]), Array("DMROMFS1".utf8))
+        let indexOffset = littleEndian64(bytes, 8)
+        let indexSize = littleEndian64(bytes, 16)
+        let entries = littleEndian64(bytes, 24)
+        XCTAssertEqual(Int(indexOffset + indexSize), bytes.count, "the index must be the last thing in the file")
+        XCTAssertEqual(Int64(bytes.count), result.imageBytes)
+        XCTAssertEqual(Int(indexSize), result.indexBytes)
+        XCTAssertEqual(Int(entries), result.entryCount)
+
+        // Entry 0 is the root: a directory with no name, and its children are the
+        // run that starts at entry 1.
+        let index = Array(bytes[Int(indexOffset)..<(Int(indexOffset) + Int(indexSize))])
+        XCTAssertEqual(littleEndian64(index, 0), 1, "the root's first child")
+        XCTAssertEqual(littleEndian64(index, 8), 2, "the root has two children: a.txt and b")
+        XCTAssertEqual(index[22], 0, "the root is a directory")
+        XCTAssertEqual(littleEndian16(index, 20), 0, "the root's name is empty")
+    }
+
+    /// Entries are breadth-first with each directory's children sorted by name bytes,
+    /// which is what makes a component lookup a binary search.
+    func testEntriesAreBreadthFirstAndChildrenSorted() throws {
+        let romfs = try makeExtraction([
+            "z/zeta": [1],
+            "a/alpha": [2],
+            "m/beta": [3],
+            "top": [4]
+        ])
+        _ = try writeImage(romfs)
+
+        let image = try GameDataArchive.open(at: output())
+        XCTAssertEqual(image.entries.map { $0.name }, ["", "a", "m", "top", "z", "alpha", "beta", "zeta"])
+        XCTAssertEqual(image.entries.map { $0.path }, ["", "a", "m", "top", "z", "a/alpha", "m/beta", "z/zeta"])
+        XCTAssertEqual(image.entries[0].a, 1)
+        XCTAssertEqual(image.entries[0].b, 4)
+        XCTAssertEqual(image.entries[1].a, 5, "a's only child is alpha, at entry 5")
+        XCTAssertEqual(image.entries[1].b, 1)
+    }
+
+    /// The identity line is what the host compares before mounting. It is recomputed
+    /// here from upstream's description — FNV-1a 64 over the header and the whole
+    /// index, as little-endian 64-bit words with the last one zero-padded — so this
+    /// is an independent check of the code that writes it.
+    func testTheIdentityLineMatchesTheFormatUpstreamDefines() throws {
+        let romfs = try makeExtraction(["a.txt": Array("hello".utf8), "b/c.txt": Array("there".utf8)])
+        let result = try writeImage(romfs)
+        let bytes = try imageBytes()
+
+        let indexOffset = Int(littleEndian64(bytes, 8))
+        let indexSize = Int(littleEndian64(bytes, 16))
+        let covered = Array(bytes[0..<32]) + Array(bytes[indexOffset..<(indexOffset + indexSize)])
+        var hash: UInt64 = 0xcbf2_9ce4_8422_2325
+        var at = 0
+        while at + 8 <= covered.count {
+            var word: UInt64 = 0
+            for index in 0..<8 { word |= UInt64(covered[at + index]) << (8 * UInt64(index)) }
+            hash = (hash ^ word) &* 0x0000_0100_0000_01b3
+            at += 8
+        }
+        if at < covered.count {
+            var word: UInt64 = 0
+            for index in 0..<(covered.count - at) {
+                word |= UInt64(covered[at + index]) << (8 * UInt64(index))
+            }
+            hash = (hash ^ word) &* 0x0000_0100_0000_01b3
+        }
+
+        let expected = String(format: "DMROMFSID1 size=%lld index=%016llx", Int64(bytes.count), hash)
+        XCTAssertEqual(result.identity, expected)
+        XCTAssertEqual(try GameDataArchive.identityLine(of: GameDataArchive.imageURL(in: output())), expected)
+        XCTAssertEqual(try GameDataArchive.loadManifest(at: output()).identity, expected)
+    }
+
+    func testTheImageIsVerifiedBeforeItIsPublished() throws {
         let romfs = try makeExtraction(["a.txt": Array("hello".utf8)])
-        let result = try GameDataArchive.write(
-            romFS: romfs, extraction: try loadExtraction(romfs), output: archiveURL(), shardSize: 1 << 20
-        )
-        XCTAssertEqual(result.verifiedBytes, result.totalBytes)
-        XCTAssertEqual(try GameDataArchive.verify(at: archiveURL()), result.totalBytes)
+        let result = try writeImage(romfs)
+        XCTAssertEqual(try GameDataArchive.verify(at: output()), result.totalBytes)
         XCTAssertTrue(FileManager.default.fileExists(
-            atPath: GameDataArchive.manifestURL(in: archiveURL()).path
+            atPath: GameDataArchive.manifestURL(in: output()).path
         ))
         XCTAssertTrue(FileManager.default.fileExists(
-            atPath: GameDataArchive.indexURL(in: archiveURL()).path
+            atPath: GameDataArchive.imageURL(in: output()).path
         ))
+        XCTAssertFalse(FileManager.default.fileExists(
+            atPath: GameDataArchive.imageURL(in: output()).path + GameDataArchive.partialSuffix
+        ), "the half-written name must not survive publication")
     }
 
     /// A second run of the same extraction must not rewrite gigabytes: it re-checks
-    /// the published archive and says so.
+    /// the published image and says so.
     func testASecondRunOfTheSameExtractionRewritesNothing() throws {
         let romfs = try makeExtraction(["a.txt": Array("hello".utf8), "b.txt": Array("there".utf8)])
-        let extraction = try loadExtraction(romfs)
+        _ = try writeImage(romfs)
+        let before = try imageBytes()
 
-        _ = try GameDataArchive.write(
-            romFS: romfs, extraction: extraction, output: archiveURL(), shardSize: 1 << 20
-        )
-        let indexBefore = try Data(contentsOf: GameDataArchive.indexURL(in: archiveURL()))
-
-        let second = try GameDataArchive.write(
-            romFS: romfs, extraction: extraction, output: archiveURL(), shardSize: 1 << 20
-        )
+        let second = try writeImage(romfs)
         XCTAssertTrue(second.alreadyComplete)
         XCTAssertEqual(second.verifiedBytes, second.totalBytes)
-        XCTAssertEqual(try Data(contentsOf: GameDataArchive.indexURL(in: archiveURL())), indexBefore)
+        XCTAssertEqual(try imageBytes(), before)
     }
 
-    /// A different shard size is a different archive, even though the bytes it holds
-    /// are the same, so the cache must not be reused.
-    func testADifferentShardSizeInvalidatesTheArchive() throws {
-        let contents = (0..<20).reduce(into: [String: [UInt8]]()) { result, index in
-            result[String(format: "f%02d.bin", index)] = Array(repeating: UInt8(index), count: 300)
-        }
-        let romfs = try makeExtraction(contents)
-        let extraction = try loadExtraction(romfs)
+    /// A different extraction identity is a different image, so the cache is not
+    /// reused.
+    func testADifferentExtractionInvalidatesTheImage() throws {
+        let romfs = try makeExtraction(["a.txt": Array("hello".utf8)])
+        _ = try writeImage(romfs)
 
-        _ = try GameDataArchive.write(
-            romFS: romfs, extraction: extraction, output: archiveURL(), shardSize: 4096
-        )
+        var changed = try published(romfs)
+        changed.identity = "another-source"
         let second = try GameDataArchive.write(
-            romFS: romfs, extraction: extraction, output: archiveURL(), shardSize: 8192
+            romFS: romfs, extraction: changed, output: output()
         )
-        XCTAssertFalse(second.alreadyComplete, "a different shard size must not reuse the old archive")
-        XCTAssertGreaterThan(second.shardCount, 1)
-        XCTAssertEqual(try GameDataArchive.verify(at: archiveURL()), second.totalBytes)
-    }
-
-    // MARK: - Sharding
-
-    /// Files are grouped, never split: one shard holds whole files, and a file
-    /// bigger than the limit gets a shard of its own rather than being broken up.
-    func testAShardHoldsWholeFilesAndOversizedFileGetsItsOwnShard() throws {
-        var contents: [String: [UInt8]] = [
-            "small1.bin": Array(repeating: 1, count: 100),
-            "small2.bin": Array(repeating: 2, count: 100),
-            "huge.bin": Array(repeating: 3, count: 5000),
-            "small3.bin": Array(repeating: 4, count: 100)
-        ]
-        contents["empty.bin"] = []
-        let romfs = try makeExtraction(contents)
-        let result = try GameDataArchive.write(
-            romFS: romfs, extraction: try loadExtraction(romfs), output: archiveURL(), shardSize: 1000
-        )
-
-        let manifest = try GameDataArchive.loadManifest(at: archiveURL())
-        XCTAssertEqual(manifest.shards.count, result.shardCount)
-        for shard in manifest.shards {
-            let url = archiveURL().appendingPathComponent(shard.name)
-            let size = (try FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)
-                .map { $0.int64Value } ?? -1
-            XCTAssertEqual(size, shard.bytes, "\(shard.name) is not the size the manifest claims")
-        }
-        // 5000 bytes in 1000-byte shards cannot be split, so it is one 5000-byte
-        // shard and the small files around it are packed.
-        XCTAssertTrue(manifest.shards.contains { $0.bytes == 5000 })
-        XCTAssertEqual(try GameDataArchive.verify(at: archiveURL()), result.totalBytes)
-    }
-
-    func testTooManyShardsIsRefusedBeforeAnythingIsWritten() throws {
-        // 300 files of 1 byte with a 2-byte shard: one shard per file, past the cap.
-        var contents: [String: [UInt8]] = [:]
-        for index in 0..<(GameDataArchive.maxShards + 2) {
-            contents[String(format: "f%04d", index)] = [UInt8(index & 0xFF)]
-        }
-        let romfs = try makeExtraction(contents)
-        let extraction = try loadExtraction(romfs)
-
-        XCTAssertThrowsError(
-            try GameDataArchive.write(
-                romFS: romfs, extraction: extraction, output: archiveURL(), shardSize: 2
-            )
-        ) { error in
-            guard case GameDataArchive.Error.tooManyShards(let needed, let limit) = error else {
-                return XCTFail("expected tooManyShards, got \(error)")
-            }
-            XCTAssertGreaterThan(needed, limit)
-        }
-        XCTAssertFalse(FileManager.default.fileExists(atPath: archiveURL().path))
+        XCTAssertFalse(second.alreadyComplete, "a different source must not reuse the old image")
     }
 
     // MARK: - Refusals
 
-    /// A file whose bytes no longer match the extraction manifest means the
-    /// extracted folder is not the one that was verified, and nothing is published.
+    /// A file whose bytes no longer match the extraction manifest means the extracted
+    /// folder is not the one that was verified, and nothing is published.
     func testAFileThatChangedSinceVerificationIsRefused() throws {
         let romfs = try makeExtraction(["a.txt": Array("hello".utf8)])
-        let extraction = try loadExtraction(romfs)
-
-        // Rewrite the file with the same length but different bytes.
+        let extraction = try published(romfs)
         try Data("HELLO".utf8).write(to: romfs.appendingPathComponent("files/a.txt"))
 
         XCTAssertThrowsError(
-            try GameDataArchive.write(
-                romFS: romfs, extraction: extraction, output: archiveURL(), shardSize: 1 << 20
-            )
+            try GameDataArchive.write(romFS: romfs, extraction: extraction, output: output())
         ) { error in
             guard case GameDataArchive.Error.sourceHashMismatch(let path, _, _) = error else {
                 return XCTFail("expected sourceHashMismatch, got \(error)")
             }
             XCTAssertEqual(path, "a.txt")
         }
-        XCTAssertFalse(FileManager.default.fileExists(atPath: archiveURL().path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: output().path))
     }
 
     func testAFileThatIsMissingIsRefused() throws {
         let romfs = try makeExtraction(["a.txt": Array("hello".utf8)])
-        let extraction = try loadExtraction(romfs)
+        let extraction = try published(romfs)
         try FileManager.default.removeItem(at: romfs.appendingPathComponent("files/a.txt"))
 
         XCTAssertThrowsError(
-            try GameDataArchive.write(
-                romFS: romfs, extraction: extraction, output: archiveURL(), shardSize: 1 << 20
-            )
+            try GameDataArchive.write(romFS: romfs, extraction: extraction, output: output())
         ) { error in
             guard case GameDataArchive.Error.sourceMissing(let path) = error else {
                 return XCTFail("expected sourceMissing, got \(error)")
@@ -283,16 +336,14 @@ final class GameDataArchiveTests: XCTestCase {
         }
     }
 
-    func testAPathThatCouldEscapeTheArchiveFolderIsRefused() throws {
+    func testAPathThatCouldEscapeTheImageIsRefused() throws {
         let romfs = try makeExtraction(["a.txt": Array("hello".utf8)])
-        var extraction = try loadExtraction(romfs)
+        var extraction = try published(romfs)
         extraction.files = [
             RomFSExtractor.File(path: "../escape.txt", bytes: 1, sha256: String(repeating: "0", count: 64))
         ]
         XCTAssertThrowsError(
-            try GameDataArchive.write(
-                romFS: romfs, extraction: extraction, output: archiveURL(), shardSize: 1 << 20
-            )
+            try GameDataArchive.write(romFS: romfs, extraction: extraction, output: output())
         ) { error in
             guard case GameDataArchive.Error.invalidPath(let path) = error else {
                 return XCTFail("expected invalidPath, got \(error)")
@@ -303,11 +354,7 @@ final class GameDataArchiveTests: XCTestCase {
 
     func testAnExtractionWithNoFilesIsRefused() throws {
         let romfs = try makeExtraction([:])
-        XCTAssertThrowsError(
-            try GameDataArchive.write(
-                romFS: romfs, extraction: try loadExtraction(romfs), output: archiveURL(), shardSize: 1 << 20
-            )
-        ) { error in
+        XCTAssertThrowsError(try writeImage(romfs)) { error in
             guard case GameDataArchive.Error.noFiles = error else {
                 return XCTFail("expected noFiles, got \(error)")
             }
@@ -316,74 +363,64 @@ final class GameDataArchiveTests: XCTestCase {
 
     func testAnEditedManifestIsRefused() throws {
         let romfs = try makeExtraction(["a.txt": Array("hello".utf8)])
-        _ = try GameDataArchive.write(
-            romFS: romfs, extraction: try loadExtraction(romfs), output: archiveURL(), shardSize: 1 << 20
-        )
+        _ = try writeImage(romfs)
 
-        // Change a file count without touching the digest, as an edit would.
-        let url = GameDataArchive.manifestURL(in: archiveURL())
-        var text = try String(contentsOf: url, encoding: .utf8)
-        text = text.replacingOccurrences(of: "\"fileCount\" : 1", with: "\"fileCount\" : 2")
-        try text.write(to: url, atomically: true, encoding: .utf8)
+        let url = GameDataArchive.manifestURL(in: output())
+        let text = try String(contentsOf: url, encoding: .utf8)
+        XCTAssertTrue(text.contains("\"fileCount\""), "the manifest should name its file count")
+        let edited = text.replacingOccurrences(of: "\"fileCount\":1", with: "\"fileCount\":2")
+        XCTAssertNotEqual(edited, text, "the manifest should hold a file count of 1 to edit")
+        try edited.write(to: url, atomically: true, encoding: .utf8)
 
-        XCTAssertThrowsError(try GameDataArchive.loadManifest(at: archiveURL())) { error in
+        XCTAssertThrowsError(try GameDataArchive.loadManifest(at: output())) { error in
             guard case GameDataArchive.Error.archiveInvalid = error else {
                 return XCTFail("expected archiveInvalid, got \(error)")
             }
         }
     }
 
-    func testAnIndexThatDisagreesWithItsManifestIsRefused() throws {
+    /// A copy cut off part way leaves the header pointing past the end of the file,
+    /// which is the whole reason the index is last.
+    func testATruncatedImageIsRefusedRatherThanMounted() throws {
         let romfs = try makeExtraction(["a.txt": Array("hello".utf8), "b.txt": Array("there".utf8)])
-        _ = try GameDataArchive.write(
-            romFS: romfs, extraction: try loadExtraction(romfs), output: archiveURL(), shardSize: 1 << 20
-        )
+        _ = try writeImage(romfs)
 
-        // Flip a byte in the index: its own hash no longer matches the manifest.
-        let url = GameDataArchive.indexURL(in: archiveURL())
-        let handle = try FileHandle(forUpdating: url)
-        try handle.seek(toOffset: UInt64(GameDataArchive.headerSize + 8))
-        try handle.write(contentsOf: Data([0xFF]))
+        let url = GameDataArchive.imageURL(in: output())
+        let handle = try FileHandle(forWritingTo: url)
+        try handle.truncate(atOffset: 40)
         try handle.close()
 
-        XCTAssertThrowsError(try GameDataArchive.verify(at: archiveURL())) { error in
-            guard case GameDataArchive.Error.archiveInvalid = error else {
-                return XCTFail("expected archiveInvalid, got \(error)")
+        XCTAssertThrowsError(try GameDataArchive.open(at: output())) { error in
+            guard case GameDataArchive.Error.imageTruncated = error else {
+                return XCTFail("expected imageTruncated, got \(error)")
             }
         }
     }
 
-    func testAMissingShardIsReportedByName() throws {
+    func testAMissingImageIsReported() throws {
         let romfs = try makeExtraction(["a.txt": Array("hello".utf8)])
-        _ = try GameDataArchive.write(
-            romFS: romfs, extraction: try loadExtraction(romfs), output: archiveURL(), shardSize: 1 << 20
-        )
-        try FileManager.default.removeItem(
-            at: archiveURL().appendingPathComponent(GameDataArchive.shardName(0))
-        )
-        XCTAssertThrowsError(try GameDataArchive.verify(at: archiveURL())) { error in
-            guard case GameDataArchive.Error.shardMissing(let name) = error else {
-                return XCTFail("expected shardMissing, got \(error)")
+        _ = try writeImage(romfs)
+        try FileManager.default.removeItem(at: GameDataArchive.imageURL(in: output()))
+
+        XCTAssertThrowsError(try GameDataArchive.verify(at: output())) { error in
+            guard case GameDataArchive.Error.notAnImage = error else {
+                return XCTFail("expected notAnImage, got \(error)")
             }
-            XCTAssertEqual(name, GameDataArchive.shardName(0))
         }
     }
 
-    /// A shard whose bytes were changed behind the archive's back must fail on the
-    /// file that lives there, not on the whole archive.
-    func testADamagedShardIsCaughtByTheFileThatLivesInIt() throws {
+    /// A byte changed in the image's data must fail on the file that lives there.
+    func testADamagedImageIsCaughtByTheFileThatLivesThere() throws {
         let romfs = try makeExtraction(["a.txt": Array("hello".utf8)])
-        _ = try GameDataArchive.write(
-            romFS: romfs, extraction: try loadExtraction(romfs), output: archiveURL(), shardSize: 1 << 20
-        )
+        _ = try writeImage(romfs)
 
-        let shard = archiveURL().appendingPathComponent(GameDataArchive.shardName(0))
-        let handle = try FileHandle(forUpdating: shard)
-        try handle.seek(toOffset: 0)
+        let url = GameDataArchive.imageURL(in: output())
+        let handle = try FileHandle(forUpdating: url)
+        try handle.seek(toOffset: UInt64(GameDataArchive.headerSize))
         try handle.write(contentsOf: Data("J".utf8))
         try handle.close()
 
-        XCTAssertThrowsError(try GameDataArchive.verify(at: archiveURL())) { error in
+        XCTAssertThrowsError(try GameDataArchive.verify(at: output())) { error in
             guard case GameDataArchive.Error.verifyMismatch(let path, _, _) = error else {
                 return XCTFail("expected verifyMismatch, got \(error)")
             }
@@ -391,52 +428,55 @@ final class GameDataArchiveTests: XCTestCase {
         }
     }
 
+    /// An index edited behind the archive's back no longer matches the manifest's own
+    /// record of it. The byte changed is in the name pool, so the index still parses:
+    /// the manifest's own hash of the index is what catches it.
+    func testAnEditedIndexIsRefused() throws {
+        let romfs = try makeExtraction(["a.txt": Array("hello".utf8), "b.txt": Array("there".utf8)])
+        _ = try writeImage(romfs)
+
+        let url = GameDataArchive.imageURL(in: output())
+        let bytes = [UInt8](try Data(contentsOf: url))
+        let handle = try FileHandle(forUpdating: url)
+        try handle.seek(toOffset: UInt64(bytes.count - 1))
+        try handle.write(contentsOf: Data([0x41]))
+        try handle.close()
+
+        XCTAssertThrowsError(try GameDataArchive.verify(at: output())) { error in
+            guard case GameDataArchive.Error.archiveInvalid = error else {
+                return XCTFail("expected archiveInvalid, got \(error)")
+            }
+        }
+    }
+
     // MARK: - Cancellation and publication
 
-    /// A cancelled run publishes nothing and leaves the staging folder behind, so a
-    /// later run can start again rather than being told a half-archive is finished.
     func testACancelledRunPublishesNothing() throws {
         let romfs = try makeExtraction(["a.txt": Array("hello".utf8), "b.txt": Array("there".utf8)])
         var asked = 0
         XCTAssertThrowsError(
-            try GameDataArchive.write(
-                romFS: romfs,
-                extraction: try loadExtraction(romfs),
-                output: archiveURL(),
-                shardSize: 1 << 20,
-                isCancelled: { asked += 1; return asked > 1 }
-            )
+            try writeImage(romfs, isCancelled: { asked += 1; return asked > 1 })
         ) { error in
             guard case GameDataArchive.Error.cancelled = error else {
                 return XCTFail("expected cancelled, got \(error)")
             }
         }
-        XCTAssertFalse(FileManager.default.fileExists(atPath: archiveURL().path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: output().path))
         XCTAssertFalse(FileManager.default.fileExists(
-            atPath: GameDataArchive.manifestURL(in: archiveURL()).path
+            atPath: GameDataArchive.manifestURL(in: output()).path
         ))
     }
 
-    /// A previous good archive must survive a later run that fails.
-    func testAFailedRunKeepsTheArchiveThatWasAlreadyThere() throws {
+    /// A previous good image must survive a later run that fails.
+    func testAFailedRunKeepsTheImageThatWasAlreadyThere() throws {
         let romfs = try makeExtraction(["a.txt": Array("hello".utf8)])
-        _ = try GameDataArchive.write(
-            romFS: romfs, extraction: try loadExtraction(romfs), output: archiveURL(), shardSize: 1 << 20
-        )
-        let goodIndex = try Data(contentsOf: GameDataArchive.indexURL(in: archiveURL()))
+        _ = try writeImage(romfs)
+        let good = try imageBytes()
 
-        // Make the next run fail part-way by removing the source file.
         try FileManager.default.removeItem(at: romfs.appendingPathComponent("files/a.txt"))
-        XCTAssertThrowsError(
-            try GameDataArchive.write(
-                romFS: romfs,
-                extraction: try loadExtraction(romfs),
-                output: archiveURL(),
-                shardSize: 4096
-            )
-        )
-        XCTAssertEqual(try Data(contentsOf: GameDataArchive.indexURL(in: archiveURL())), goodIndex)
-        XCTAssertEqual(try GameDataArchive.verify(at: archiveURL()), 5)
+        XCTAssertThrowsError(try writeImage(romfs))
+        XCTAssertEqual(try imageBytes(), good)
+        XCTAssertEqual(try GameDataArchive.verify(at: output()), 5)
     }
 
     // MARK: - Bounded memory
@@ -446,20 +486,171 @@ final class GameDataArchiveTests: XCTestCase {
     func testTheReaderHandsOverPiecesNoLargerThanTheChunkSize() throws {
         let big = [UInt8](repeating: 0x7F, count: GameDataArchive.chunkSize * 2 + 123)
         let romfs = try makeExtraction(["big.bin": big])
-        _ = try GameDataArchive.write(
-            romFS: romfs, extraction: try loadExtraction(romfs), output: archiveURL(), shardSize: 1 << 20
-        )
+        _ = try writeImage(romfs)
 
-        let reader = try GameDataArchive.open(at: archiveURL())
-        let entry = try XCTUnwrap(reader.entry("big.bin"))
+        let image = try GameDataArchive.open(at: output())
+        let entry = try XCTUnwrap(image.entry("big.bin"))
         var pieces = 0
         var total = 0
-        try reader.stream(entry) { piece in
+        try image.stream(entry) { piece in
             XCTAssertLessThanOrEqual(piece.count, GameDataArchive.chunkSize)
             pieces += 1
             total += piece.count
         }
         XCTAssertEqual(total, big.count)
         XCTAssertEqual(pieces, 3)
+    }
+
+    // MARK: - Names the host will take
+
+    /// Two files with one path cannot both be an entry of the same directory, and the
+    /// host refuses an image whose child run is not strictly sorted.
+    func testADuplicatePathIsRefusedBeforeAnythingIsWritten() throws {
+        let romfs = try makeExtraction(["a.txt": Array("hello".utf8)])
+        var extraction = try published(romfs)
+        extraction.files = [extraction.files[0], extraction.files[0]]
+
+        XCTAssertThrowsError(
+            try GameDataArchive.write(romFS: romfs, extraction: extraction, output: output())
+        ) { error in
+            guard case GameDataArchive.Error.duplicatePath(let path) = error else {
+                return XCTFail("expected duplicatePath, got \(error)")
+            }
+            XCTAssertEqual(path, "a.txt")
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: output().path))
+    }
+
+    /// A file and a directory cannot share a name either: the second path needs the
+    /// first to be a directory, and the first says it is not.
+    func testAFileAndADirectoryWithOneNameAreRefused() throws {
+        let romfs = try makeExtraction(["data": [1]])
+        var extraction = try published(romfs)
+        let file = extraction.files[0]
+        extraction.files = [file, RomFSExtractor.File(path: "data/b.bin", bytes: 1, sha256: file.sha256)]
+
+        XCTAssertThrowsError(
+            try GameDataArchive.write(romFS: romfs, extraction: extraction, output: output())
+        ) { error in
+            guard case GameDataArchive.Error.duplicatePath(let path) = error else {
+                return XCTFail("expected duplicatePath, got \(error)")
+            }
+            XCTAssertEqual(path, "data/b.bin")
+        }
+    }
+
+    /// The host's loader takes at most `maxNameLength` bytes in a name, so a longer one
+    /// would make an image that never mounts.
+    func testANameLongerThanTheHostAcceptsIsRefused() throws {
+        let romfs = try makeExtraction(["a.txt": [1]])
+        var extraction = try published(romfs)
+        let long = String(repeating: "n", count: GameDataArchive.maxNameLength + 1)
+        extraction.files = [
+            RomFSExtractor.File(path: long, bytes: 1, sha256: String(repeating: "0", count: 64))
+        ]
+
+        XCTAssertThrowsError(
+            try GameDataArchive.write(romFS: romfs, extraction: extraction, output: output())
+        ) { error in
+            guard case GameDataArchive.Error.invalidPath(let path) = error else {
+                return XCTFail("expected invalidPath, got \(error)")
+            }
+            XCTAssertEqual(path, long)
+        }
+    }
+
+    // MARK: - An index the host would refuse
+
+    /// The host requires each directory's child run to start where the previous one
+    /// ended. An index that says otherwise is refused here rather than mounted and then
+    /// looked up wrongly.
+    func testAChildRunThatDoesNotStartWhereTheLastEndedIsRefused() throws {
+        let romfs = try makeExtraction(["a.txt": [1], "b.txt": [2]])
+        _ = try writeImage(romfs)
+
+        let url = GameDataArchive.imageURL(in: output())
+        var bytes = [UInt8](try Data(contentsOf: url))
+        let indexOffset = Int(littleEndian64(bytes, 8))
+        // The root's first child, moved from entry 1 to entry 2.
+        for offset in 0..<8 { bytes[indexOffset + offset] = offset == 0 ? 2 : 0 }
+        try Data(bytes).write(to: url)
+
+        XCTAssertThrowsError(try GameDataArchive.open(at: output())) { error in
+            guard case GameDataArchive.Error.indexInvalid = error else {
+                return XCTFail("expected indexInvalid, got \(error)")
+            }
+        }
+    }
+
+    /// A directory whose children are not in name order would make the binary search
+    /// miss a path the image holds, so it is refused the way the host refuses it.
+    func testChildrenOutOfOrderAreRefused() throws {
+        let romfs = try makeExtraction(["a.txt": [1], "b.txt": [2]])
+        _ = try writeImage(romfs)
+
+        let url = GameDataArchive.imageURL(in: output())
+        var bytes = [UInt8](try Data(contentsOf: url))
+        let indexOffset = Int(littleEndian64(bytes, 8))
+        // The two children's name offsets swapped: both names are five bytes long, so
+        // the pool still reads as text, but the run now descends.
+        let first = indexOffset + GameDataArchive.entrySize + 16
+        let second = indexOffset + 2 * GameDataArchive.entrySize + 16
+        let wasFirst = Array(bytes[first..<(first + 4)])
+        let wasSecond = Array(bytes[second..<(second + 4)])
+        bytes.replaceSubrange(first..<(first + 4), with: wasSecond)
+        bytes.replaceSubrange(second..<(second + 4), with: wasFirst)
+        try Data(bytes).write(to: url)
+
+        XCTAssertThrowsError(try GameDataArchive.open(at: output())) { error in
+            guard case GameDataArchive.Error.indexInvalid = error else {
+                return XCTFail("expected indexInvalid, got \(error)")
+            }
+        }
+    }
+
+    /// The index must end at the end of the file; anything after it is not an image the
+    /// host would mount.
+    func testBytesAfterTheIndexAreRefused() throws {
+        let romfs = try makeExtraction(["a.txt": [1]])
+        _ = try writeImage(romfs)
+
+        let url = GameDataArchive.imageURL(in: output())
+        let handle = try FileHandle(forWritingTo: url)
+        _ = try handle.seekToEnd()
+        try handle.write(contentsOf: Data([0]))
+        try handle.close()
+
+        XCTAssertThrowsError(try GameDataArchive.open(at: output())) { error in
+            guard case GameDataArchive.Error.imageTruncated = error else {
+                return XCTFail("expected imageTruncated, got \(error)")
+            }
+        }
+    }
+
+    /// A manifest a caller built by hand is refused, not allowed to trap on a
+    /// conversion to an unsigned type.
+    func testAManifestWithNegativeNumbersIsRefused() throws {
+        let romfs = try makeExtraction(["a.txt": [1]])
+        _ = try writeImage(romfs)
+
+        var manifest = try GameDataArchive.loadManifest(at: output())
+        manifest.indexOffset = -1
+        XCTAssertThrowsError(try GameDataArchive.verify(at: output(), manifest: manifest)) { error in
+            guard case GameDataArchive.Error.archiveInvalid = error else {
+                return XCTFail("expected archiveInvalid, got \(error)")
+            }
+        }
+    }
+
+    // MARK: - Helpers
+
+    private func littleEndian64(_ bytes: [UInt8], _ at: Int) -> UInt64 {
+        var value: UInt64 = 0
+        for index in 0..<8 { value |= UInt64(bytes[at + index]) << (8 * UInt64(index)) }
+        return value
+    }
+
+    private func littleEndian16(_ bytes: [UInt8], _ at: Int) -> UInt16 {
+        UInt16(bytes[at]) | UInt16(bytes[at + 1]) << 8
     }
 }
