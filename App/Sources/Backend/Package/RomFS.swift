@@ -165,7 +165,9 @@ enum RomFS {
             }
 
             let dir = try directoryEntry(in: dirTable, at: pending.offset)
-            let path = pending.path + dir.name
+            // hactool's filepath_append puts a separator between components; the root
+            // entry has an empty name, so it contributes nothing.
+            let path = join(pending.path, dir.name)
 
             if dir.file != entryEmpty {
                 try appendFiles(
@@ -247,7 +249,7 @@ enum RomFS {
 
             let start = dataOffset.addingReportingOverflow(fileOffset)
             let end = start.partialValue.addingReportingOverflow(size)
-            let path = directory + name
+            let path = join(directory, name)
             if start.overflow || end.overflow || end.partialValue > imageLength {
                 throw Error.fileOutsideImage(path, start.overflow ? 0 : start.partialValue, size)
             }
@@ -262,6 +264,14 @@ enum RomFS {
         guard offset <= imageLength, size <= imageLength - offset else {
             throw Error.metadataOutsideImage(which, offset, size)
         }
+    }
+
+    /// One path component appended to a directory path, with the separator hactool's
+    /// `filepath_append` adds. An empty component (the root entry) changes nothing.
+    private static func join(_ directory: String, _ name: String) -> String {
+        guard !name.isEmpty else { return directory }
+        guard !directory.isEmpty else { return name }
+        return directory + "/" + name
     }
 
     /// A name from the image becomes part of a path on disk, so it is checked
