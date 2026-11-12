@@ -89,10 +89,19 @@ overstated section.
 What is covered:
 
 - `NCADecryptorTests` — the header and its key revision, the key area's four
-  entries, the ticket path for a rights-ID NCA, AES-XTS round trips and tweak
-  order, AES-CTR counters and carries, and every refusal: wrong key, damaged
-  ciphertext, damaged data, wrong or truncated hash table, out-of-range offsets,
-  an unsupported hash type, a section larger than the memory limit.
+  entries, the ticket path for a rights-ID NCA, AES-XTS round trips, AES-CTR
+  counters and carries, and every refusal: wrong key, damaged ciphertext,
+  damaged data, wrong or truncated hash table, out-of-range offsets, an
+  unsupported hash type, a section larger than the memory limit.
+- `AESXTSKnownAnswerTests` — published IEEE 1619 XTS and NIST AES-128-ECB
+  vectors, plus direct checks on the tweak block's byte layout. These exist
+  because a round trip through this project's own encryptor cannot tell a
+  correct cipher from two mutually wrong ones, and an earlier version of
+  `AESXTS` passed every round-trip test while decrypting real headers wrongly.
+- `PFS0Tests` and `PackageIntegrityTests` — entry bounds against the container's
+  real length, overflow, header bounds, every entry being a candidate whatever
+  it is called, one failed candidate not blocking the others, and `prod.keys`
+  parsing: case, CRLF, whitespace, comments, non-hex and duplicate names.
 - `ExeFSExtractorTests` — the stage end to end. Files on disk are compared with
   what the fixture put in, the reported steps are checked for order, and every
   refusal is checked to leave the output folder empty.

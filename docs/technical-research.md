@@ -278,7 +278,7 @@ What it had to get right, and where each fact came from:
 
 | Fact | Source | How the code protects itself |
 |---|---|---|
-| The first 0xC00 bytes are AES-XTS with `header_key`, 0x200-byte sectors, reversed tweak | switchbrew, NCA § Encryption | Both tweak byte orders are tried and the one yielding an `NCAx` magic is kept |
+| The first 0xC00 bytes are AES-XTS with `header_key`, 0x200-byte sectors, and the sector written into bytes 8…15 of the tweak block | switchbrew, NCA § Encryption; hactool `aes.c` (`get_tweak`) | `AESXTS.tweakBlock(sector:)` is the one place that layout is decided, and IEEE 1619 known-answer vectors check it rather than this project's own encryptor |
 | The key area at +0x300 is 0x40 bytes: four 16-byte entries, decrypted with AES-ECB | hactool `nca.c` (`decrypted_keys[4][0x10]`) | An XTS section uses entries 0+1, a CTR section entry 2 |
 | A rights-ID NCA's section key comes from the ticket's title key, decrypted with `titlekek_<rev>` | hactool `nca.c`; switchbrew, Ticket | The ticket is found by matching the 16-byte rights ID, so no signature-length table has to be trusted |
 | A CTR section's counter is the FS header's 8 bytes at +0x140 over the section's absolute offset in 16-byte blocks | hactool `nca_update_ctr` | Passed in explicitly; a wrong counter fails the hash check rather than producing plausible bytes |
@@ -287,8 +287,8 @@ What it had to get right, and where each fact came from:
 That last row is what keeps the stage honest. The app does not report "extracted"
 because a decryption produced bytes; it reports it because the section's own hash
 matched, and the note names the derivation that produced the match. Where more than
-one derivation is plausible — the title key or the key area, either XTS byte order,
-either titlekek revision — all of them are offered as candidates and the hash picks
+one derivation is plausible — the title key or the key area, either titlekek
+revision — all of them are offered as candidates and the hash picks
 the winner, rather than the code committing to a guess that cannot be tested in this
 repository.
 
