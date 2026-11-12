@@ -80,6 +80,9 @@ targets:
     sources:
       - path: App/Tests
       - path: App/Sources/Backend/Package
+      # The Mach-O reader and validator are plain Swift over bytes, so the tests
+      # that prove them are logic tests too.
+      - path: App/Sources/Backend/MachO
       - path: App/Sources/Model/Models.swift
       - path: App/Sources/Model/Storage.swift
     settings:

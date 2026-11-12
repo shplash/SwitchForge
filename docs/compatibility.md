@@ -33,6 +33,8 @@ A stage is never called "works" on the strength of its source existing.
 | Rewrite modules | Not built | — | — | — |
 | Split and translate shaders | Not built | — | — | — |
 | Compile MSL on device | **In source** (self-test program) | — | yes | n/a |
+| Parse and validate a Mach-O | **In source, unit-tested** | Apple `loader.h`, upstream `loader.c` | no | n/a |
+| Append a segment and rewrite load commands | Not built | — | — | — |
 | Generate the app executable | Designed, not built | upstream `loader.c`, `gen_embed.py` | — | — |
 | Package and sign the IPA | Not built | — | — | — |
 | Split data archive | Not built | — | — | — |

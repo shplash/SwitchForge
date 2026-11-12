@@ -33,15 +33,18 @@ for f in App/Sources/SwitchForgeApp.swift \
          App/Sources/Backend/Package/IVFC.swift \
          App/Sources/Backend/Package/RomFS.swift \
          App/Sources/Backend/Package/RomFSExtractor.swift \
+         App/Sources/Backend/MachO/MachO.swift \
          App/Tests/NCADecryptorTests.swift \
          App/Tests/AESXTSKnownAnswerTests.swift \
          App/Tests/PFS0Tests.swift \
          App/Tests/PackageIntegrityTests.swift \
          App/Tests/RomFSTests.swift \
          App/Tests/RomFSExtractorTests.swift \
+         App/Tests/MachOTests.swift \
          App/Tests/ExeFSExtractorTests.swift \
          App/Tests/Fixtures/SyntheticPackage.swift \
          App/Tests/Fixtures/SyntheticRomFS.swift \
+         App/Tests/Fixtures/SyntheticMachO.swift \
          App/Sources/Views/RootView.swift \
          project.yml README.md LICENSE THIRD_PARTY_NOTICES.md; do
   [ -f "$f" ] && ok "$f" || bad "$f is missing"
@@ -167,6 +170,24 @@ for f in README.md docs/compatibility.md docs/architecture.md; do
     ok "$f"
   fi
 done
+
+echo
+echo "The Mach-O reader must enforce the rules the generator depends on"
+if grep -q 'sectionSegmentMismatch' App/Sources/Backend/MachO/MachO.swift; then
+  ok "a section's segname is checked against its containing segment"
+else
+  bad "nothing checks that a section's segname matches its segment's name"
+fi
+if grep -q 'maxNameBytes = 16' App/Sources/Backend/MachO/MachO.swift; then
+  ok "the 16-byte name limit is recorded"
+else
+  bad "the 16-byte segment and section name limit is not enforced"
+fi
+if grep -q 'gameSectionAlignment' App/Sources/Backend/MachO/MachO.swift; then
+  ok "the 16 KB alignment loader.c requires is checked"
+else
+  bad "nothing checks the 16 KB alignment of an embedded game section"
+fi
 
 echo
 echo "The app must not claim an IPA it did not produce"

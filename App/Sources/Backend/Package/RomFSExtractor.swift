@@ -122,7 +122,7 @@ enum RomFSExtractor {
         case unsupportedHashType(UInt8)
         case noCandidateVerified(tried: [String], sectionIndex: Int)
         case writeFailed(String, String)
-        case readBackMismatch(String, expected: String, found: String)
+        case readBackMismatch(path: String, expected: String, found: String)
         case readBackSize(path: String, expected: Int, found: Int)
         case noFiles
         case duplicatePath(String)

@@ -196,12 +196,46 @@ rather than by a linker.
 | Requirement | State |
 |---|---|
 | The host builds from source in CI without a Mac in the loop | CI already builds an iOS app on a macOS runner; the host sources are not vendored yet |
+| A Mach-O can be parsed and structurally validated | **Built and unit-tested**: `App/Sources/Backend/MachO/MachO.swift` |
 | A Mach-O can be extended without moving existing content | Route (B) appends at end of file and adds load commands; **not implemented or tested** |
 | Load-command space can be reserved at template build time | Planned: padding after the load commands plus spare `section_64` slots; **not done** |
 | `getsectiondata` can find a section in an appended segment | Only with a modified lookup, since it matches segment names exactly; **not done** |
 | iOS accepts a bundle whose executable was rewritten after linking | Unverified. The sideloader re-signs, so the signature is not the issue; whether anything else validates the layout is unknown |
-| Section and segment names fit 16 bytes | A hard limit `gen_embed.py` asserts; game-specific names must be truncated or hashed to fit |
+| Section and segment names fit 16 bytes | A hard limit `gen_embed.py` asserts, and `MachO` enforces it |
 | The whole thing is legal to distribute | Yes: no Apple SDK, no Apple binaries, no game data ships. The template is built from MIT-licensed host sources by the project's own CI |
+
+## What is already built
+
+`MachO` reads a 64-bit executable's header, every load command, every
+`LC_SEGMENT_64` with its `section_64` records, and `LC_CODE_SIGNATURE`, and then
+checks what the design depends on:
+
+- every command's size is a multiple of 8, they add up to `sizeofcmds`, and they
+  do not run past the file;
+- `ncmds` matches what is actually there;
+- every segment is page aligned and inside the file;
+- no two segments overlap in the file or in memory;
+- every section's `segname` **is** its containing segment's name — the rule this
+  document got wrong once;
+- every section lies inside its segment, in both the file and memory, and honours
+  its own `align`;
+- no name fills the whole 16-byte field, which would leave it unterminated;
+- the code signature does not overlap section content;
+- the sections `loader.c` looks for are present, 16 KB aligned, with the code in
+  an executable segment and `__img` in a read/write one.
+
+It also reports the spare room between the end of the load commands and the first
+byte of content, which is the budget any added command has to fit in.
+
+`App/Tests/MachOTests.swift` exercises all of that against
+`App/Tests/Fixtures/SyntheticMachO.swift`, a hand-built arm64 executable with and
+without the game's section layout. Each check is tested in both directions: a
+correct layout passes, and the specific way of breaking it is caught by the check
+that claims to catch it.
+
+What none of that proves is that iOS will load such an executable, or that
+`getsectiondata` returns bytes written by the patcher. That needs a device, and it
+is the experiment below.
 
 ## The rejected alternatives, and why
 

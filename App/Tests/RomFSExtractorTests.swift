@@ -161,9 +161,10 @@ final class RomFSExtractorTests: XCTestCase {
         let second = try run(prepared)
         XCTAssertFalse(second.alreadyComplete, "a modified file must not count as a finished extraction")
         XCTAssertEqual(second.extractedFiles, 2)
+        let expected = try XCTUnwrap(expectedFiles.first { $0.path == "a.txt" }).bytes
         XCTAssertEqual(
             try Data(contentsOf: victim).map { $0 },
-            expectedFiles.first { $0.path == "a.txt" }?.bytes,
+            expected,
             "the file should have been rewritten from the game"
         )
     }
