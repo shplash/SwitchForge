@@ -330,7 +330,7 @@ enum MachO {
         guard size >= segmentCommandHeaderSize else {
             throw Error.commandTooSmall(index: 0, size: UInt32(size))
         }
-        let name = try name(bytes, base + 8)
+        let segmentName = try readName(bytes, base + 8)
         let vmAddress = readU64(bytes, base + 0x18)
         let vmSize = readU64(bytes, base + 0x20)
         let fileOffset = readU64(bytes, base + 0x28)
@@ -348,8 +348,8 @@ enum MachO {
         for index in 0..<nsects {
             let at = base + segmentCommandHeaderSize + index * sectionRecordSize
             sections.append(Section(
-                name: try name(bytes, at),
-                segmentName: try name(bytes, at + 16),
+                name: try readName(bytes, at),
+                segmentName: try readName(bytes, at + 16),
                 address: readU64(bytes, at + 0x20),
                 size: readU64(bytes, at + 0x28),
                 offset: readU32(bytes, at + 0x30).u64,
@@ -359,7 +359,7 @@ enum MachO {
         }
 
         return Segment(
-            name: name,
+            name: segmentName,
             vmAddress: vmAddress,
             vmSize: vmSize,
             fileOffset: fileOffset,
@@ -372,7 +372,7 @@ enum MachO {
     }
 
     /// A 16-byte `char[]` field, read up to its terminator.
-    private static func name(_ bytes: [UInt8], _ at: Int) throws -> String {
+    private static func readName(_ bytes: [UInt8], _ at: Int) throws -> String {
         guard at + maxNameBytes <= bytes.count else { throw Error.tooShort(bytes.count) }
         var end = at
         while end < at + maxNameBytes, bytes[end] != 0 { end += 1 }

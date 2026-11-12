@@ -21,7 +21,8 @@ import Foundation
 /// `loader.c` requires 16 KB for the sections it reads.
 enum SyntheticMachO {
 
-    static let pageSize = 0x4000
+    /// One page, as the page arithmetic below uses it.
+    static let page: UInt64 = 0x4000
     static let textAddress: UInt64 = 0x1_0000_0000
 
     /// What a built fixture says about itself, so a test can compare.
@@ -77,7 +78,7 @@ enum SyntheticMachO {
         ]
         var gameOffsets: [UInt64] = []
         var gameAddresses: [UInt64] = []
-        var textEnd = UInt64(pageSize)
+        var textEnd = page
         for name in gameSections {
             textSections.append(SectionSpec(
                 name: name, segment: "__TEXT",
@@ -86,7 +87,7 @@ enum SyntheticMachO {
             ))
             gameOffsets.append(textEnd)
             gameAddresses.append(textAddress + textEnd)
-            textEnd += pageSize
+            textEnd += page
         }
 
         // __DATA holds __data; __img gets a segment of its own, because a section's
@@ -109,18 +110,18 @@ enum SyntheticMachO {
         // Assign file offsets and addresses in order, one page each.
         dataSection.offset = textEnd
         dataSection.address = textAddress + textEnd
-        let dataEnd = textEnd + pageSize
+        let dataEnd = textEnd + page
         var writableEnd = dataEnd
         if var writable = writableSection {
             writable.offset = dataEnd
             writable.address = textAddress + dataEnd
             writableSection = writable
-            writableEnd = dataEnd + pageSize
+            writableEnd = dataEnd + page
         }
         let linkeditOffset = writableEnd
         let linkeditAddress = textAddress + writableEnd
         let signatureOffset = linkeditOffset
-        let fileLength = writableEnd + pageSize
+        let fileLength = writableEnd + page
 
         // Command sizes, so sizeofcmds is exact.
         let pageZeroSize = 0x48
@@ -153,17 +154,17 @@ enum SyntheticMachO {
                           vmSize: textEnd, fileOffset: 0, fileSize: textEnd,
                           maxProtection: 5, initialProtection: 5, sections: textSections)
         at = writeSegment(&bytes, at: at, name: "__DATA", vmAddress: dataSection.address,
-                          vmSize: pageSize, fileOffset: dataSection.offset, fileSize: pageSize,
+                          vmSize: page, fileOffset: dataSection.offset, fileSize: page,
                           maxProtection: 3, initialProtection: 3, sections: [dataSection])
         if let writableSection, let writableSegment {
             at = writeSegment(&bytes, at: at, name: writableSegment,
-                              vmAddress: writableSection.address, vmSize: pageSize,
-                              fileOffset: writableSection.offset, fileSize: pageSize,
+                              vmAddress: writableSection.address, vmSize: page,
+                              fileOffset: writableSection.offset, fileSize: page,
                               maxProtection: 3, initialProtection: 3,
                               sections: [writableSection])
         }
         at = writeSegment(&bytes, at: at, name: "__LINKEDIT", vmAddress: linkeditAddress,
-                          vmSize: pageSize, fileOffset: linkeditOffset, fileSize: pageSize,
+                          vmSize: page, fileOffset: linkeditOffset, fileSize: page,
                           maxProtection: 1, initialProtection: 1, sections: [])
 
         // LC_CODE_SIGNATURE, last, as a linker writes it.

@@ -448,10 +448,12 @@ final class MachOTests: XCTestCase {
     /// respect it.
     func testTheNameLimitIsFifteenCharacters() {
         XCTAssertEqual(MachO.maxNameBytes, 16)
-        let fifteen = "__DM" + "ABCDEFGHI" + "W"
+        // "__DM" + 10 + "W" is 15 characters, which fits with its terminator.
+        let fifteen = "__DM" + "ABCDEFGHIJ" + "W"
         XCTAssertEqual(fifteen.utf8.count, 15)
         XCTAssertLessThan(fifteen.utf8.count, MachO.maxNameBytes)
-        let sixteen = "__DM" + "ABCDEFGHIJ" + "W"
+        // One more does not: 16 characters leave no room for the terminator.
+        let sixteen = "__DM" + "ABCDEFGHIJK" + "W"
         XCTAssertEqual(sixteen.utf8.count, 16)
         XCTAssertFalse(sixteen.utf8.count < MachO.maxNameBytes)
     }
