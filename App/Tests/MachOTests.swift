@@ -308,19 +308,18 @@ final class MachOTests: XCTestCase {
         }
     }
 
-    /// A name that fills the 16-byte field has no terminator, so it is not a name
-    /// `getsectiondata` can match. `gen_embed.py` asserts the same limit.
-    func testANameTooLongForTheSixteenByteFieldIsRefused() throws {
+    /// A name that fills the 16-byte field has no terminator. That is legal, and it
+    /// is what the Swift linker emits into every app (`__swift5_typeref` is exactly
+    /// 16 characters), so it has to be read whole and accepted. Refusing it is what
+    /// made the writer reject the real app executable in CI.
+    func testANameThatFillsTheFieldIsReadWholeAndAccepted() throws {
         var built = SyntheticMachO.build()
         let record = try XCTUnwrap(SyntheticMachO.sectionRecordOffset(built.bytes, named: "__text"))
-        SyntheticMachO.putOverlongName(&built.bytes, record)
+        SyntheticMachO.putFullWidthName(&built.bytes, record)
 
         let image = try parse(built)
-        XCTAssertThrowsError(try MachO.validate(image, fileLength: built.fileLength)) { error in
-            guard case MachO.Error.sectionNameTooLong = error else {
-                return XCTFail("expected sectionNameTooLong, got \(error)")
-            }
-        }
+        XCTAssertEqual(image.section("__TEXT", "ABCDEFGHIJKLMNOP")?.name, "ABCDEFGHIJKLMNOP")
+        XCTAssertNoThrow(try MachO.validate(image, fileLength: built.fileLength))
     }
 
     /// A code signature that overlaps section content cannot survive content being
@@ -443,18 +442,21 @@ final class MachOTests: XCTestCase {
         }
     }
 
-    /// The name field is 16 bytes, so a name must be at most 15 characters plus its
-    /// terminator. `gen_embed.py` asserts the same, and a game-specific name has to
-    /// respect it.
-    func testTheNameLimitIsFifteenCharacters() {
+    /// The name field is 16 bytes, so a name may be 16 bytes and no more. A name
+    /// that fills the field is left unterminated, exactly as the linker leaves it.
+    func testTheNameLimitIsTheWholeSixteenByteField() {
         XCTAssertEqual(MachO.maxNameBytes, 16)
-        // "__DM" + 10 + "W" is 15 characters, which fits with its terminator.
+        // "__DM" + 10 + "W" is 15 characters, with room for its terminator.
         let fifteen = "__DM" + "ABCDEFGHIJ" + "W"
         XCTAssertEqual(fifteen.utf8.count, 15)
-        XCTAssertLessThan(fifteen.utf8.count, MachO.maxNameBytes)
-        // One more does not: 16 characters leave no room for the terminator.
+        XCTAssertLessThanOrEqual(fifteen.utf8.count, MachO.maxNameBytes)
+        // 16 fills the field and is still a name `getsectiondata` can match.
         let sixteen = "__DM" + "ABCDEFGHIJK" + "W"
         XCTAssertEqual(sixteen.utf8.count, 16)
-        XCTAssertFalse(sixteen.utf8.count < MachO.maxNameBytes)
+        XCTAssertLessThanOrEqual(sixteen.utf8.count, MachO.maxNameBytes)
+        // 17 cannot be written at all.
+        let seventeen = "__DM" + "ABCDEFGHIJKL" + "W"
+        XCTAssertEqual(seventeen.utf8.count, 17)
+        XCTAssertGreaterThan(seventeen.utf8.count, MachO.maxNameBytes)
     }
 }

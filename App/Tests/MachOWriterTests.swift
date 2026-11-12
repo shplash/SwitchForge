@@ -356,23 +356,23 @@ final class MachOWriterTests: XCTestCase {
 
     // MARK: - Refusals
 
-    /// A name that fills the 16-byte field has no terminator, so `getsectiondata`
-    /// cannot match it. `gen_embed.py` asserts the same limit.
+    /// A name that fills the 16-byte field is legal, so the refusal has to start at
+    /// 17 bytes. The writer is the only place that can produce one.
     func testAnOverlongSectionNameIsRefused() {
         let plan = MachOWriter.SegmentPlan.executable(Self.textSegment, sections: [
-            MachOWriter.SectionPlan(name: "__dmpocx01234567", bytes: [1])
+            MachOWriter.SectionPlan(name: "__dmpocx012345678", bytes: [1])
         ])
         let built = SyntheticMachO.build()
         XCTAssertThrowsError(try MachOWriter.append([plan], to: built.bytes, fileLength: built.fileLength)) {
             guard case MachOWriter.Failure.nameTooLong(let name) = $0 else {
                 return XCTFail("expected nameTooLong, got \($0)")
             }
-            XCTAssertEqual(name, "__dmpocx01234567")
+            XCTAssertEqual(name, "__dmpocx012345678")
         }
     }
 
     func testAnOverlongSegmentNameIsRefused() {
-        let plan = MachOWriter.SegmentPlan.executable("__DMPOCSEGMENTWX", sections: [
+        let plan = MachOWriter.SegmentPlan.executable("__DMPOCSEGMENTWXY", sections: [
             MachOWriter.SectionPlan(name: "__img", bytes: [1])
         ])
         let built = SyntheticMachO.build()
@@ -380,7 +380,7 @@ final class MachOWriterTests: XCTestCase {
             guard case MachOWriter.Failure.nameTooLong(let name) = $0 else {
                 return XCTFail("expected nameTooLong, got \($0)")
             }
-            XCTAssertEqual(name, "__DMPOCSEGMENTWX")
+            XCTAssertEqual(name, "__DMPOCSEGMENTWXY")
         }
     }
 

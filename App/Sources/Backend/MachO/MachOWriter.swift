@@ -141,8 +141,8 @@ enum MachOWriter {
             )
         }
         for plan in plans {
-            guard plan.name.utf8.count < MachO.maxNameBytes else { throw Failure.nameTooLong(plan.name) }
-            for section in plan.sections where section.name.utf8.count >= MachO.maxNameBytes {
+            guard plan.name.utf8.count <= MachO.maxNameBytes else { throw Failure.nameTooLong(plan.name) }
+            for section in plan.sections where section.name.utf8.count > MachO.maxNameBytes {
                 throw Failure.nameTooLong(section.name)
             }
         }
@@ -404,7 +404,10 @@ enum MachOWriter {
 
     private static func writeName(_ record: inout [UInt8], _ at: Int, _ name: String) {
         var field = [UInt8](repeating: 0, count: MachO.maxNameBytes)
-        for (index, byte) in name.utf8.prefix(MachO.maxNameBytes - 1).enumerated() {
+        // A name of exactly 16 bytes fills the field and is left unterminated,
+        // which is what the linker itself does. Longer names are refused before
+        // this point, so nothing is silently cut here.
+        for (index, byte) in name.utf8.prefix(MachO.maxNameBytes).enumerated() {
             field[index] = byte
         }
         write(&record, at, field)

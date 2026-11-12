@@ -314,17 +314,18 @@ enum SyntheticMachO {
         bytes.replaceSubrange(at..<(at + value.count), with: value)
     }
 
-    /// A 16-byte `char[]` name field, zero filled after the name.
+    /// A 16-byte `char[]` name field, zero filled after the name. A name of exactly
+    /// 16 bytes fills the field with no terminator, which is what the linker does.
     static func putName(_ bytes: inout [UInt8], _ at: Int, _ name: String) {
         var field = [UInt8](repeating: 0, count: 16)
         let raw = Array(name.utf8)
-        for i in 0..<min(raw.count, 15) { field[i] = raw[i] }
+        for i in 0..<min(raw.count, 16) { field[i] = raw[i] }
         put(&bytes, at, field)
     }
 
-    /// A 16-byte field with no terminator at all, which is what a name too long for
-    /// the field looks like in the file.
-    static func putOverlongName(_ bytes: inout [UInt8], _ at: Int) {
+    /// A name that fills all 16 bytes of the field, with no terminator at all — the
+    /// shape `__swift5_typeref` has in a real Swift executable.
+    static func putFullWidthName(_ bytes: inout [UInt8], _ at: Int) {
         put(&bytes, at, Array("ABCDEFGHIJKLMNOP".utf8))
     }
 }

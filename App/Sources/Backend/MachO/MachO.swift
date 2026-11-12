@@ -19,8 +19,11 @@ import Foundation
 ///
 /// The layout rules are Apple's, from `EXTERNAL_HEADERS/mach-o/loader.h` and
 /// `nlist.h` in `apple-oss-distributions/xnu`, and `getsectiondata`'s own
-/// semantics: a section is found by the exact pair (segment name, section name),
-/// with both names at most 16 bytes including the terminator.
+/// semantics: a section is found by the exact pair (segment name, section name).
+/// Each name is a `char[16]` field holding at most 16 bytes. A name of exactly 16
+/// fills the field and so has no terminator, which is legal and is what dyld
+/// compares — the Swift linker emits `__swift5_typeref`, exactly 16 characters,
+/// into every Swift app, so refusing that length would refuse real executables.
 enum MachO {
 
     static let headerSize = 0x20
@@ -46,8 +49,9 @@ enum MachO {
     static let cpuTypeARM64: UInt32 = 0x0100_000C
     static let fileTypeExecute: UInt32 = 0x2
 
-    /// The name fields are `char[16]`, so a name that fills all 16 has no
-    /// terminator and is not a name `getsectiondata` can match.
+    /// The name fields are `char[16]`: a name may be up to 16 bytes, and one that
+    /// fills the field simply has no terminator. It is still matchable, because
+    /// dyld compares the field, not a C string.
     static let maxNameBytes = 16
 
     /// A segment's file offset and address are page aligned. The page size differs
@@ -392,7 +396,7 @@ enum MachO {
     /// through all of this.
     static func validate(_ image: Image, fileLength: UInt64) throws {
         for segment in image.segments {
-            guard segment.name.utf8.count < maxNameBytes else {
+            guard segment.name.utf8.count <= maxNameBytes else {
                 throw Error.segmentNameTooLong(segment.name)
             }
             guard segment.fileOffset % pageAlignment == 0 else {
@@ -405,7 +409,7 @@ enum MachO {
             }
 
             for section in segment.sections {
-                guard section.name.utf8.count < maxNameBytes else {
+                guard section.name.utf8.count <= maxNameBytes else {
                     throw Error.sectionNameTooLong(section.name)
                 }
                 // The rule the design got wrong once: a section's segname is the
