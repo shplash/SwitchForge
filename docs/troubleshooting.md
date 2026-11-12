@@ -68,7 +68,7 @@ workflow's `concurrency` group, so every later run sits queued behind it and
 never starts — the queue looks like a capacity problem and is not one.
 
 The concurrency group names in `.github/workflows/` are versioned
-(`switchforge-ipa-v2`) for exactly this: a new run joins a group the orphan does
+(`switchforge-ipa-v3`) for exactly this: a new run joins a group the orphan does
 not own and starts at once. If it happens again, bump the suffix in a commit.
 GitHub reaps orphaned jobs on its own eventually, but "eventually" is not a
 schedule to wait on.

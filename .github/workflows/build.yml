@@ -20,7 +20,7 @@ permissions:
 # sits queued behind it forever. Bumping the suffix is the escape hatch: new
 # runs join a group the orphan does not own and start immediately.
 concurrency:
-  group: switchforge-ipa-v2
+  group: switchforge-ipa-v3
   cancel-in-progress: true
 
 env:
