@@ -92,7 +92,9 @@ RomFS extraction is the newest stage, so its state is spelled out:
 
 What it does not do: merge an update. An update's RomFS is a BKTR patch, with a
 relocation table and per-subsection counters, and it is refused by name rather
-than half-read. So RomFS output today is the base game's data only.
+than half-read. So RomFS output today is the base game's data only. It also refuses
+an image holding two paths that differ only in case: the RomFS is case-sensitive and
+iOS's volume is not, so those would be one file on the device.
 
 ### The Mach-O writer in detail
 
