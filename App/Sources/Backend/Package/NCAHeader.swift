@@ -98,37 +98,57 @@ struct NCAHeader {
     enum Error: LocalizedError {
         case notAnNCA(found: String)
         case tooShort
+        /// The AES call itself failed, which is a different thing from a key that
+        /// decrypts to the wrong bytes: the first is a cryptographic error, the
+        /// second is a wrong key or a file that is not an NCA.
+        case decryptionFailed(String)
 
         var errorDescription: String? {
             switch self {
             case .notAnNCA(let found):
                 return "The header did not decrypt to an NCA (it began \(found)); either this is not an NCA or the header_key is wrong."
             case .tooShort:
-                return "The file is smaller than an NCA header (0xC00 bytes)."
+                return "This member is smaller than an NCA header (0xC00 bytes), so it cannot be one."
+            case .decryptionFailed(let why):
+                return "The header could not be decrypted at all: \(why)"
             }
         }
     }
 
     /// Decrypts and parses the header at `offset` within `reader`.
     ///
-    /// The Switch's XTS tweak is documented as "non-standard (endianness is
-    /// reversed)". Rather than trust that, both byte orders are tried and the one
-    /// that yields an `NCAx` magic is kept — the data itself decides, so a
-    /// wrong guess cannot silently produce a plausible-looking header.
-    static func read(reader: FileRangeReader, offset: UInt64, headerKey: [UInt8]) throws -> NCAHeader {
+    /// `declaredSize` is the length the container says this member has. It is
+    /// checked first: a member shorter than 0xC00 cannot be an NCA, and reading
+    /// 0xC00 bytes out of one would take bytes from whatever follows it. When the
+    /// size is not known (a bare `.nca` file, say) pass nil and the file's own
+    /// end is the only limit.
+    ///
+    /// There is exactly one tweak layout here. An earlier version tried both byte
+    /// orders and kept whichever produced an `NCAx` magic; that was wrong twice
+    /// over — it hid a real bug behind a coin flip, and neither order was the
+    /// Switch's, so on real content both failed.
+    static func read(
+        reader: FileRangeReader,
+        offset: UInt64,
+        headerKey: [UInt8],
+        declaredSize: UInt64? = nil
+    ) throws -> NCAHeader {
+        if let declaredSize, declaredSize < 0xC00 { throw Error.tooShort }
+
         let encrypted = try reader.read(offset, 0xC00)
         guard encrypted.count == 0xC00 else { throw Error.tooShort }
 
-        var decrypted: [UInt8]?
-        for order in AESXTS.TweakOrder.allCases {
-            guard let plain = try? AESXTS.decrypt(encrypted, key: headerKey, startSector: 0, order: order) else { continue }
-            if isValidMagic(plain) { decrypted = plain; break }
+        let h: [UInt8]
+        do {
+            h = try AESXTS.decrypt(encrypted, key: headerKey, startSector: 0)
+        } catch {
+            throw Error.decryptionFailed(error.localizedDescription)
         }
-        guard let h = decrypted else {
-            // Report what the plaintext actually looked like at the magic, from
-            // the first order tried, so the message is diagnostic.
-            let first = (try? AESXTS.decrypt(encrypted, key: headerKey, startSector: 0, order: .littleEndian)) ?? encrypted
-            let magic = Array(first[0x200..<0x204]).map { String(format: "%02X", $0) }.joined(separator: " ")
+        guard isValidMagic(h) else {
+            // The magic is the first thing the decryption has to get right. Report
+            // what is actually there, so a wrong key and a wrong layout can be told
+            // apart from a file that is simply not an NCA.
+            let magic = Array(h[0x200..<0x204]).map { String(format: "%02X", $0) }.joined(separator: " ")
             throw Error.notAnNCA(found: magic)
         }
 

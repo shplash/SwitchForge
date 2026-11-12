@@ -326,51 +326,47 @@ enum NCADecryptor {
 
         var tried: [String] = []
         for candidate in candidates {
-            let isXTS = candidate.key.count == 32
-            // The Switch's XTS tweak byte order is documented as reversed; rather
-            // than trust that, both orders are candidates and the hash decides.
-            let orders: [AESXTS.TweakOrder] = isXTS ? AESXTS.TweakOrder.allCases : [.littleEndian]
-            for order in orders {
-                let cipher = isXTS ? "AES-XTS (\(order.rawValue) tweak)" : "AES-CTR"
-                tried.append("\(candidate.label) with \(cipher)")
+            // The declared cipher is not guessed at: a 32-byte key is an XTS key
+            // and a 16-byte key is a CTR key, and the section's own FS header has
+            // already said which it expects. There is one tweak layout, so there is
+            // one attempt per candidate; the master hash is what accepts it.
+            let cipher = candidate.key.count == 32 ? "AES-XTS" : "AES-CTR"
+            tried.append("\(candidate.label) with \(cipher)")
 
-                guard let plain = try? decrypt(
-                    encryptedProbe,
-                    key: candidate.key,
-                    header: sectionHeader,
-                    sectionStart: section.offset,
-                    chunkStart: section.offset,
-                    order: order
-                ) else { continue }
-                guard verify(plain, header: sectionHeader) else { continue }
+            guard let plain = try? decrypt(
+                encryptedProbe,
+                key: candidate.key,
+                header: sectionHeader,
+                sectionStart: section.offset,
+                chunkStart: section.offset
+            ) else { continue }
+            guard verify(plain, header: sectionHeader) else { continue }
 
-                // Proven. Only now is the rest of the section worth decrypting.
-                var bytes = plain
-                if length > probe {
-                    let rest = try reader.read(section.offset + UInt64(probe), length - probe)
-                    guard rest.count == length - probe,
-                          let restPlain = try? decrypt(
-                            rest,
-                            key: candidate.key,
-                            header: sectionHeader,
-                            sectionStart: section.offset,
-                            chunkStart: section.offset + UInt64(probe),
-                            order: order
-                          )
-                    else {
-                        throw Error.unsupported("Section \(section.index) could not be read past byte \(probe).")
-                    }
-                    bytes.append(contentsOf: restPlain)
+            // Proven. Only now is the rest of the section worth decrypting.
+            var bytes = plain
+            if length > probe {
+                let rest = try reader.read(section.offset + UInt64(probe), length - probe)
+                guard rest.count == length - probe,
+                      let restPlain = try? decrypt(
+                        rest,
+                        key: candidate.key,
+                        header: sectionHeader,
+                        sectionStart: section.offset,
+                        chunkStart: section.offset + UInt64(probe)
+                      )
+                else {
+                    throw Error.unsupported("Section \(section.index) could not be read past byte \(probe).")
                 }
-
-                return DecryptedSection(
-                    bytes: bytes,
-                    keyLabel: candidate.label,
-                    cipher: cipher,
-                    declaredEncryption: sectionHeader.encryptionLabel,
-                    header: sectionHeader
-                )
+                bytes.append(contentsOf: restPlain)
             }
+
+            return DecryptedSection(
+                bytes: bytes,
+                keyLabel: candidate.label,
+                cipher: cipher,
+                declaredEncryption: sectionHeader.encryptionLabel,
+                header: sectionHeader
+            )
         }
 
         throw Error.noCandidateVerified(tried: tried, sectionIndex: section.index)
@@ -382,13 +378,12 @@ enum NCADecryptor {
         key: [UInt8],
         header: SectionHeader,
         sectionStart: UInt64,
-        chunkStart: UInt64,
-        order: AESXTS.TweakOrder
+        chunkStart: UInt64
     ) throws -> [UInt8] {
         if key.count == 32 {
-            // AES-XTS: the tweak counts 0x200-byte sectors from the section start.
-            let sector = (chunkStart - sectionStart) / 0x200
-            return try AESXTS.decrypt(data, key: key, startSector: sector, order: order)
+            // AES-XTS: the tweak counts 0x200-byte data units from the section start.
+            let sector = (chunkStart - sectionStart) / UInt64(AESXTS.dataUnitSize)
+            return try AESXTS.decrypt(data, key: key, startSector: sector)
         }
 
         // AES-CTR: the counter's top half is the FS header's own 8 bytes and its
@@ -440,12 +435,12 @@ enum NCADecryptor {
         let start = Int(offset)
         let container: PFS0
         do {
-            container = try PFS0.read { relative, count in
+            container = try PFS0.read(reader: { relative, count in
                 let begin = start + Int(relative)
                 guard begin >= start, begin <= section.bytes.count else { return [] }
                 let end = min(section.bytes.count, begin + count)
                 return Array(section.bytes[begin..<end])
-            }
+            }, fileSize: UInt64(section.bytes.count - start))
         } catch {
             throw Error.notAPFS0(error.localizedDescription)
         }

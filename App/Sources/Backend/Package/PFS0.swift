@@ -12,6 +12,15 @@ struct PFS0 {
         var offset: UInt64      // relative to the start of the file data
         var size: UInt64
         var absoluteOffset: UInt64
+        /// Why this entry cannot be read as a member of the container, or nil when
+        /// its whole declared range lies inside it.
+        ///
+        /// A damaged or hostile header can claim any offset and size. An entry that
+        /// says it is 4 GB long in a 600 MB file must never be allowed to become a
+        /// read that walks past the end of the member — even if the file happens to
+        /// have those bytes for the next member. Everything downstream checks this
+        /// before touching the entry's range.
+        var boundsProblem: String?
     }
 
     var entries: [Entry]
@@ -37,7 +46,14 @@ struct PFS0 {
 
     /// Parses the header and entry table. `reader` supplies bytes at an offset so
     /// this works on a file of any size without loading it.
-    static func read(reader: (UInt64, Int) throws -> [UInt8]) throws -> PFS0 {
+    ///
+    /// `fileSize` is the length of the container, when the caller knows it. Every
+    /// entry is then checked against it, and an entry whose declared range does
+    /// not fit is kept but marked with `boundsProblem` rather than dropped: the
+    /// caller needs to report *which* member is broken, and one bad entry must not
+    /// stop the others from being read. What matters is that nothing downstream
+    /// can read that entry's range.
+    static func read(reader: (UInt64, Int) throws -> [UInt8], fileSize: UInt64? = nil) throws -> PFS0 {
         let header = try reader(0, 0x10)
         guard header.count >= 0x10 else { throw Error.truncated("shorter than a PFS0 header") }
         guard header[0] == 0x50, header[1] == 0x46, header[2] == 0x53, header[3] == 0x30 else {
@@ -83,7 +99,29 @@ struct PFS0 {
                 name.append(Character(UnicodeScalar(stringTable[p])))
                 p += 1
             }
-            entries.append(Entry(name: name, offset: offset, size: size, absoluteOffset: dataStart + offset))
+
+            // The declared range, checked without ever wrapping. An NSP's offsets
+            // are 64-bit fields straight out of the file, so both the addition and
+            // the comparison have to survive absurd values.
+            let start = dataStart.addingReportingOverflow(offset)
+            var problem: String?
+            if start.overflow {
+                problem = "its offset \(offset) plus the \(dataStart)-byte table area overflows"
+            } else if let fileSize {
+                let end = start.partialValue.addingReportingOverflow(size)
+                if end.overflow {
+                    problem = "its offset and its \(size)-byte length overflow"
+                } else if end.partialValue > fileSize {
+                    problem = "it ends at \(end.partialValue) but the container is \(fileSize) bytes"
+                }
+            }
+            entries.append(Entry(
+                name: name,
+                offset: offset,
+                size: size,
+                absoluteOffset: start.overflow ? dataStart : start.partialValue,
+                boundsProblem: problem
+            ))
         }
 
         return PFS0(entries: entries, dataOffset: dataStart)

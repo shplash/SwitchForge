@@ -24,26 +24,56 @@ struct KeySet {
     }
 
     private var keys: [String: [UInt8]]
+    /// Names whose value was not valid hex, so nothing was stored for them.
+    /// Names only: no value is kept, not even a rejected one.
+    private(set) var malformedNames: [String] = []
+    /// Names that appeared on more than one line. The last line wins.
+    private(set) var duplicateNames: [String] = []
 
-    /// Reads a `prod.keys` file. Every value is validated as hex here, so a
-    /// malformed file fails at import rather than deep inside a build.
+    /// Reads a `prod.keys` file. Values are validated as hex here, so a key that
+    /// would silently decrypt to nothing is caught at import instead of deep
+    /// inside a build. Names that fail are reported, not stored.
     static func load(url: URL) throws -> KeySet {
         let text = try String(contentsOf: url, encoding: .utf8)
         return try parse(text)
     }
 
+    /// Reads a `prod.keys` body.
+    ///
+    /// Line endings are handled by `split(whereSeparator: \.isNewline)`, which
+    /// takes CRLF as well as LF, so a file copied through a Windows tool still
+    /// parses. Names are lowercased, because a key named `Header_Key` is the same
+    /// key and silently missing it would look like a bad dump.
+    ///
+    /// A value that is not valid hex is **not** stored, and its name is recorded
+    /// in `malformedNames` so the import can say which lines were rejected. It is
+    /// deliberately not fatal: one stray line must not make a usable key file
+    /// unusable. No value is ever recorded, only the name.
     static func parse(_ text: String) throws -> KeySet {
         var keys: [String: [UInt8]] = [:]
+        var malformed: [String] = []
+        var duplicates: [String] = []
+
         for rawLine in text.split(whereSeparator: \.isNewline) {
             let line = String(rawLine).trimmingCharacters(in: .whitespaces)
             guard !line.isEmpty, !line.hasPrefix("#"), !line.hasPrefix(";") else { continue }
             guard let eq = line.firstIndex(of: "=") else { continue }
-            let name = String(line[line.startIndex..<eq]).trimmingCharacters(in: .whitespaces)
+            let name = String(line[line.startIndex..<eq])
+                .trimmingCharacters(in: .whitespaces)
+                .lowercased()
             let value = String(line[line.index(after: eq)...]).trimmingCharacters(in: .whitespaces)
-            guard !name.isEmpty, !value.isEmpty else { continue }
-            if let bytes = hexBytes(value) { keys[name] = bytes }
+            guard !name.isEmpty else { continue }
+
+            guard let bytes = hexBytes(value) else {
+                malformed.append(name)
+                continue
+            }
+            if keys[name] != nil { duplicates.append(name) }
+            // A later line wins, which is what a tool that appends an override
+            // expects.
+            keys[name] = bytes
         }
-        return KeySet(keys: keys)
+        return KeySet(keys: keys, malformedNames: malformed, duplicateNames: duplicates)
     }
 
     private static func hexBytes(_ s: String) -> [UInt8]? {
@@ -64,7 +94,7 @@ struct KeySet {
     var names: [String] { Array(keys.keys) }
     var isEmpty: Bool { keys.isEmpty }
 
-    func key(_ name: String) -> [UInt8]? { keys[name] }
+    func key(_ name: String) -> [UInt8]? { keys[name.lowercased()] }
 
     /// The `header_key`, without which no NCA header can be read at all.
     func headerKey() throws -> [UInt8] {

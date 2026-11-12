@@ -30,6 +30,9 @@ for f in App/Sources/SwitchForgeApp.swift \
          App/Sources/Backend/Package/PackageScanner.swift \
          App/Sources/Backend/Package/ExeFSExtractor.swift \
          App/Tests/NCADecryptorTests.swift \
+         App/Tests/AESXTSKnownAnswerTests.swift \
+         App/Tests/PFS0Tests.swift \
+         App/Tests/PackageIntegrityTests.swift \
          App/Tests/ExeFSExtractorTests.swift \
          App/Tests/Fixtures/SyntheticPackage.swift \
          App/Sources/Views/RootView.swift \

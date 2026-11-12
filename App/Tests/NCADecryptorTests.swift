@@ -163,20 +163,25 @@ final class NCADecryptorTests: XCTestCase {
 
     // MARK: - AES-XTS
 
-    func testXTSRoundTripsAndTheTweakOrderMatters() throws {
+    /// A round trip through this file's own encryptor proves the plumbing, not the
+    /// cipher: two mutually wrong functions pass it. The independent check is
+    /// `AESXTSKnownAnswerTests`, which uses published vectors. This one still has a
+    /// job: it shows the tweak depends on the absolute data unit, so a section read
+    /// from the wrong offset cannot silently decrypt.
+    func testXTSRoundTripsAndDependsOnTheStartingSector() throws {
         let key = Array(0..<32).map { UInt8(0x20 &+ $0) }
         let plaintext = (0..<0x400).map { UInt8($0 & 0xFF) }
 
-        let ciphertext = try AESXTS.encrypt(plaintext, key: key, order: .littleEndian)
+        let ciphertext = try AESXTS.encrypt(plaintext, key: key)
         XCTAssertNotEqual(ciphertext, plaintext)
-        XCTAssertEqual(try AESXTS.decrypt(ciphertext, key: key, order: .littleEndian), plaintext)
+        XCTAssertEqual(try AESXTS.decrypt(ciphertext, key: key), plaintext)
 
-        // The Switch's tweak is the reversed one. Decrypting with the other order
-        // must not produce the plaintext, which is what makes trying both safe.
-        XCTAssertNotEqual(try AESXTS.decrypt(ciphertext, key: key, order: .bigEndian), plaintext)
+        // The same bytes decrypted as if they began one data unit later must not
+        // reproduce the plaintext: the tweak is seeded from the data unit index.
+        XCTAssertNotEqual(try AESXTS.decrypt(ciphertext, key: key, startSector: 1), plaintext)
 
         let wrongKey = [UInt8](repeating: 0x77, count: 32)
-        XCTAssertNotEqual(try AESXTS.decrypt(ciphertext, key: wrongKey, order: .littleEndian), plaintext)
+        XCTAssertNotEqual(try AESXTS.decrypt(ciphertext, key: wrongKey), plaintext)
     }
 
     func testXTSTweakAdvancesAtSectorBoundaries() throws {
@@ -529,7 +534,7 @@ final class NCADecryptorTests: XCTestCase {
 
         // 3. AES-XTS must round-trip the fixture's section.
         let roundTripped = try AESXTS.decrypt(
-            built.sectionCiphertext, key: built.sectionKey, startSector: 0, order: .littleEndian
+            built.sectionCiphertext, key: built.sectionKey, startSector: 0
         )
         XCTAssertEqual(roundTripped, built.sectionPlaintext, "AES-XTS round trip of the section")
 

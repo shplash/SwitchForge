@@ -97,8 +97,34 @@ struct BuildPipeline {
                             + "\(ByteText.string(Int64(nca.size)))"
                     ))
                 }
-                for nca in scan.undecryptedNCAs {
-                    report(LogLine(level: .warn, text: "  \(nca.name): header not read — \(nca.headerError ?? "unknown reason")"))
+                // Every entry a header was tried on that did not produce an NCA,
+                // including ones not named `.nca`: the name is never the reason a
+                // candidate is accepted or rejected.
+                for member in scan.failedCandidates {
+                    report(LogLine(
+                        level: .warn,
+                        text: "  \(member.name): header not read — \(member.headerError ?? "unknown reason")"
+                    ))
+                }
+                // Entries that claim bytes the container does not have. These were
+                // never read at all, and saying so is different from a failed
+                // decryption.
+                for member in scan.invalidBounds {
+                    report(LogLine(
+                        level: .warn,
+                        text: "  \(member.name): skipped — \(member.boundsProblem ?? "its range is outside the container")"
+                    ))
+                }
+                // Entries too short to hold an NCA header. Without keys every entry
+                // lands here for the same reason, so that case is left to the
+                // summary rather than repeated once per member.
+                if keys != nil {
+                    for member in scan.skipped {
+                        report(LogLine(
+                            level: .info,
+                            text: "  \(member.name): not an NCA candidate — \(member.headerError ?? "too short")"
+                        ))
+                    }
                 }
 
                 scanned += 1
@@ -194,6 +220,23 @@ struct BuildPipeline {
 
         let highest = summary.highestMasterKey.map { String(format: "%02x", $0) } ?? "none"
         report(LogLine(level: .info, text: "Key file lists \(summary.keyCount) names; highest master key \(highest)."))
+
+        // Names only. A line whose value was not hex is reported by name so the
+        // import can be diagnosed without ever reading a key.
+        if !keys.malformedNames.isEmpty {
+            report(LogLine(
+                level: .warn,
+                text: "Skipped \(keys.malformedNames.count) key line(s) whose value is not hex: "
+                    + keys.malformedNames.sorted().joined(separator: ", ") + "."
+            ))
+        }
+        if !keys.duplicateNames.isEmpty {
+            report(LogLine(
+                level: .info,
+                text: "Key lines that appear more than once (the last one wins): "
+                    + Set(keys.duplicateNames).sorted().joined(separator: ", ") + "."
+            ))
+        }
 
         if headersRead == 0 {
             if let firstHeaderError {

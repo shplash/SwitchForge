@@ -10,12 +10,39 @@ import CommonCrypto
 /// cost of a little speed.
 ///
 /// XTS with a 256-bit key is two AES-128 keys: the data key and the tweak key.
+///
+/// ## The tweak layout is the whole trick
+///
+/// XTS encrypts a 16-byte block by xoring a tweak, running AES, and xoring the
+/// same tweak again. The tweak is `AES(tweakKey, T)`, where `T` comes from the
+/// data unit's index (the "sector"), and it is multiplied by x in GF(2^128)
+/// between blocks of the data unit.
+///
+/// The Switch writes the sector into the **last** eight bytes of the 16-byte
+/// `T`, most-significant byte at index 8, leaving the first eight bytes zero —
+/// hactool's `get_tweak` in `aes.c`:
+///
+///     for (int i = 0xF; i >= 0; i--) { tweak[i] = sector & 0xFF; sector >>= 8; }
+///
+/// An earlier version of this file wrote the sector into the *first* eight bytes
+/// instead, which is invisible at sector 0 (zero either way) and wrong for every
+/// sector after it. That is exactly why the first 0x200 bytes of an NCA header
+/// decrypted while the `NCA3` magic at 0x200 did not.
+///
+/// `tweakBlock(sector:)` is the single place that layout is decided, and
+/// `AESXTSKnownAnswerTests` checks the result against published IEEE 1619
+/// vectors rather than against this file's own encryptor.
 enum AESXTS {
+
+    /// The XTS data unit Switch content uses: 0x200 bytes, one NCA sector.
+    static let dataUnitSize = 0x200
 
     enum Error: LocalizedError {
         case badKeyLength(Int)
         case cryptorFailed(Int32)
         case dataNotAligned(Int)
+        case badTweakBlock(Int)
+        case dataLongerThanOneUnit(Int)
 
         var errorDescription: String? {
             switch self {
@@ -25,88 +52,67 @@ enum AESXTS {
                 return "The system AES implementation failed (status \(status))."
             case .dataNotAligned(let n):
                 return "AES-XTS works in 16-byte blocks; the data is \(n) bytes."
+            case .badTweakBlock(let n):
+                return "An AES-XTS tweak is one 16-byte block; this one is \(n) bytes."
+            case .dataLongerThanOneUnit(let n):
+                return "A single-data-unit AES-XTS call takes at most "
+                    + "\(AESXTS.dataUnitSize) bytes; this one is \(n)."
             }
         }
     }
 
-    /// How the 128-bit sector tweak is laid out. Switch content reverses the
-    /// usual order, but rather than trust that from memory, `decryptHeader`
-    /// tries both and keeps the one that produces a valid NCA magic.
-    enum TweakOrder: String, CaseIterable {
-        case littleEndian
-        case bigEndian
-
-        func tweak(sector: UInt64) -> [UInt8] {
-            var t = [UInt8](repeating: 0, count: 16)
-            for i in 0..<8 {
-                switch self {
-                case .littleEndian:
-                    t[i] = UInt8(truncatingIfNeeded: sector >> (8 * UInt64(i)))
-                case .bigEndian:
-                    t[i] = UInt8(truncatingIfNeeded: sector >> (8 * UInt64(7 - i)))
-                }
-            }
-            return t
+    /// The 16-byte `T` for a data unit, as the Switch lays it out: the sector in
+    /// bytes 8…15, most-significant byte first, bytes 0…7 zero.
+    static func tweakBlock(sector: UInt64) -> [UInt8] {
+        var t = [UInt8](repeating: 0, count: 16)
+        for i in 0..<8 {
+            t[8 + i] = UInt8(truncatingIfNeeded: sector >> (8 * UInt64(7 - i)))
         }
+        return t
     }
 
-    /// Decrypts `data` (which starts at `sector`) with AES-XTS.
-    static func decrypt(
-        _ data: [UInt8],
-        key: [UInt8],
-        startSector: UInt64 = 0,
-        order: TweakOrder = .littleEndian
-    ) throws -> [UInt8] {
-        guard key.count == 32 else { throw Error.badKeyLength(key.count) }
-        guard data.count % 16 == 0 else { throw Error.dataNotAligned(data.count) }
+    // MARK: - Whole buffers
 
-        let dataKey = Array(key[0..<16])
-        let tweakKey = Array(key[16..<32])
-        let tweakAES = try ECB(key: tweakKey)
-
-        var out = [UInt8]()
-        out.reserveCapacity(data.count)
-
-        // XTS works per 512-byte data unit here (the NCA sector size), each with
-        // its own tweak, but because the tweak only depends on the absolute
-        // sector and the blocks are contiguous, one running tweak is enough as
-        // long as we re-seed it at every 512-byte boundary.
-        var sector = startSector
-        var blockInSector = 0
-        var tweak = try tweakAES.encrypt(order.tweak(sector: sector))
-
-        var offset = 0
-        while offset < data.count {
-            if blockInSector == 32 {   // 32 × 16 = 512 bytes
-                sector += 1
-                blockInSector = 0
-                tweak = try tweakAES.encrypt(order.tweak(sector: sector))
-            }
-
-            var block = Array(data[offset..<(offset + 16)])
-            for i in 0..<16 { block[i] ^= tweak[i] }
-            var plain = try ECB.decryptBlock(block, key: dataKey)
-            for i in 0..<16 { plain[i] ^= tweak[i] }
-            out.append(contentsOf: plain)
-
-            tweak = multiplyByX(tweak)
-            blockInSector += 1
-            offset += 16
-        }
-        return out
+    /// Decrypts `data`, which starts at data unit `startSector`.
+    static func decrypt(_ data: [UInt8], key: [UInt8], startSector: UInt64 = 0) throws -> [UInt8] {
+        try process(data, key: key, startSector: startSector, decrypting: true)
     }
 
     /// Encrypts `data`, the exact inverse of `decrypt`.
     ///
     /// The app itself only ever decrypts content. This exists so a synthetic
-    /// fixture can be encrypted with the same tweak rules and then read back
-    /// through the production path, which is how the tests prove the decryptor
-    /// rather than restating it.
-    static func encrypt(
+    /// fixture can be encrypted and then read back through the production path.
+    /// It is **not** an independent implementation: a fixture encrypted here and
+    /// decrypted here proves the plumbing, not the cipher. That is what
+    /// `AESXTSKnownAnswerTests` is for.
+    static func encrypt(_ data: [UInt8], key: [UInt8], startSector: UInt64 = 0) throws -> [UInt8] {
+        try process(data, key: key, startSector: startSector, decrypting: false)
+    }
+
+    // MARK: - One data unit, with an explicit tweak
+
+    /// Decrypts at most one data unit, starting from an explicit 16-byte tweak
+    /// block instead of a sector number.
+    ///
+    /// Published XTS vectors (IEEE 1619, OpenSSL, NIST) give the tweak block
+    /// itself, not a Switch sector number, so they can only be checked through
+    /// this entry point. It is otherwise the same code path.
+    static func decrypt(_ data: [UInt8], key: [UInt8], tweak: [UInt8]) throws -> [UInt8] {
+        try processOneUnit(data, key: key, tweak: tweak, decrypting: true)
+    }
+
+    /// Encrypts at most one data unit from an explicit 16-byte tweak block.
+    static func encrypt(_ data: [UInt8], key: [UInt8], tweak: [UInt8]) throws -> [UInt8] {
+        try processOneUnit(data, key: key, tweak: tweak, decrypting: false)
+    }
+
+    // MARK: - The core
+
+    private static func process(
         _ data: [UInt8],
         key: [UInt8],
-        startSector: UInt64 = 0,
-        order: TweakOrder = .littleEndian
+        startSector: UInt64,
+        decrypting: Bool
     ) throws -> [UInt8] {
         guard key.count == 32 else { throw Error.badKeyLength(key.count) }
         guard data.count % 16 == 0 else { throw Error.dataNotAligned(data.count) }
@@ -118,26 +124,71 @@ enum AESXTS {
         var out = [UInt8]()
         out.reserveCapacity(data.count)
 
+        // Each data unit gets a tweak seeded from its own sector number, and the
+        // tweak is multiplied by x for every 16-byte block inside it.
+        let blocksPerUnit = dataUnitSize / 16
         var sector = startSector
-        var blockInSector = 0
-        var tweak = try tweakAES.encrypt(order.tweak(sector: sector))
+        var blockInUnit = 0
+        var tweak = try tweakAES.encrypt(tweakBlock(sector: sector))
 
         var offset = 0
         while offset < data.count {
-            if blockInSector == 32 {   // 32 × 16 = 512 bytes
+            if blockInUnit == blocksPerUnit {
                 sector += 1
-                blockInSector = 0
-                tweak = try tweakAES.encrypt(order.tweak(sector: sector))
+                blockInUnit = 0
+                tweak = try tweakAES.encrypt(tweakBlock(sector: sector))
             }
 
             var block = Array(data[offset..<(offset + 16)])
             for i in 0..<16 { block[i] ^= tweak[i] }
-            var cipher = try ECB.encryptBlock(block, key: dataKey)
-            for i in 0..<16 { cipher[i] ^= tweak[i] }
-            out.append(contentsOf: cipher)
+            var result: [UInt8]
+            if decrypting {
+                result = try ECB.decryptBlock(block, key: dataKey)
+            } else {
+                result = try ECB.encryptBlock(block, key: dataKey)
+            }
+            for i in 0..<16 { result[i] ^= tweak[i] }
+            out.append(contentsOf: result)
 
             tweak = multiplyByX(tweak)
-            blockInSector += 1
+            blockInUnit += 1
+            offset += 16
+        }
+        return out
+    }
+
+    private static func processOneUnit(
+        _ data: [UInt8],
+        key: [UInt8],
+        tweak: [UInt8],
+        decrypting: Bool
+    ) throws -> [UInt8] {
+        guard key.count == 32 else { throw Error.badKeyLength(key.count) }
+        guard tweak.count == 16 else { throw Error.badTweakBlock(tweak.count) }
+        guard data.count % 16 == 0 else { throw Error.dataNotAligned(data.count) }
+        guard data.count <= dataUnitSize else { throw Error.dataLongerThanOneUnit(data.count) }
+
+        let dataKey = Array(key[0..<16])
+        let tweakAES = try ECB(key: Array(key[16..<32]))
+        var running = try tweakAES.encrypt(tweak)
+
+        var out = [UInt8]()
+        out.reserveCapacity(data.count)
+
+        var offset = 0
+        while offset < data.count {
+            var block = Array(data[offset..<(offset + 16)])
+            for i in 0..<16 { block[i] ^= running[i] }
+            var result: [UInt8]
+            if decrypting {
+                result = try ECB.decryptBlock(block, key: dataKey)
+            } else {
+                result = try ECB.encryptBlock(block, key: dataKey)
+            }
+            for i in 0..<16 { result[i] ^= running[i] }
+            out.append(contentsOf: result)
+
+            running = multiplyByX(running)
             offset += 16
         }
         return out

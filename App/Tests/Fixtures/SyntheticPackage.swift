@@ -208,7 +208,7 @@ enum SyntheticPackage {
         // The section, encrypted.
         var sectionCiphertext: [UInt8]
         if encryptionType == 2 {
-            sectionCiphertext = try AESXTS.encrypt(section, key: sectionKey, startSector: 0, order: .littleEndian)
+            sectionCiphertext = try AESXTS.encrypt(section, key: sectionKey, startSector: 0)
         } else {
             sectionCiphertext = try AESCTR.decrypt(
                 section,
@@ -238,7 +238,7 @@ enum SyntheticPackage {
             sectionEnd: sectionEndOverride ?? UInt64(totalSize) / 0x200,
             keyArea: keyArea
         )
-        header = try AESXTS.encrypt(header, key: headerKey, startSector: 0, order: .littleEndian)
+        header = try AESXTS.encrypt(header, key: headerKey, startSector: 0)
 
         var nca = header
         nca.append(contentsOf: sectionCiphertext)
