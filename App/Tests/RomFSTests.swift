@@ -104,7 +104,12 @@ final class RomFSTests: XCTestCase {
         let ivfc = try IVFC.parse(built.ivfcHeader)
         let reports = try IVFC.verify(section: section, header: ivfc)
         XCTAssertEqual(reports.count, IVFC.maxLevels)
-        XCTAssertEqual(reports.reduce(0) { $0 + $1.blocks }, 6 + 1 + 1 + 1 + 1 + 1)
+
+        let blockSize = UInt64(1) << UInt64(built.blockSizeLog2)
+        let expectedBlocks = built.levelSizes.reduce(0) { sum, size in
+            sum + Int((size + blockSize - 1) / blockSize)
+        }
+        XCTAssertEqual(reports.reduce(0) { $0 + $1.blocks }, expectedBlocks)
         XCTAssertEqual(reports.last?.dataSize, UInt64(SyntheticRomFS.romfsImage(files: built.files).count))
     }
 
@@ -174,7 +179,11 @@ final class RomFSTests: XCTestCase {
         let table = try section.read(offset: previous.logicalOffset, length: blocks * 0x20)
         let expected = Array(table[((blocks - 1) * 0x20)..<(blocks * 0x20)])
 
-        XCTAssertNotEqual(realHash, paddedHash, "the fixture's final block must be short for this test to mean anything")
+        XCTAssertTrue(
+            lastLength < Int(blockSize),
+            "the fixture's final block must be short for this test to mean anything"
+        )
+        XCTAssertNotEqual(realHash, paddedHash, "a short block must hash differently once padded")
         XCTAssertEqual(paddedHash, expected, "IVFC hashes the zero-padded block")
     }
 

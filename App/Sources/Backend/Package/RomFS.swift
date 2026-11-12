@@ -150,7 +150,11 @@ enum RomFS {
         /// A directory to visit: its metadata offset, its path, and the path of the
         /// parent it hangs under (which its siblings are visited with — the rule
         /// hactool's `romfs_visit_dir` implements).
-        struct Pending { var offset: UInt32; var path: String; var parentPath: String }
+        struct Pending {
+            var offset: UInt32
+            var path: String
+            var parentPath: String
+        }
         var stack: [Pending] = [Pending(offset: 0, path: "", parentPath: "")]
 
         while let pending = stack.popLast() {

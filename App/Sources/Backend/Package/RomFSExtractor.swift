@@ -272,7 +272,7 @@ enum RomFSExtractor {
                     let want = Int(min(UInt64(chunkSize), entry.size - done))
                     let bytes = try section.read(offset: romfsOffset + entry.offset + done, length: want)
                     hasher.update(data: Data(bytes))
-                    try handle.write(contentsOf: bytes)
+                    try handle.write(contentsOf: Data(bytes))
                     done += UInt64(bytes.count)
                 }
                 try handle.close()

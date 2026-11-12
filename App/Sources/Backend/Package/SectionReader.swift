@@ -24,7 +24,6 @@ struct SectionReader {
         case badKeyLength(Int)
         case outOfRange(offset: UInt64, length: Int, sectionLength: UInt64)
         case shortRead(offset: UInt64, expected: Int, got: Int)
-        case unalignedUnit(UInt64)
 
         var errorDescription: String? {
             switch self {
@@ -40,9 +39,6 @@ struct SectionReader {
             case .shortRead(let offset, let expected, let got):
                 return "Reading 0x\(String(offset, radix: 16)) returned \(got) bytes instead of \(expected), "
                     + "so the section is shorter than its own header says."
-            case .unalignedUnit(let units):
-                return "The section is not a whole number of cipher units (\(units) bytes at the end), so it "
-                    + "cannot be decrypted without inventing bytes."
             }
         }
     }
@@ -116,27 +112,28 @@ struct SectionReader {
         let lastByte = offset + UInt64(length) - 1
         let lastUnit = lastByte / unit
         let units = lastUnit - firstUnit + 1
+        let alignedStart = sectionOffset + firstUnit * unit
+        let skip = Int(offset - firstUnit * unit)
+        let needed = skip + length
 
         // Never read past the end of the section, and never hand the cipher a
         // partial data unit: it would be decrypted with a tweak that does not
         // describe it.
-        let available = sectionLength - firstUnit * unit
-        var wanted = units * unit
-        if wanted > available { wanted = available }
-        let alignedWanted = (wanted / 16) * 16
-        let skip = offset - firstUnit * unit
-        guard alignedWanted >= skip + UInt64(length) else {
-            throw Error.unalignedUnit(available)
+        var wanted = Int(units * unit)
+        let available = Int(min(UInt64(wanted), sectionLength - firstUnit * unit))
+        if available < wanted { wanted = available }
+        wanted = (wanted / 16) * 16
+        guard wanted >= needed else {
+            throw Error.shortRead(offset: offset, expected: needed, got: wanted)
         }
 
         let start = sectionOffset + firstUnit * unit
-        let encrypted = try reader.read(start, Int(alignedWanted))
-        guard encrypted.count == Int(alignedWanted) else {
-            throw Error.shortRead(offset: offset, expected: Int(alignedWanted), got: encrypted.count)
+        let encrypted = try reader.read(start, wanted)
+        guard encrypted.count == wanted else {
+            throw Error.shortRead(offset: offset, expected: wanted, got: encrypted.count)
         }
         let plain = try AESXTS.decrypt(encrypted, key: key, startSector: firstUnit)
-        let from = Int(skip)
-        return Array(plain[from..<(from + length)])
+        return Array(plain[skip..<needed])
     }
 
     // MARK: - AES-CTR
