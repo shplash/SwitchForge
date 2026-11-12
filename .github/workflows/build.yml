@@ -218,7 +218,9 @@ jobs:
           echo "__dmpocx0 is at file offset $SECTION_OFFSET"
           MARKER=$(xxd -s "$SECTION_OFFSET" -l 7 -p "$REWRITTEN" | tr 'a-f' 'A-F')
           echo "bytes there: $MARKER"
-          [ "$MARKER" = "5357464f524745" ] || {
+          # Upper case on both sides: `tr` above normalises xxd's lower case output,
+          # so the expected value has to be upper case too or this can never match.
+          [ "$MARKER" = "5357464F524745" ] || {
             echo "ERROR: the marker is not at the offset otool reports."; exit 1; }
 
           # A rewritten executable has no signature, so codesign must say so rather
