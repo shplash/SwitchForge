@@ -30,10 +30,10 @@
   If you find SwitchForge interesting, a GitHub star is always appreciated.
 </p>
 
-> **Status: research prototype.** Four stages work end to end on synthetic
-> content. The rest say exactly what they are missing, and the build stops there.
-> This app does not yet produce an IPA, and it will not pretend to. Read
-> [Status](#status) before installing it.
+> **Status: research prototype.** Reading a package, checking keys against it,
+> extracting ExeFS, extracting RomFS and compiling Metal on the device all run.
+> Everything after that is blocked and says why. This app does not yet produce an
+> IPA, and it will not pretend to. Read [Status](#status) before installing it.
 
 ## What it is
 
@@ -52,12 +52,36 @@ with Nintendo or Apple.
 
 ## Status
 
-None of the stages below has been run against a real game dump yet: no dump and no
+None of the stages below has been run against a real game dump: no dump and no
 `prod.keys` were available while they were written. What follows is what the code
 does, and where it cannot prove a result it reports the obstacle instead of
 success.
 
-What works today, on a physical iPhone:
+This project distinguishes six different things that "works" can mean, because
+they are routinely confused:
+
+| | Meaning |
+|---|---|
+| **In source** | The code is in this repository and the app is built from it |
+| **Compiles** | CI compiles it for the device |
+| **Unit-tested** | `App/Tests` exercises it with synthetic fixtures, in CI |
+| **Reference-checked** | Its format rules were compared with an independent implementation (hactool) |
+| **Device-tested** | A person ran it on a physical iPhone |
+| **Real-dump-tested** | It ran against an actual game dump and its output was checked |
+
+Only the first four are true of anything here today. No stage is device-tested or
+real-dump-tested.
+
+| Stage | In source | Compiles | Unit-tested | Reference-checked | Device | Real dump |
+|---|---|---|---|---|---|---|
+| Read package headers | yes | yes | yes | — | yes | no |
+| Check `prod.keys` against the package | yes | yes | yes | — | yes | no |
+| Extract ExeFS | yes | yes | yes | hactool `nca.c` | yes | no |
+| Extract RomFS | yes | yes | yes | hactool `nca.c`, `ivfc.h`, `romfs.c` | no | no |
+| Compile Metal on the device | yes | yes | no | — | yes | n/a |
+| Everything after extraction | no | — | — | — | — | — |
+
+What the code does today:
 
 - **Reading game files.** Each package is identified by its own header — `PFS0`
   for NSP and NSZ, `HEAD` at 0x100 for XCI and XCZ, `NUP` for Switch 2
@@ -74,16 +98,24 @@ What works today, on a physical iPhone:
   written to the build folder. The result is not assumed at any step: the section's
   master hash has to match, then every data block has to match its own SHA-256 in
   the section's hash table, and only then is anything written — after which each
-  file is read back and compared. The stage's note names the key derivation and
-  cipher that worked, and reports those steps separately, so a verified master hash
-  is never presented as verified files.
+  file is read back and compared.
 - **Extracting RomFS.** Section 1 holds the game's data. It is decrypted and
   verified the way that section actually verifies — its IVFC chain, where each
   level's data is covered by the hash table at the level above it and the final
-  short block is hashed zero-padded — and then walked as a filesystem. Every file
-  is streamed out in bounded pieces, written to a temporary name and renamed only
-  when complete, then read back and compared. Nothing is held in memory: a game's
-  RomFS can be tens of gigabytes.
+  short block is hashed zero-padded — and then walked as a filesystem.
+  - Nothing is written until the whole chain has passed.
+  - Files go into a staging folder beside the published one, and the published
+    folder is replaced only after every file has been read back, a manifest of
+    paths, sizes and SHA-256 hashes has been written, and that manifest has been
+    checked against itself. A failed or stopped run leaves a previous successful
+    extraction exactly as it was, and a folder without a valid manifest is never
+    read as finished.
+  - Read-back hashes each file in 1 MiB pieces, so a multi-gigabyte file never
+    enters memory.
+  - An interrupted run resumes: a checkpoint in the staging folder records the
+    source's identity and the hash of every file already written, so a later run
+    re-checks those files and writes only the rest. The checkpoint holds no key
+    material, only a *label* naming the key derivation that worked.
 - **Compiling Metal on the device.** `MTLDevice.makeLibrary(source:options:)`
   compiles a small built-in MSL program, lists its functions and builds a compute
   pipeline from it, reporting the time in milliseconds.
@@ -92,14 +124,15 @@ What does not work, and why — the build stops at the first of these:
 
 - **Merging a game update.** An update's RomFS is a BKTR patch layered over the
   base game, with its own relocation table and per-subsection counters. It is
-  refused by name rather than half-read.
+  refused by name rather than half-read, so an update is never mistaken for the
+  base game's data.
 - **Module rewriting.** Upstream's rewriter, plus a per-game profile.
 - **Shader splitting and translation.** Upstream's splitter, Ryujinx's
   translator and SPIRV-Cross.
 - **Generating the app executable.** The design is a prebuilt host template
   built once by this project's own CI, with the game's sections appended to it on
-  the phone as a new Mach-O segment — no linker, no SDK, nothing proprietary
-  shipped. It is not built yet. This is written up in
+  the phone — no linker, no SDK, nothing proprietary shipped. It is not built yet,
+  and the structural questions it has to answer are written up honestly in
   [docs/executable-generation.md](docs/executable-generation.md).
 - **Packaging and signing the IPA.** Trivial once the executable works; pointless
   before.

@@ -38,6 +38,7 @@ for f in App/Sources/SwitchForgeApp.swift \
          App/Tests/PFS0Tests.swift \
          App/Tests/PackageIntegrityTests.swift \
          App/Tests/RomFSTests.swift \
+         App/Tests/RomFSExtractorTests.swift \
          App/Tests/ExeFSExtractorTests.swift \
          App/Tests/Fixtures/SyntheticPackage.swift \
          App/Tests/Fixtures/SyntheticRomFS.swift \
@@ -125,6 +126,47 @@ if [ "$missing_notes" -eq 0 ]; then
 else
   bad "$missing_notes .done outcome(s) have no note saying what they produced"
 fi
+
+echo
+echo "Extraction must read back with bounded memory and publish atomically"
+# The read-back that proves a written file is the file that was checked must not
+# load it: a game's RomFS holds multi-gigabyte files and the phone has 8 GB shared
+# with everything else. The two small reads this file is allowed are the manifest
+# and the checkpoint, which are JSON and never name a path with `.path`.
+if grep -n 'Data(contentsOf:.*\.path' App/Sources/Backend/Package/RomFSExtractor.swift >/dev/null; then
+  bad "RomFSExtractor loads an extracted file whole; read-back must stream"
+else
+  ok "no extracted file is loaded whole"
+fi
+if grep -q 'read(upToCount:' App/Sources/Backend/Package/RomFSExtractor.swift; then
+  ok "read-back hashes in bounded pieces"
+else
+  bad "RomFSExtractor has no bounded read; check hashFile"
+fi
+# An extraction is only finished when a manifest says so, and the manifest is only
+# written after every file has been verified.
+for name in manifestName checkpointName; do
+  if grep -q "static let $name" App/Sources/Backend/Package/RomFSExtractor.swift; then
+    ok "$name is defined"
+  else
+    bad "RomFSExtractor does not define $name"
+  fi
+done
+if grep -q 'verifyPublished' App/Sources/Backend/Package/RomFSExtractor.swift; then
+  ok "a published extraction is re-checked against its manifest"
+else
+  bad "nothing re-checks a published extraction"
+fi
+
+echo
+echo "The documents must not call RomFS unbuilt"
+for f in README.md docs/compatibility.md docs/architecture.md; do
+  if grep -qi 'romfs is not built\|RomFS.*not built yet\|Extract game data.*Not built' "$f"; then
+    bad "$f still says RomFS is not built"
+  else
+    ok "$f"
+  fi
+done
 
 echo
 echo "The app must not claim an IPA it did not produce"

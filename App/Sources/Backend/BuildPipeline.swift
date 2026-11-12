@@ -326,9 +326,8 @@ struct BuildPipeline {
     /// master hash covers the section's hash table, and the hash table covers the
     /// data, so both are checked. Nothing is written before the blocks pass.
     ///
-    /// RomFS is deliberately not attempted: it is a different filesystem with its
-    /// own header, and for an update it is layered through a BKTR patch table.
-    /// Claiming it before it works is the one thing this stage must not do.
+    /// RomFS is a separate stage with its own verification rules, because it is a
+    /// different filesystem: `romfsStage` below.
     private static func extractStage(context: Context, report: Reporter) async -> StageOutcome {
         guard let keys = loadKeys(context: context, report: report) else {
             return .blocked(
@@ -424,11 +423,17 @@ struct BuildPipeline {
     /// Real work: decrypt the Program NCA's RomFS and write the game's files out.
     ///
     /// This is the section that holds the game's data, and it is verified the way
-    /// ExeFS is but with the rules RomFS actually uses: the IVFC chain, where each
-    /// level's data is covered by the hash table at the level above it, and where
-    /// the final short block is hashed zero-padded rather than short. Nothing is
-    /// written until every level has passed, and each file is written to a
-    /// temporary name and renamed only when complete.
+    /// RomFS actually verifies: the IVFC chain, where each level's data is covered
+    /// by the hash table at the level above it and the master hash covers level 0,
+    /// and where the final short block is hashed zero-padded rather than short.
+    /// Nothing is written until every level has passed.
+    ///
+    /// The output is transactional: files go into a staging folder beside the
+    /// published one, each file is read back in bounded pieces, a manifest is
+    /// written and checked, and only then is the staging folder moved into place.
+    /// A run that fails or is stopped leaves any previous successful extraction
+    /// exactly as it was, and a folder without a manifest is never mistaken for a
+    /// finished one.
     ///
     /// The section is never held in memory: a RomFS can be tens of gigabytes and
     /// the phone has 8 GB shared with everything else.
@@ -446,15 +451,27 @@ struct BuildPipeline {
         }
 
         var found: (url: URL, scan: PackageScan, member: PackageScan.Member)?
+        var containersWithoutProgram: [String] = []
         for file in files {
             let url = folder.appendingPathComponent(file.relativePath)
             guard let scan = try? await Task.detached(priority: .userInitiated, operation: {
                 try PackageScanner.scan(url: url, keys: keys)
             }).value else { continue }
             if let member = scan.programNCA { found = (url, scan, member); break }
+            if !scan.ncas.isEmpty { containersWithoutProgram.append(file.relativePath) }
         }
 
         guard let found else {
+            // A different reason from "no package": the containers were read and
+            // none held a Program NCA, which is what an update-only folder looks
+            // like.
+            if !containersWithoutProgram.isEmpty {
+                return .blocked(
+                    "The \(containersWithoutProgram.count) package(s) read hold no Program NCA "
+                        + "(\(containersWithoutProgram.joined(separator: ", "))). Import the base game's "
+                        + "package: an update or a DLC on its own carries no game data."
+                )
+            }
             return .blocked(
                 "No package in this game's folder holds a Program NCA, so there is no game data to extract. "
                     + "Import the base game's package: an update or a DLC on its own has no Program NCA."
@@ -464,15 +481,25 @@ struct BuildPipeline {
             return .failed("The Program NCA's header could not be read, so its sections cannot be located.")
         }
 
-        let output = context.layout.builds
+        let extractFolder = context.layout.builds
             .appendingPathComponent(context.jobID.uuidString, isDirectory: true)
             .appendingPathComponent("extract", isDirectory: true)
-            .appendingPathComponent("RomFS", isDirectory: true)
+        let output = extractFolder.appendingPathComponent("RomFS", isDirectory: true)
+        // The extractor publishes `RomFS` by renaming its staging folder, so only
+        // the parent is created here. Creating `RomFS` itself would leave an empty
+        // folder behind on a failed run.
         do {
-            try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: extractFolder, withIntermediateDirectories: true)
         } catch {
             return .failed("The extraction folder could not be created: \(error.localizedDescription)")
         }
+
+        report(LogLine(
+            level: .info,
+            text: "Program NCA \(found.member.name) in \(found.url.lastPathComponent), "
+                + "\(String(format: "%016llx", header.programId)), master key rev "
+                + "\(String(format: "%02x", header.masterKeyRevision))"
+        ))
 
         do {
             let result = try await Task.detached(priority: .userInitiated) {
@@ -500,26 +527,44 @@ struct BuildPipeline {
                 report(LogLine(level: .info, text: "  … and \(result.files.count - 40) more file(s)"))
             }
 
+            if result.alreadyComplete {
+                return .done(
+                    "RomFS was already extracted and verified: \(result.files.count) file(s), "
+                        + "\(ByteText.string(Int64(result.totalBytes))), and every file still matches the "
+                        + "manifest. Nothing was rewritten. The manifest is at \(result.manifestPath)."
+                )
+            }
+
             return .done(
                 "RomFS extracted from \(result.packageName): \(result.files.count) file(s), "
-                    + "\(ByteText.string(Int64(result.totalBytes))). Section \(result.sectionIndex) decrypted with "
-                    + "\(result.keyLabel) using \(result.cipher) (the header declared \(result.declaredEncryption)); "
-                    + "all \(result.ivfcBlocksVerified) IVFC block(s) over "
-                    + "\(ByteText.string(Int64(clamping: result.ivfcBytesVerified))) matched, and every written file "
-                    + "was read back and matched. Updates are not merged yet, so this is the base game's data."
+                    + "\(ByteText.string(Int64(result.totalBytes)))"
+                    + (result.reusedFiles > 0 ? " (\(result.reusedFiles) reused from an earlier run)" : "")
+                    + ". Section \(result.sectionIndex) decrypted with \(result.keyLabel) using \(result.cipher) "
+                    + "(the header declared \(result.declaredEncryption)); all \(result.ivfcBlocksVerified) IVFC "
+                    + "block(s) over \(ByteText.string(Int64(clamping: result.ivfcBytesVerified))) matched, and every "
+                    + "written file was read back and matched. Updates are not merged yet, so this is the base "
+                    + "game's data. The manifest is at \(result.manifestPath)."
             )
         } catch let error as RomFSExtractor.Error {
+            // A cancellation is reported as a failure with its own wording: what was
+            // written is kept and the next run resumes from it.
             return .failed(error.localizedDescription)
         } catch let error as IVFC.Error {
-            return .failed(error.localizedDescription)
+            return .failed("The RomFS section did not verify: \(error.localizedDescription)")
         } catch let error as RomFS.Error {
-            return .failed(error.localizedDescription)
+            return .failed("The RomFS filesystem is not usable: \(error.localizedDescription)")
         } catch let error as SectionReader.Error {
-            return .failed(error.localizedDescription)
+            return .failed("The RomFS section could not be read: \(error.localizedDescription)")
         } catch let error as NCADecryptor.Error {
             switch error {
             case .missingKeys:
                 return .blocked(error.localizedDescription)
+            case .noTicket:
+                return .blocked(
+                    error.localizedDescription
+                        + " A rights-ID NCA needs the ticket from the same container; without it the section "
+                        + "key cannot be derived, which is a missing input rather than damaged content."
+                )
             default:
                 return .failed(error.localizedDescription)
             }

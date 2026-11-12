@@ -7,24 +7,91 @@ import CryptoKit
 ///
 ///   section → IVFC master hash → every IVFC level → RomFS metadata → files → read back
 ///
-/// Nothing is written to the output folder until the IVFC chain has passed, and
-/// each file is written to a temporary name and renamed only once its bytes are
-/// complete, so an interrupted run cannot leave a half-file that looks finished.
+/// Nothing is written until the IVFC chain has passed.
+///
+/// **Transactional output.** Files are never written straight into the published
+/// folder. They go into a staging folder next to it, each one to a `.part` name
+/// that is renamed only once its bytes are complete; the published folder is
+/// replaced only after every file has been read back and a manifest has been
+/// written and checked. A previous successful extraction is therefore still
+/// intact if this run fails, and a folder without a valid manifest is never
+/// mistaken for a finished one.
+///
+///     <parent>/RomFS.partial/     staging: files/ and checkpoint.json
+///     <parent>/RomFS/             published: files/ and manifest.json
+///     <parent>/RomFS.previous/    the old one, only while publishing
+///
+/// **Resume.** `checkpoint.json` in the staging folder records the source identity
+/// and the SHA-256 of every file already written. A later run with the same
+/// identity skips those files and re-reads the rest; a run with a different
+/// identity (a different package, NCA, section, key derivation or tool version)
+/// discards the staging folder rather than mixing two extractions together. The
+/// checkpoint holds no key material: only a key *label*, which names a key
+/// derivation and not a value.
 ///
 /// **Memory.** A RomFS section is the whole game. It is never held: `SectionReader`
-/// decrypts aligned chunks on demand, and each file is streamed in bounded pieces.
-/// The only thing that grows with the game is the file list and the on-disk output.
+/// decrypts aligned chunks on demand, each file is streamed in bounded pieces,
+/// and read-back hashes the file in bounded pieces too. The only thing that grows
+/// with the game is the file list and the on-disk output.
 enum RomFSExtractor {
+
+    /// Bumped whenever the layout or the meaning of a manifest changes, so an old
+    /// manifest is refused rather than trusted.
+    static let manifestFormat = 1
+    static let toolName = "SwitchForge RomFS extractor"
+    /// Part of the resume identity: a different chunk size is a different
+    /// extraction, even though the output would be the same bytes.
+    static let chunkSize = 1 << 20
+    /// How many files may be written between checkpoint writes. Writing the whole
+    /// checkpoint after every file would make a 100,000-file game quadratic in I/O;
+    /// never writing it would lose the whole run.
+    static let checkpointInterval = 32
+
+    static let manifestName = "manifest.json"
+    static let checkpointName = "checkpoint.json"
+    static let filesFolderName = "files"
 
     struct Step {
         var title: String
         var detail: String
     }
 
-    struct File {
+    struct File: Codable, Equatable {
         var path: String
         var bytes: Int
         var sha256: String
+    }
+
+    /// What a finished extraction claims, in a form that can be re-checked.
+    ///
+    /// `digest` covers every other field, so a manifest edited on disk is refused
+    /// instead of being read as the truth about files that no longer match it.
+    struct Manifest: Codable {
+        var format: Int
+        var tool: String
+        var identity: String
+        var packageName: String
+        var programID: String
+        var sectionIndex: Int
+        var sectionOffset: UInt64
+        var sectionLength: UInt64
+        var keyLabel: String
+        var cipher: String
+        var romfsOffset: UInt64
+        var imageLength: UInt64
+        var chunkSize: Int
+        var ivfcBlocks: Int
+        var ivfcBytes: UInt64
+        var files: [File]
+        var totalBytes: Int
+        var digest: String
+    }
+
+    /// The staging folder's record of work already done, keyed by source identity.
+    struct Checkpoint: Codable {
+        var format: Int
+        var identity: String
+        var files: [File]
     }
 
     struct Result {
@@ -38,19 +105,30 @@ enum RomFSExtractor {
         var ivfcBytesVerified: UInt64
         var files: [File]
         var totalBytes: Int
+        /// Where the published manifest is.
+        var manifestPath: String
+        /// Files this run wrote.
+        var extractedFiles: Int
+        /// Files a previous run had already written and this run only re-checked.
+        var reusedFiles: Int
+        /// True when a complete, matching extraction already existed and nothing
+        /// was written at all.
+        var alreadyComplete: Bool
         var steps: [Step]
     }
-
-    /// One write unit. Streaming keeps the peak memory to this plus one cipher unit.
-    static let chunkSize = 1 << 20
 
     enum Error: LocalizedError {
         case noRomFSSection(String)
         case unsupportedHashType(UInt8)
         case noCandidateVerified(tried: [String], sectionIndex: Int)
         case writeFailed(String, String)
-        case readBackMismatch(String)
+        case readBackMismatch(String, expected: String, found: String)
+        case readBackSize(path: String, expected: Int, found: Int)
         case noFiles
+        case duplicatePath(String)
+        case cancelled(Int, Int)
+        case manifestInvalid(String)
+        case publishFailed(String)
 
         var errorDescription: String? {
             switch self {
@@ -66,23 +144,62 @@ enum RomFSExtractor {
                     + (tried.count > 6 ? "; …" : "") + "."
             case .writeFailed(let path, let why):
                 return "Writing \(path) failed: \(why)"
-            case .readBackMismatch(let path):
-                return "\(path) was written but reading it back did not reproduce the bytes that were read from "
-                    + "the game, so the file on disk is not the file that was checked."
+            case .readBackMismatch(let path, let expected, let found):
+                return "\(path) was written but reading it back gave SHA-256 \(found.prefix(16))… instead of "
+                    + "\(expected.prefix(16))…, so the file on disk is not the file that was checked. "
+                    + "Nothing was published."
+            case .readBackSize(let path, let expected, let found):
+                return "\(path) should be \(expected) bytes but reading it back gave \(found), so the file on "
+                    + "disk is not the file that was written. Nothing was published."
             case .noFiles:
                 return "The RomFS lists no files, so there is nothing to extract."
+            case .duplicatePath(let path):
+                return "The RomFS lists \(path) more than once, so the image's metadata is damaged and one of "
+                    + "the two would silently replace the other. Nothing was published."
+            case .cancelled(let done, let total):
+                return "Extraction was stopped after \(done) of \(total) file(s). What was written is kept so "
+                    + "the next run can resume; nothing was published."
+            case .manifestInvalid(let why):
+                return "The extraction manifest does not describe this extraction: \(why)"
+            case .publishFailed(let why):
+                return "The verified extraction could not be moved into place: \(why)"
             }
         }
     }
 
-    /// Extracts `header`'s RomFS section into `output`.
+    // MARK: - Paths
+
+    /// The staging folder a run writes into, next to the published one.
+    static func stagingFolder(for output: URL) -> URL {
+        output.deletingLastPathComponent()
+            .appendingPathComponent(output.lastPathComponent + ".partial", isDirectory: true)
+    }
+
+    static func previousFolder(for output: URL) -> URL {
+        output.deletingLastPathComponent()
+            .appendingPathComponent(output.lastPathComponent + ".previous", isDirectory: true)
+    }
+
+    static func manifestURL(for output: URL) -> URL {
+        output.appendingPathComponent(manifestName)
+    }
+
+    // MARK: - Extracting
+
+    /// Extracts `header`'s RomFS section and publishes it at `output`.
+    ///
+    /// `isCancelled` is asked between files. It exists because iOS may background
+    /// the app at any moment and because a user must be able to stop a build that
+    /// will take an hour; a cancelled run keeps its staging folder and publishes
+    /// nothing.
     static func extract(
         package: URL,
         scan: PackageScan,
         member: PackageScan.Member,
         header: NCAHeader,
         keys: KeySet,
-        output: URL
+        output: URL,
+        isCancelled: () -> Bool = { false }
     ) throws -> Result {
         var steps: [Step] = []
 
@@ -136,8 +253,11 @@ enum RomFSExtractor {
         for section in candidates {
             let fsHeader = NCADecryptor.sectionHeader(decryptedHeader: header.raw, index: section.index)
             let ivfc: IVFC
-            do { ivfc = try IVFC.parse(fsHeader: Array(header.raw[(0x400 + section.index * 0x200)..<(0x600 + section.index * 0x200)])) }
-            catch { throw Error.noRomFSSection(error.localizedDescription) }
+            do {
+                ivfc = try IVFC.parse(
+                    fsHeader: Array(header.raw[(0x400 + section.index * 0x200)..<(0x600 + section.index * 0x200)])
+                )
+            } catch { throw Error.noRomFSSection(error.localizedDescription) }
 
             let sectionKeys = NCADecryptor.sectionKeyCandidates(
                 header: header, section: fsHeader, ticket: ticket, keys: keys
@@ -192,35 +312,84 @@ enum RomFSExtractor {
                     section: sectionReader, romfsOffset: romfsOffset, imageLength: romfsLength
                 )
                 guard !entries.isEmpty else { throw Error.noFiles }
+                try checkForDuplicates(entries)
                 steps.append(Step(
                     title: "RomFS metadata parsed",
                     detail: "\(entries.count) file(s) at 0x\(String(romfsOffset, radix: 16)), "
                         + "\(ByteText.string(Int64(clamping: romfsLength))) of image"
                 ))
 
-                let written = try writeFiles(
+                let identity = sourceIdentity(
+                    package: package,
+                    packageSize: reader.size,
+                    member: member,
+                    header: header,
+                    section: section,
+                    keyLabel: candidate.label,
+                    romfsOffset: romfsOffset,
+                    imageLength: romfsLength
+                )
+
+                // A complete extraction of exactly this source is already published:
+                // re-verify it rather than writing gigabytes a second time.
+                if let manifest = try? loadManifest(at: output),
+                   manifest.identity == identity,
+                   (try? verifyPublished(manifest: manifest, at: output)) != nil {
+                    steps.append(Step(
+                        title: "Already extracted",
+                        detail: "the published manifest matches this source, so its \(manifest.files.count) "
+                            + "file(s) were re-checked and nothing was rewritten"
+                    ))
+                    return Result(
+                        packageName: package.lastPathComponent,
+                        sectionIndex: section.index,
+                        sectionBytes: section.length,
+                        keyLabel: candidate.label,
+                        cipher: candidate.key.count == 32 ? "AES-XTS" : "AES-CTR",
+                        declaredEncryption: fsHeader.encryptionLabel,
+                        ivfcBlocksVerified: blocks,
+                        ivfcBytesVerified: bytes,
+                        files: manifest.files,
+                        totalBytes: manifest.totalBytes,
+                        manifestPath: manifestURL(for: output).path,
+                        extractedFiles: 0,
+                        reusedFiles: manifest.files.count,
+                        alreadyComplete: true,
+                        steps: steps
+                    )
+                }
+
+                let template = Manifest(
+                    format: manifestFormat,
+                    tool: toolName,
+                    identity: identity,
+                    packageName: package.lastPathComponent,
+                    programID: String(format: "%016llx", header.programId),
+                    sectionIndex: section.index,
+                    sectionOffset: section.offset,
+                    sectionLength: section.length,
+                    keyLabel: candidate.label,
+                    cipher: candidate.key.count == 32 ? "AES-XTS" : "AES-CTR",
+                    romfsOffset: romfsOffset,
+                    imageLength: romfsLength,
+                    chunkSize: chunkSize,
+                    ivfcBlocks: blocks,
+                    ivfcBytes: bytes,
+                    files: [],
+                    totalBytes: 0,
+                    digest: ""
+                )
+
+                let published = try publish(
                     entries: entries,
                     section: sectionReader,
                     romfsOffset: romfsOffset,
-                    output: output
+                    output: output,
+                    identity: identity,
+                    manifest: template,
+                    isCancelled: isCancelled,
+                    steps: &steps
                 )
-                let total = written.reduce(0) { $0 + $1.bytes }
-                steps.append(Step(
-                    title: "Files written",
-                    detail: "\(written.count) file(s), \(ByteText.string(Int64(total)))"
-                ))
-
-                // Read every file back. A write that silently truncated is not an
-                // extraction, and this is the only way to know from inside the app.
-                for file in written {
-                    let data = try Data(contentsOf: output.appendingPathComponent(file.path))
-                    let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-                    guard digest == file.sha256 else { throw Error.readBackMismatch(file.path) }
-                }
-                steps.append(Step(
-                    title: "Files validated",
-                    detail: "every written file was read back and its SHA-256 matched the bytes read from the game"
-                ))
 
                 return Result(
                     packageName: package.lastPathComponent,
@@ -231,8 +400,12 @@ enum RomFSExtractor {
                     declaredEncryption: fsHeader.encryptionLabel,
                     ivfcBlocksVerified: blocks,
                     ivfcBytesVerified: bytes,
-                    files: written.sorted { $0.path < $1.path },
-                    totalBytes: total,
+                    files: published.files,
+                    totalBytes: published.totalBytes,
+                    manifestPath: manifestURL(for: output).path,
+                    extractedFiles: published.extracted,
+                    reusedFiles: published.reused,
+                    alreadyComplete: false,
                     steps: steps
                 )
             }
@@ -241,68 +414,420 @@ enum RomFSExtractor {
         throw Error.noCandidateVerified(tried: tried, sectionIndex: candidates[0].index)
     }
 
-    /// Writes every entry, streaming, to a temporary name first.
-    private static func writeFiles(
+    /// Two entries resolving to the same path would silently overwrite each other,
+    /// and the manifest would then describe a file the user does not have.
+    private static func checkForDuplicates(_ entries: [RomFS.Entry]) throws {
+        var seen = Set<String>()
+        for entry in entries where !seen.insert(entry.path).inserted {
+            throw Error.duplicatePath(entry.path)
+        }
+    }
+
+    /// Everything that makes one extraction different from another.
+    ///
+    /// It names the key derivation rather than carrying any key: `keyLabel` is a
+    /// string like "key_area_key_application_0c, CTR entry 2". No key byte, no
+    /// title key and no decrypted content ever reaches the checkpoint.
+    static func sourceIdentity(
+        package: URL,
+        packageSize: UInt64,
+        member: PackageScan.Member,
+        header: NCAHeader,
+        section: (index: Int, offset: UInt64, length: UInt64),
+        keyLabel: String,
+        romfsOffset: UInt64,
+        imageLength: UInt64
+    ) -> String {
+        let description = [
+            "format \(manifestFormat)",
+            "tool \(toolName)",
+            "chunk \(chunkSize)",
+            "package \(package.lastPathComponent) \(packageSize)",
+            "member \(member.name) at \(member.absoluteOffset) size \(member.size)",
+            "program \(String(format: "%016llx", header.programId))",
+            "section \(section.index) at \(section.offset) length \(section.length)",
+            "key \(keyLabel)",
+            "romfs \(romfsOffset) \(imageLength)"
+        ].joined(separator: "\n")
+        return SHA256.hash(data: Data(description.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    // MARK: - Publishing
+
+    private struct Published {
+        var files: [File]
+        var totalBytes: Int
+        var extracted: Int
+        var reused: Int
+    }
+
+    /// Writes every file into the staging folder, verifies them, and only then
+    /// replaces the published folder.
+    private static func publish(
         entries: [RomFS.Entry],
         section: SectionReader,
         romfsOffset: UInt64,
-        output: URL
-    ) throws -> [File] {
-        var written: [File] = []
+        output: URL,
+        identity: String,
+        manifest template: Manifest,
+        isCancelled: () -> Bool,
+        steps: inout [Step]
+    ) throws -> Published {
         let manager = FileManager.default
+        let staging = stagingFolder(for: output)
+        let filesRoot = staging.appendingPathComponent(filesFolderName, isDirectory: true)
 
-        for entry in entries {
-            let destination = output.appendingPathComponent(entry.path)
-            let directory = destination.deletingLastPathComponent()
+        let checkpoint = loadCheckpoint(at: staging, identity: identity, steps: &steps)
+
+        do {
+            try manager.createDirectory(at: filesRoot, withIntermediateDirectories: true)
+        } catch {
+            throw Error.writeFailed(filesFolderName, error.localizedDescription)
+        }
+
+        // Known hashes from an earlier run, so a file that is already there and
+        // already right does not cost a re-read of the game.
+        var known: [String: File] = [:]
+        for file in checkpoint.files { known[file.path] = file }
+
+        var written: [File] = []
+        written.reserveCapacity(entries.count)
+        var extracted = 0
+        var reused = 0
+
+        for (position, entry) in entries.enumerated() {
+            if isCancelled() {
+                saveCheckpoint(Checkpoint(format: manifestFormat, identity: identity, files: written), at: staging)
+                throw Error.cancelled(position, entries.count)
+            }
+
+            let destination = filesRoot.appendingPathComponent(entry.path)
             do {
-                try manager.createDirectory(at: directory, withIntermediateDirectories: true)
+                try manager.createDirectory(
+                    at: destination.deletingLastPathComponent(), withIntermediateDirectories: true
+                )
             } catch {
                 throw Error.writeFailed(entry.path, error.localizedDescription)
             }
 
-            // The bytes are re-read through the section reader rather than hashed
-            // on the way past, so what is hashed is exactly what is written.
-            let temporary = directory.appendingPathComponent("." + destination.lastPathComponent + ".part")
-            try? manager.removeItem(at: temporary)
-            guard manager.createFile(atPath: temporary.path, contents: nil) else {
-                throw Error.writeFailed(entry.path, "the temporary file could not be created")
+            // A file the checkpoint already describes, whose bytes on disk still
+            // match, is not rewritten. The read-back below proves it again anyway,
+            // so this can only save time, never correctness.
+            if let record = known[entry.path],
+               record.bytes == Int(entry.size),
+               let onDisk = try? hashFile(at: destination),
+               onDisk.bytes == record.bytes,
+               onDisk.sha256 == record.sha256 {
+                written.append(record)
+                reused += 1
+                continue
             }
-            let handle: FileHandle
-            do { handle = try FileHandle(forWritingTo: temporary) }
-            catch { throw Error.writeFailed(entry.path, error.localizedDescription) }
 
-            var hasher = SHA256()
-            do {
-                var done: UInt64 = 0
-                while done < entry.size {
-                    let want = Int(min(UInt64(chunkSize), entry.size - done))
-                    let bytes = try section.read(offset: romfsOffset + entry.offset + done, length: want)
-                    hasher.update(data: Data(bytes))
-                    try handle.write(contentsOf: Data(bytes))
-                    done += UInt64(bytes.count)
+            let record = try write(entry: entry, section: section, romfsOffset: romfsOffset, to: destination)
+            written.append(record)
+            extracted += 1
+
+            if extracted % checkpointInterval == 0 {
+                saveCheckpoint(Checkpoint(format: manifestFormat, identity: identity, files: written), at: staging)
+            }
+        }
+
+        saveCheckpoint(Checkpoint(format: manifestFormat, identity: identity, files: written), at: staging)
+
+        steps.append(Step(
+            title: "Files written",
+            detail: "\(extracted) written"
+                + (reused > 0 ? ", \(reused) reused from an earlier run that stopped part-way" : "")
+        ))
+
+        // Read every file back, in bounded pieces. A write that silently truncated
+        // is not an extraction, and a whole file is never loaded to find out.
+        for record in written {
+            let url = filesRoot.appendingPathComponent(record.path)
+            let onDisk: (bytes: Int, sha256: String)
+            do { onDisk = try hashFile(at: url) }
+            catch { throw Error.writeFailed(record.path, error.localizedDescription) }
+            guard onDisk.bytes == record.bytes else {
+                throw Error.readBackSize(path: record.path, expected: record.bytes, found: onDisk.bytes)
+            }
+            guard onDisk.sha256 == record.sha256 else {
+                throw Error.readBackMismatch(path: record.path, expected: record.sha256, found: onDisk.sha256)
+            }
+        }
+        let total = written.reduce(0) { $0 + $1.bytes }
+        steps.append(Step(
+            title: "Files validated",
+            detail: "every written file was read back in \(ByteText.string(Int64(chunkSize))) pieces and its "
+                + "SHA-256 matched the bytes read from the game"
+        ))
+
+        // The manifest, and its own digest, before anything is published.
+        var manifest = template
+        manifest.files = written.sorted { $0.path < $1.path }
+        manifest.totalBytes = total
+        manifest.digest = digest(of: manifest)
+        try writeManifest(manifest, to: staging)
+        do {
+            _ = try loadManifest(at: staging)
+        } catch {
+            throw Error.manifestInvalid(error.localizedDescription)
+        }
+        steps.append(Step(
+            title: "Manifest written",
+            detail: "\(manifest.files.count) file(s), \(ByteText.string(Int64(total))), digest "
+                + "\(manifest.digest.prefix(16))… checked against itself"
+        ))
+
+        // Publish. The old folder is moved aside rather than deleted, so a crash in
+        // the middle of the swap still leaves one complete extraction on disk.
+        let previous = previousFolder(for: output)
+        do {
+            try? manager.removeItem(at: previous)
+            if manager.fileExists(atPath: output.path) {
+                try manager.moveItem(at: output, to: previous)
+            }
+            try manager.moveItem(at: staging, to: output)
+        } catch {
+            // Put the old one back if the new one could not be moved in.
+            if !manager.fileExists(atPath: output.path), manager.fileExists(atPath: previous.path) {
+                try? manager.moveItem(at: previous, to: output)
+            }
+            throw Error.publishFailed(error.localizedDescription)
+        }
+        try? manager.removeItem(at: previous)
+        steps.append(Step(
+            title: "Published",
+            detail: "\(output.lastPathComponent) now holds \(manifest.files.count) verified file(s) and its manifest"
+        ))
+
+        return Published(files: manifest.files, totalBytes: total, extracted: extracted, reused: reused)
+    }
+
+    /// Writes one file, streaming, to a `.part` name that is renamed only once the
+    /// file is complete. Returns what was written and its hash.
+    private static func write(
+        entry: RomFS.Entry,
+        section: SectionReader,
+        romfsOffset: UInt64,
+        to destination: URL
+    ) throws -> File {
+        let manager = FileManager.default
+        let temporary = destination.deletingLastPathComponent()
+            .appendingPathComponent("." + destination.lastPathComponent + ".part")
+        try? manager.removeItem(at: temporary)
+        guard manager.createFile(atPath: temporary.path, contents: nil) else {
+            throw Error.writeFailed(entry.path, "the temporary file could not be created")
+        }
+        let handle: FileHandle
+        do { handle = try FileHandle(forWritingTo: temporary) }
+        catch { throw Error.writeFailed(entry.path, error.localizedDescription) }
+
+        var hasher = SHA256()
+        var total = 0
+        do {
+            var done: UInt64 = 0
+            while done < entry.size {
+                let want = Int(min(UInt64(chunkSize), entry.size - done))
+                let bytes = try section.read(offset: romfsOffset + entry.offset + done, length: want)
+                guard !bytes.isEmpty else {
+                    throw Error.writeFailed(
+                        entry.path,
+                        "the section returned no bytes at 0x"
+                            + String(romfsOffset + entry.offset + done, radix: 16)
+                    )
                 }
-                try handle.close()
-            } catch {
-                try? handle.close()
-                try? manager.removeItem(at: temporary)
-                throw Error.writeFailed(entry.path, error.localizedDescription)
+                hasher.update(data: Data(bytes))
+                try handle.write(contentsOf: Data(bytes))
+                total += bytes.count
+                done += UInt64(bytes.count)
             }
+            try handle.synchronize()
+            try handle.close()
+        } catch {
+            try? handle.close()
+            try? manager.removeItem(at: temporary)
+            if let known = error as? RomFSExtractor.Error { throw known }
+            throw Error.writeFailed(entry.path, error.localizedDescription)
+        }
 
-            // Rename only now that the file is complete.
-            do {
-                try? manager.removeItem(at: destination)
-                try manager.moveItem(at: temporary, to: destination)
-            } catch {
-                try? manager.removeItem(at: temporary)
-                throw Error.writeFailed(entry.path, error.localizedDescription)
+        // Rename only now that the file is complete.
+        do {
+            try? manager.removeItem(at: destination)
+            try manager.moveItem(at: temporary, to: destination)
+        } catch {
+            try? manager.removeItem(at: temporary)
+            throw Error.writeFailed(entry.path, error.localizedDescription)
+        }
+
+        return File(
+            path: entry.path,
+            bytes: total,
+            sha256: hasher.finalize().map { String(format: "%02x", $0) }.joined()
+        )
+    }
+
+    // MARK: - Hashing without loading a file
+
+    /// The size and SHA-256 of a file, read in bounded pieces.
+    ///
+    /// This is the whole reason read-back is affordable: a game's RomFS holds
+    /// multi-gigabyte files, and `Data(contentsOf:)` on one of those would be
+    /// enough to get the app killed on a phone with 8 GB shared with everything.
+    static func hashFile(at url: URL, chunk: Int = chunkSize) throws -> (bytes: Int, sha256: String) {
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        var hasher = SHA256()
+        var total = 0
+        while true {
+            let piece = try handle.read(upToCount: chunk) ?? Data()
+            if piece.isEmpty { break }
+            hasher.update(data: piece)
+            total += piece.count
+        }
+        return (total, hasher.finalize().map { String(format: "%02x", $0) }.joined())
+    }
+
+    // MARK: - The manifest
+
+    /// The digest that makes a manifest self-checking.
+    ///
+    /// It covers every other field and every file's path, length and hash, sorted
+    /// by path so two encoders cannot disagree. `digest` itself is not covered,
+    /// which is what lets it be written last.
+    static func digest(of manifest: Manifest) -> String {
+        var text = [
+            "format \(manifest.format)",
+            "tool \(manifest.tool)",
+            "identity \(manifest.identity)",
+            "package \(manifest.packageName)",
+            "program \(manifest.programID)",
+            "section \(manifest.sectionIndex) \(manifest.sectionOffset) \(manifest.sectionLength)",
+            "key \(manifest.keyLabel)",
+            "cipher \(manifest.cipher)",
+            "romfs \(manifest.romfsOffset) \(manifest.imageLength)",
+            "chunk \(manifest.chunkSize)",
+            "ivfc \(manifest.ivfcBlocks) \(manifest.ivfcBytes)",
+            "total \(manifest.totalBytes)"
+        ].joined(separator: "\n")
+        for file in manifest.files.sorted(by: { $0.path < $1.path }) {
+            text += "\n\(file.sha256) \(file.bytes) \(file.path)"
+        }
+        return SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func loadManifest(at folder: URL) throws -> Manifest {
+        let url = manifestURL(for: folder)
+        guard let data = try? Data(contentsOf: url) else {
+            throw Error.manifestInvalid("there is no \(manifestName) at \(url.path)")
+        }
+        let manifest: Manifest
+        do { manifest = try JSONDecoder().decode(Manifest.self, from: data) }
+        catch { throw Error.manifestInvalid("it is not readable: \(error.localizedDescription)") }
+        guard manifest.format == manifestFormat else {
+            throw Error.manifestInvalid("it is format \(manifest.format), and this build writes \(manifestFormat)")
+        }
+        guard manifest.digest == digest(of: manifest) else {
+            throw Error.manifestInvalid("its digest does not cover its own contents, so it was edited")
+        }
+        return manifest
+    }
+
+    private static func writeManifest(_ manifest: Manifest, to folder: URL) throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let data: Data
+        do { data = try encoder.encode(manifest) }
+        catch { throw Error.manifestInvalid("it could not be encoded: \(error.localizedDescription)") }
+
+        let destination = manifestURL(for: folder)
+        let temporary = destination.deletingLastPathComponent()
+            .appendingPathComponent("." + manifestName + ".part")
+        do {
+            try data.write(to: temporary, options: .atomic)
+            try? FileManager.default.removeItem(at: destination)
+            try FileManager.default.moveItem(at: temporary, to: destination)
+        } catch {
+            throw Error.publishFailed("the manifest could not be written: \(error.localizedDescription)")
+        }
+    }
+
+    /// Re-checks a published extraction against its own manifest.
+    ///
+    /// Used when a run finds a manifest that already matches its source: the
+    /// answer "it is already done" is only worth anything if the files it claims
+    /// are still on disk with those hashes.
+    static func verifyPublished(manifest: Manifest, at folder: URL) throws {
+        let root = folder.appendingPathComponent(filesFolderName, isDirectory: true)
+        var total = 0
+        for file in manifest.files {
+            let url = root.appendingPathComponent(file.path)
+            let onDisk: (bytes: Int, sha256: String)
+            do { onDisk = try hashFile(at: url) }
+            catch { throw Error.manifestInvalid("\(file.path) is missing from the published extraction") }
+            guard onDisk.bytes == file.bytes else {
+                throw Error.readBackSize(path: file.path, expected: file.bytes, found: onDisk.bytes)
             }
+            guard onDisk.sha256 == file.sha256 else {
+                throw Error.readBackMismatch(path: file.path, expected: file.sha256, found: onDisk.sha256)
+            }
+            total += onDisk.bytes
+        }
+        guard total == manifest.totalBytes else {
+            throw Error.manifestInvalid(
+                "the files add up to \(total) bytes and the manifest says \(manifest.totalBytes)"
+            )
+        }
+    }
 
-            written.append(File(
-                path: entry.path,
-                bytes: Int(entry.size),
-                sha256: hasher.finalize().map { String(format: "%02x", $0) }.joined()
+    // MARK: - The checkpoint
+
+    private static func checkpointURL(in staging: URL) -> URL {
+        staging.appendingPathComponent(checkpointName)
+    }
+
+    /// The staging folder's checkpoint, or an empty one.
+    ///
+    /// A checkpoint for a different identity is discarded along with the staged
+    /// files it describes: mixing two sources would produce a folder whose files
+    /// come from neither one.
+    private static func loadCheckpoint(
+        at staging: URL,
+        identity: String,
+        steps: inout [Step]
+    ) -> Checkpoint {
+        let empty = Checkpoint(format: manifestFormat, identity: identity, files: [])
+        let url = checkpointURL(in: staging)
+        guard FileManager.default.fileExists(atPath: url.path) else { return empty }
+
+        func discard(_ why: String) -> Checkpoint {
+            try? FileManager.default.removeItem(
+                at: staging.appendingPathComponent(filesFolderName, isDirectory: true)
+            )
+            steps.append(Step(title: "Staging discarded", detail: why))
+            return empty
+        }
+
+        guard let data = try? Data(contentsOf: url),
+              let checkpoint = try? JSONDecoder().decode(Checkpoint.self, from: data)
+        else {
+            return discard("its checkpoint could not be read, so it was cleared")
+        }
+        guard checkpoint.format == manifestFormat, checkpoint.identity == identity else {
+            return discard("the staging folder held a different source or an older format, so it was cleared")
+        }
+        if !checkpoint.files.isEmpty {
+            steps.append(Step(
+                title: "Resuming",
+                detail: "an earlier run of this same source left \(checkpoint.files.count) file(s) staged"
             ))
         }
-        return written
+        return checkpoint
+    }
+
+    private static func saveCheckpoint(_ checkpoint: Checkpoint, at staging: URL) {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        guard let data = try? encoder.encode(checkpoint) else { return }
+        try? data.write(to: checkpointURL(in: staging), options: .atomic)
     }
 }

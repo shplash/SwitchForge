@@ -3,11 +3,15 @@ import CryptoKit
 import Foundation
 
 /// Tests for the RomFS path: IVFC parsing and verification, the RomFS filesystem
-/// walk, the streaming section reader, and the whole extraction.
+/// walk, and the streaming section reader.
 ///
 /// The fixture (`SyntheticRomFS`) builds a real IVFC chain and a real RomFS
 /// metadata tree, so a pass means the reader reproduced content it did not
 /// describe. It is still synthetic content: no game dump has been read here.
+///
+/// The layout rules these tests pin were taken from hactool's `nca.c`
+/// (`nca_process_ivfc_section`, `nca_section_check_external_hash_table`,
+/// `nca_section_fseek`) and `ivfc.h`, not from this project's own comments.
 final class RomFSTests: XCTestCase {
 
     private var directory: URL!
@@ -47,6 +51,25 @@ final class RomFSTests: XCTestCase {
     /// Encrypts the fixture's section the way an NCA stores it.
     private func encrypted(_ plain: [UInt8], key: [UInt8]) throws -> [UInt8] {
         try AESXTS.encrypt(plain, key: key, startSector: 0)
+    }
+
+    /// A section reader over an unencrypted section holding `image`, for the
+    /// metadata tests that do not need a cipher in the way.
+    private func plainSection(
+        image: [UInt8],
+        romfsOffset: UInt64,
+        name: String
+    ) throws -> (FileRangeReader, SectionReader) {
+        var section = [UInt8](repeating: 0, count: Int(romfsOffset) + image.count)
+        section.replaceSubrange(Int(romfsOffset)..<section.count, with: image)
+        let url = directory.appendingPathComponent("\(name).bin")
+        try Data(section).write(to: url)
+        let reader = try FileRangeReader(url: url)
+        let sr = try SectionReader(
+            reader: reader, sectionOffset: 0, sectionLength: UInt64(section.count),
+            key: [], ctrValue: 0, encryptionType: 1
+        )
+        return (reader, sr)
     }
 
     // MARK: - The IVFC header
@@ -93,6 +116,35 @@ final class RomFSTests: XCTestCase {
         }
     }
 
+    /// hactool walks `IVFC_MAX_LEVEL` levels and ignores the declared count. A
+    /// header that declares another count describes a layout this reader has not
+    /// been checked against, so it is refused rather than guessed at.
+    func testADeclaredLevelCountOtherThanSixIsRefused() throws {
+        var header = SyntheticRomFS.build().ivfcHeader
+        SyntheticPackage.put(&header, 0x0C, SyntheticPackage.u32(5))
+
+        XCTAssertThrowsError(try IVFC.parse(header)) { error in
+            guard case IVFC.Error.unsupportedLevelCount(let count) = error else {
+                return XCTFail("expected unsupportedLevelCount, got \(error)")
+            }
+            XCTAssertEqual(count, 5)
+        }
+    }
+
+    /// The master hash is a SHA-256 and the header says so. Anything else is a
+    /// variant whose master hash this reader would compare 32 bytes of.
+    func testAMasterHashSizeOtherThan32IsRefused() throws {
+        var header = SyntheticRomFS.build().ivfcHeader
+        SyntheticPackage.put(&header, 0x08, SyntheticPackage.u32(0x10))
+
+        XCTAssertThrowsError(try IVFC.parse(header)) { error in
+            guard case IVFC.Error.badMasterHashSize(let size) = error else {
+                return XCTFail("expected badMasterHashSize, got \(error)")
+            }
+            XCTAssertEqual(size, 0x10)
+        }
+    }
+
     // MARK: - IVFC verification
 
     /// The whole chain over an unencrypted section, level by level.
@@ -110,7 +162,8 @@ final class RomFSTests: XCTestCase {
             sum + Int((size + blockSize - 1) / blockSize)
         }
         XCTAssertEqual(reports.reduce(0) { $0 + $1.blocks }, expectedBlocks)
-        XCTAssertEqual(reports.last?.dataSize, UInt64(SyntheticRomFS.romfsImage(files: built.files).count))
+        XCTAssertEqual(reports.last?.dataSize, built.imageLength)
+        XCTAssertEqual(reports.last?.dataOffset, built.romfsOffset)
     }
 
     /// The master hash alone is enough to tell a right key from a wrong one, and
@@ -130,7 +183,11 @@ final class RomFSTests: XCTestCase {
             key: [UInt8](repeating: 0x22, count: 32), ctrValue: 0, encryptionType: 2
         )
         let ivfc = try IVFC.parse(built.ivfcHeader)
-        XCTAssertThrowsError(try IVFC.verify(section: wrong, header: ivfc, through: 1))
+        XCTAssertThrowsError(try IVFC.verify(section: wrong, header: ivfc, through: 1)) { error in
+            guard case IVFC.Error.masterHashMismatch = error else {
+                return XCTFail("expected masterHashMismatch, got \(error)")
+            }
+        }
     }
 
     /// A single damaged byte inside a level must be caught, and must name the level
@@ -150,6 +207,48 @@ final class RomFSTests: XCTestCase {
                 return XCTFail("expected levelMismatch, got \(error)")
             }
             XCTAssertEqual(level, IVFC.dataLevelIndex, "the damaged level is the RomFS data itself")
+        }
+    }
+
+    /// Damage in the middle of the chain is attributed to the level that owns those
+    /// bytes, not to the data at the end. Level 3's data is level 4's hash table, so
+    /// a byte changed at its start is level 3's block that no longer matches level 2.
+    func testDamageInAMiddleLevelNamesThatLevel() throws {
+        var built = SyntheticRomFS.build()
+        let ivfc = try IVFC.parse(built.ivfcHeader)
+        let at = Int(ivfc.levels[3].logicalOffset)
+        XCTAssertLessThan(at, built.section.count)
+        built.section[at] ^= 0xFF
+
+        let (reader, section) = try sectionReader(for: built, encryptionType: 1)
+        defer { reader.close() }
+
+        XCTAssertThrowsError(try IVFC.verify(section: section, header: ivfc)) { error in
+            guard case IVFC.Error.levelMismatch(let level, _, _, _) = error else {
+                return XCTFail("expected levelMismatch, got \(error)")
+            }
+            XCTAssertEqual(level, 3)
+        }
+    }
+
+    /// A block-size field that does not describe a usable block is refused before
+    /// anything is read with it: hactool's `1 << block_size` on a hostile value
+    /// would ask for an absurd buffer.
+    func testAnUnusableBlockSizeIsRefused() throws {
+        var header = SyntheticRomFS.build().ivfcHeader
+        // Level 0's block-size field sits at 0x10 + 0x10.
+        SyntheticPackage.put(&header, 0x20, SyntheticPackage.u32(0))
+        let ivfc = try IVFC.parse(header)
+
+        let built = SyntheticRomFS.build()
+        let (reader, section) = try sectionReader(for: built, encryptionType: 1)
+        defer { reader.close() }
+
+        XCTAssertThrowsError(try IVFC.verify(section: section, header: ivfc)) { error in
+            guard case IVFC.Error.badLevel(let index, _) = error else {
+                return XCTFail("expected badLevel, got \(error)")
+            }
+            XCTAssertEqual(index, 0)
         }
     }
 
@@ -208,29 +307,89 @@ final class RomFSTests: XCTestCase {
         XCTAssertEqual(b.size, 3)
     }
 
+    /// The path bug this project already had once: `data/b.bin` written as
+    /// `datab.bin`. Three levels deep, with siblings at every level, is what a
+    /// single-directory fixture cannot catch.
+    func testNestedDirectoriesKeepEverySeparator() throws {
+        let files: [(path: String, bytes: [UInt8])] = [
+            ("a.txt", Array("A".utf8)),
+            ("data/b.bin", [0x01, 0x02, 0x03]),
+            ("data/sub/c.txt", Array("CCC".utf8)),
+            ("data/sub/deep/d.bin", Array("DDDD".utf8)),
+            ("other/e.bin", [0x09])
+        ]
+        let built = SyntheticRomFS.build(files: files)
+        let (reader, section) = try sectionReader(for: built, encryptionType: 1)
+        defer { reader.close() }
+
+        let ivfc = try IVFC.parse(built.ivfcHeader)
+        let entries = try RomFS.entries(
+            section: section,
+            romfsOffset: ivfc.romfsOffset,
+            imageLength: built.imageLength
+        )
+
+        XCTAssertEqual(
+            Set(entries.map { $0.path }),
+            ["a.txt", "data/b.bin", "data/sub/c.txt", "data/sub/deep/d.bin", "other/e.bin"]
+        )
+        for file in files {
+            let entry = try XCTUnwrap(entries.first { $0.path == file.path }, file.path)
+            XCTAssertEqual(entry.size, UInt64(file.bytes.count), file.path)
+        }
+    }
+
+    /// A directory that holds nothing is still a directory entry. It must not
+    /// appear as a file, and it must not stop the walk reaching its siblings.
+    func testAnEmptyDirectoryHoldsNoFilesAndDoesNotStopTheWalk() throws {
+        let files: [(path: String, bytes: [UInt8])] = [
+            ("first.txt", Array("1".utf8)),
+            ("last.txt", Array("2".utf8))
+        ]
+        let built = SyntheticRomFS.build(files: files, directories: ["empty", "empty/deeper"])
+        XCTAssertEqual(Set(built.directories), ["empty", "empty/deeper"])
+
+        let (reader, section) = try sectionReader(for: built, encryptionType: 1)
+        defer { reader.close() }
+
+        let ivfc = try IVFC.parse(built.ivfcHeader)
+        let entries = try RomFS.entries(
+            section: section, romfsOffset: ivfc.romfsOffset, imageLength: built.imageLength
+        )
+        XCTAssertEqual(Set(entries.map { $0.path }), ["first.txt", "last.txt"])
+    }
+
+    /// A zero-length file is legal and common. It must be reported with a size of
+    /// zero rather than dropped or treated as an error.
+    func testAnEmptyFileHasZeroLength() throws {
+        let built = SyntheticRomFS.build(files: [("empty.dat", []), ("full.dat", [0x2A])])
+        let (reader, section) = try sectionReader(for: built, encryptionType: 1)
+        defer { reader.close() }
+
+        let ivfc = try IVFC.parse(built.ivfcHeader)
+        let entries = try RomFS.entries(
+            section: section, romfsOffset: ivfc.romfsOffset, imageLength: built.imageLength
+        )
+        let empty = try XCTUnwrap(entries.first { $0.path == "empty.dat" })
+        XCTAssertEqual(empty.size, 0)
+        let full = try XCTUnwrap(entries.first { $0.path == "full.dat" })
+        XCTAssertEqual(full.size, 1)
+    }
+
     /// A file whose offset and size lie past the image is reported, not read.
     func testAFileOutsideTheImageIsRefused() throws {
         let built = SyntheticRomFS.build()
         var image = SyntheticRomFS.romfsImage(files: built.files)
-        // The first file entry's size field: header 0x50, one hash table 0x20, then
-        // the directory metadata; find the file table from the header instead.
         let fileMetaOffset = Int(PFS0.readU64(image, 0x38))
         SyntheticPackage.put(&image, fileMetaOffset + 0x10, SyntheticPackage.u64(0xFFFF_FFFF))
 
-        var section = [UInt8](repeating: 0, count: Int(built.romfsOffset) + image.count)
-        section.replaceSubrange(Int(built.romfsOffset)..<section.count, with: image)
-
-        let url = directory.appendingPathComponent("badromfs.bin")
-        try Data(section).write(to: url)
-        let reader = try FileRangeReader(url: url)
-        defer { reader.close() }
-        let sr = try SectionReader(
-            reader: reader, sectionOffset: 0, sectionLength: UInt64(section.count),
-            key: [], ctrValue: 0, encryptionType: 1
+        let (reader, section) = try plainSection(
+            image: image, romfsOffset: built.romfsOffset, name: "badromfs"
         )
+        defer { reader.close() }
 
         XCTAssertThrowsError(try RomFS.entries(
-            section: sr, romfsOffset: built.romfsOffset, imageLength: UInt64(image.count)
+            section: section, romfsOffset: built.romfsOffset, imageLength: UInt64(image.count)
         )) { error in
             guard case RomFS.Error.fileOutsideImage = error else {
                 return XCTFail("expected fileOutsideImage, got \(error)")
@@ -247,23 +406,82 @@ final class RomFSTests: XCTestCase {
         SyntheticPackage.put(&image, fileMetaOffset + 0x1C, SyntheticPackage.u32(2))
         SyntheticPackage.put(&image, fileMetaOffset + 0x20, Array("..".utf8))
 
-        var section = [UInt8](repeating: 0, count: Int(built.romfsOffset) + image.count)
-        section.replaceSubrange(Int(built.romfsOffset)..<section.count, with: image)
-
-        let url = directory.appendingPathComponent("traverse.bin")
-        try Data(section).write(to: url)
-        let reader = try FileRangeReader(url: url)
-        defer { reader.close() }
-        let sr = try SectionReader(
-            reader: reader, sectionOffset: 0, sectionLength: UInt64(section.count),
-            key: [], ctrValue: 0, encryptionType: 1
+        let (reader, section) = try plainSection(
+            image: image, romfsOffset: built.romfsOffset, name: "traverse"
         )
+        defer { reader.close() }
 
         XCTAssertThrowsError(try RomFS.entries(
-            section: sr, romfsOffset: built.romfsOffset, imageLength: UInt64(image.count)
+            section: section, romfsOffset: built.romfsOffset, imageLength: UInt64(image.count)
         )) { error in
             guard case RomFS.Error.badName = error else {
                 return XCTFail("expected badName, got \(error)")
+            }
+        }
+    }
+
+    /// A directory whose `child` points back at the root would loop forever in a
+    /// recursive walker. The walk is bounded, so this must be reported.
+    func testADirectoryCycleIsRefused() throws {
+        let built = SyntheticRomFS.build(files: [("a.txt", [1]), ("data/b.bin", [2])])
+        var image = SyntheticRomFS.romfsImage(files: built.files)
+        let dirMetaOffset = Int(PFS0.readU64(image, 0x18))
+        // The root's child is the first subdirectory; point it back at the root.
+        SyntheticPackage.put(&image, dirMetaOffset + 0x08, SyntheticPackage.u32(0))
+
+        let (reader, section) = try plainSection(
+            image: image, romfsOffset: built.romfsOffset, name: "cycle"
+        )
+        defer { reader.close() }
+
+        XCTAssertThrowsError(try RomFS.entries(
+            section: section, romfsOffset: built.romfsOffset, imageLength: UInt64(image.count)
+        )) { error in
+            guard case RomFS.Error.cycle = error else {
+                return XCTFail("expected cycle, got \(error)")
+            }
+        }
+    }
+
+    /// A metadata table that claims more bytes than the image holds is refused
+    /// before it is read, rather than being read from whatever follows.
+    func testAMetadataTableOutsideTheImageIsRefused() throws {
+        let built = SyntheticRomFS.build()
+        var image = SyntheticRomFS.romfsImage(files: built.files)
+        // dir_meta_table_size, at header +0x20.
+        SyntheticPackage.put(&image, 0x20, SyntheticPackage.u64(UInt64(image.count)))
+
+        let (reader, section) = try plainSection(
+            image: image, romfsOffset: built.romfsOffset, name: "badtable"
+        )
+        defer { reader.close() }
+
+        XCTAssertThrowsError(try RomFS.entries(
+            section: section, romfsOffset: built.romfsOffset, imageLength: UInt64(image.count)
+        )) { error in
+            guard case RomFS.Error.metadataOutsideImage = error else {
+                return XCTFail("expected metadataOutsideImage, got \(error)")
+            }
+        }
+    }
+
+    /// A header that is not 0x50 bytes describes a RomFS this reader has not been
+    /// checked against, and hactool refuses it too.
+    func testAWrongRomFSHeaderSizeIsRefused() throws {
+        let built = SyntheticRomFS.build()
+        var image = SyntheticRomFS.romfsImage(files: built.files)
+        SyntheticPackage.put(&image, 0x00, SyntheticPackage.u64(0x60))
+
+        let (reader, section) = try plainSection(
+            image: image, romfsOffset: built.romfsOffset, name: "badheader"
+        )
+        defer { reader.close() }
+
+        XCTAssertThrowsError(try RomFS.entries(
+            section: section, romfsOffset: built.romfsOffset, imageLength: UInt64(image.count)
+        )) { error in
+            guard case RomFS.Error.badHeaderSize = error else {
+                return XCTFail("expected badHeaderSize, got \(error)")
             }
         }
     }
@@ -295,6 +513,71 @@ final class RomFSTests: XCTestCase {
                     "offset 0x\(String(offset, radix: 16)), length \(want)"
                 )
             }
+        }
+    }
+
+    /// A section whose length is not a whole number of 0x200-byte data units still
+    /// has a final partial unit, decrypted with the tweak its own sector number
+    /// gives. Reading it must not be refused, and must match.
+    func testSectionReaderHandlesAPartialFinalDataUnit() throws {
+        let key = Array(0..<32).map { UInt8(0x60 &+ $0) }
+        let plain = (0..<(0x200 + 0x30)).map { UInt8($0 & 0xFF) }
+        let ciphertext = try encrypted(plain, key: key)
+
+        let url = directory.appendingPathComponent("partial.bin")
+        try Data(ciphertext).write(to: url)
+        let reader = try FileRangeReader(url: url)
+        defer { reader.close() }
+        let section = try SectionReader(
+            reader: reader, sectionOffset: 0, sectionLength: UInt64(ciphertext.count),
+            key: key, ctrValue: 0, encryptionType: 2
+        )
+
+        XCTAssertEqual(try section.read(offset: 0x200, length: 0x30), Array(plain[0x200..<0x230]))
+        XCTAssertEqual(try section.read(offset: 0x1F0, length: 0x30), Array(plain[0x1F0..<0x220]))
+    }
+
+    /// A CTR section's counter low half is the block's **absolute** offset in the
+    /// file, not its offset in the section. A section placed at 0x300 in the file
+    /// therefore needs a different counter from one at 0, and a reader that used
+    /// the section-relative offset would produce plausible nonsense.
+    func testSectionReaderDecryptsCTRWithAnAbsoluteCounter() throws {
+        let key = Array(0..<16).map { UInt8(0x50 &+ $0) }
+        let ctrValue: UInt64 = 0x1122_3344_5566_7788
+        let sectionStart: UInt64 = 0x300
+        let plain = (0..<0x100).map { UInt8($0 & 0xFF) }
+
+        // Encrypt block by block, each with the counter for its own absolute
+        // position, the way hactool's `nca_update_ctr` builds it.
+        var ciphertext: [UInt8] = []
+        var done = 0
+        while done < plain.count {
+            let count = min(16, plain.count - done)
+            let counter = SectionReader.ctrCounter(
+                value: ctrValue, absoluteOffset: sectionStart + UInt64(done)
+            )
+            ciphertext.append(contentsOf: try AESCTR.decrypt(
+                Array(plain[done..<(done + count)]), key: key, counter: counter
+            ))
+            done += count
+        }
+
+        let url = directory.appendingPathComponent("ctr.bin")
+        try Data([UInt8](repeating: 0xAA, count: Int(sectionStart)) + ciphertext).write(to: url)
+        let reader = try FileRangeReader(url: url)
+        defer { reader.close() }
+        let section = try SectionReader(
+            reader: reader, sectionOffset: sectionStart, sectionLength: UInt64(ciphertext.count),
+            key: key, ctrValue: ctrValue, encryptionType: 3
+        )
+
+        for start in [0, 1, 15, 16, 17, 0x40, 0x80] {
+            let want = min(17, plain.count - start)
+            XCTAssertEqual(
+                try section.read(offset: UInt64(start), length: want),
+                Array(plain[start..<(start + want)]),
+                "offset \(start)"
+            )
         }
     }
 

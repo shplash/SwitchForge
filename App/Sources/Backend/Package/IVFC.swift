@@ -35,6 +35,9 @@ struct IVFC {
 
     static let headerSize = 0xE0
     static let maxLevels = 6
+    /// The master hash is a SHA-256, and switchbrew's `IntegrityMetaInfo` puts its
+    /// length in the header. Anything else is a variant this reader does not know.
+    static let masterHashSize: UInt32 = 0x20
     /// hactool's `IVFC_MAX_LEVEL - 1`: the RomFS itself is the last level.
     static let dataLevelIndex = maxLevels - 1
 
@@ -53,6 +56,8 @@ struct IVFC {
     enum Error: LocalizedError {
         case notIVFC(found: String)
         case tooShort
+        case unsupportedLevelCount(UInt32)
+        case badMasterHashSize(UInt32)
         case badLevel(Int, String)
         case hashTableTooSmall(level: Int, need: Int, have: UInt64)
         case masterHashMismatch
@@ -66,6 +71,13 @@ struct IVFC {
                     + "wrapped RomFS this reader opens."
             case .tooShort:
                 return "The section is smaller than an IVFC header (0x\(String(IVFC.headerSize, radix: 16)) bytes)."
+            case .unsupportedLevelCount(let count):
+                return "This IVFC header declares \(count) level(s). An NCA RomFS always declares "
+                    + "\(IVFC.maxLevels), and this reader does not guess at how another count would be laid out, "
+                    + "so nothing was read."
+            case .badMasterHashSize(let size):
+                return "This IVFC header says its master hash is \(size) bytes; an NCA RomFS master hash is "
+                    + "SHA-256, so it is \(IVFC.masterHashSize)."
             case .badLevel(let index, let why):
                 return "IVFC level \(index) is not usable: \(why)"
             case .hashTableTooSmall(let level, let need, let have):
@@ -124,8 +136,21 @@ struct IVFC {
             ))
         }
 
+        // hactool ignores the declared level count and always walks
+        // IVFC_MAX_LEVEL levels. This reader validates it instead: a header that
+        // says something else describes a layout this code has not been checked
+        // against, and reading six levels of it anyway would be a guess.
+        let declaredLevels = PFS0.readU32(bytes, 0x0C)
+        guard declaredLevels == UInt32(maxLevels) else {
+            throw Error.unsupportedLevelCount(declaredLevels)
+        }
+        let declaredHashSize = PFS0.readU32(bytes, 0x08)
+        guard declaredHashSize == masterHashSize else {
+            throw Error.badMasterHashSize(declaredHashSize)
+        }
+
         return IVFC(
-            numLevels: PFS0.readU32(bytes, 0x0C),
+            numLevels: declaredLevels,
             levels: levels,
             masterHash: Array(bytes[0xC0..<0xE0])
         )
@@ -174,6 +199,13 @@ struct IVFC {
             }
 
             let blocks = Int((level.hashDataSize + blockSize - 1) / blockSize)
+            // `blocks * 0x20` is the hash table's size, and it is computed as an
+            // Int before it is compared with anything. A level claiming a size
+            // that would overflow that multiply is refused here rather than
+            // trapping on the user's phone.
+            guard blocks > 0, blocks <= Int.max / 0x20 else {
+                throw Error.badLevel(i, "it needs \(blocks) hash(es), which is more than this reader can index")
+            }
             let hashTable: [UInt8]
             if i == 0 {
                 hashTable = header.masterHash

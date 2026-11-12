@@ -112,7 +112,6 @@ struct SectionReader {
         let lastByte = offset + UInt64(length) - 1
         let lastUnit = lastByte / unit
         let units = lastUnit - firstUnit + 1
-        let alignedStart = sectionOffset + firstUnit * unit
         let skip = Int(offset - firstUnit * unit)
         let needed = skip + length
 

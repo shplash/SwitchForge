@@ -17,6 +17,19 @@ App/Sources/
     KeyFileInspector.swift  reads the key *names* out of prod.keys
     MetalCompiler.swift     compiles MSL on the device
     BuildPipeline.swift     the stages, one function each
+    Package/
+      PFS0.swift            a PFS0 container: NSP, ExeFS, Logo
+      NCAHeader.swift       the decrypted NCA header, and FileRangeReader
+      NCADecryptor.swift    key candidates, the FS header, HierarchicalSha256
+      PackageScanner.swift  what a package turned out to hold
+      KeySet.swift          prod.keys, in memory for one operation
+      AESXTS.swift          AES-XTS with the Switch's tweak layout
+      AESCTR.swift          AES-CTR with an explicit counter
+      SectionReader.swift   decrypted reads in aligned chunks, XTS or CTR
+      ExeFSExtractor.swift  section 0 → modules, verified and read back
+      IVFC.swift            the RomFS integrity chain, verified level by level
+      RomFS.swift           the RomFS metadata walk
+      RomFSExtractor.swift  section 1 → files, staged, manifested, published
   Views/
     RootView.swift          tabs, shared small views, colour and symbol maps
     LibraryView.swift       imported games and their files
@@ -42,9 +55,19 @@ SwitchForge/
   Games/<uuid>/         the imported package files, one folder per game
   Keys/prod.keys        the user's key file
   Keys/keys.json        KeyFileSummary — key names only, never values
-  Builds/               build working output (empty until stages write to it)
+  Builds/<job>/extract/ExeFS/         the Program NCA's modules
+  Builds/<job>/extract/RomFS/         a published RomFS: files/ + manifest.json
+  Builds/<job>/extract/RomFS.partial/ staging: files/ + checkpoint.json
   Cache/                reusable stage output (empty until stages write to it)
 ```
+
+A published RomFS folder is the only place in the app that claims to hold a
+finished output, and it says so with a `manifest.json` that covers itself: every
+file's path, length and SHA-256, plus the source's identity, the section it came
+from, the key *label* that opened it and the extractor's own version. Reading it
+back and re-hashing the files is what `verifyPublished` does, and nothing treats a
+folder as complete without it. The `RomFS.partial` folder beside it is work in
+progress; it is never mistaken for a result.
 
 `UIFileSharingEnabled` and `LSSupportsOpeningDocumentsInPlace` are on, so the
 folder is reachable in Files, which is also how a split data archive will be
@@ -74,30 +97,44 @@ would show a progress bar creeping towards a finished IPA it will never produce.
 
 ### The stages
 
+The order is `StageCatalog`'s, and a stage only reports `.done` when it produced
+what its note claims.
+
 1. **import** — scans the game folder, identifies each file by its header
    (`PFS0`, `HEAD` at 0x100, `NUP`), parses the `PFS0` entry table, decrypts each
    NCA header with `header_key`, totals sizes, and refuses to start if the device
-   does not have twice the game's size plus 10 GB free. *Works.*
+   does not have twice the game's size plus 10 GB free. *In source, unit-tested,
+   device-tested.*
 2. **keys** — decrypts every NCA header and checks that the key area keys those
    headers name are present. A key file is proven against the game, not against
-   itself. *Works.*
+   itself. *In source, unit-tested, device-tested.*
 3. **extract** — decrypts section 0 of the Program NCA and writes its ExeFS
    modules to `Builds/<job>/extract/ExeFS`. The decryption is accepted only when
    the section's own SHA-256 master hash matches, every data block then has to
    match its entry in that hash table, and nothing is written before both pass;
    each written file is read back and compared. The note names the key derivation
-   and cipher that worked. *Works for ExeFS; RomFS is not built.*
-4. **rewrite** — patch the Switch modules. *Blocked: upstream's rewriter and a
+   and cipher that worked. *In source, unit-tested, device-tested; not
+   real-dump-tested.*
+4. **romfs** — decrypts section 1 of the Program NCA and writes the game's data to
+   `Builds/<job>/extract/RomFS`. It verifies IVFC's chain instead of
+   HierarchicalSha256: the master hash covers level 0, level *i* is covered by the
+   hash table at level *i-1*, and the final short block is hashed zero-padded to a
+   whole block. Output is transactional — a staging folder, per-file read-back in
+   1 MiB pieces, a self-checking manifest, and only then a rename into place — and
+   a stopped run resumes from a checkpoint that names the source and holds no key
+   material. *In source, unit-tested, reference-checked against hactool; not
+   device-tested and not real-dump-tested. Base game only: an update's BKTR
+   RomFS is refused by name.*
+5. **rewrite** — patch the Switch modules. *Blocked: upstream's rewriter and a
    game profile are not vendored.*
-5. **split** — find and translate shaders. *Blocked: needs upstream's splitter,
+6. **split** — find and translate shaders. *Blocked: needs upstream's splitter,
    Ryujinx's translator and SPIRV-Cross.*
-6. **metal** — compile MSL on the device. *Works, on the built-in self-test
-   program; the note says so explicitly.*
-7. **link** — link the host and the game's code into a Mach-O. *Blocked: no
-   linker and no SDK on iOS.*
-8. **package** — write `Payload/`, sign, zip. *Blocked: nothing to package.*
-9. **data** — write the split data archive. *Blocked: depends on RomFS
-   extraction.*
+7. **metal** — compile MSL on the device. *In source; works on the built-in
+   self-test program, and the note says so explicitly.*
+8. **link** — write the game's code into the executable. *Blocked, and the design
+   is the subject of [executable-generation.md](executable-generation.md).*
+9. **package** — write `Payload/`, sign, zip. *Blocked: nothing to package.*
+10. **data** — write the split data archive. *Blocked: depends on packaging.*
 
 ## Why a generic app cannot host any game
 
@@ -124,11 +161,19 @@ architecture assumes this:
   start from the first stage whose output is missing rather than from zero.
 - On launch, any `BuildJob` still marked `.running` is rewritten as `.failed`
   with a note that the app stopped. A frozen progress bar would be a lie.
-- Stages are meant to be idempotent and to publish their output by rename, so a
-  kill mid-stage leaves either the old output or the new one. Upstream does
-  exactly this: `romfs_image.py` "publishes by rename only after the source stays
-  stable", and `shader_cache.py` writes each shader's entry "in one transaction,
-  so a stop leaves all of it or none".
+- Stages publish their output by rename, so a kill mid-stage leaves either the old
+  output or the new one. RomFS does exactly this: it extracts into
+  `RomFS.partial`, reads every file back, writes a manifest, checks the manifest,
+  and only then renames the staging folder into place, moving any previous
+  extraction aside first and putting it back if the rename fails.
+- RomFS extraction is also resumable. `RomFS.partial/checkpoint.json` records the
+  source's identity — package name and size, member and its offset, the Program
+  NCA's title, the section's index, offset and length, the key *label*, the RomFS
+  geometry, the chunk size and the extractor's own format number — together with
+  the hash of every file already written. A later run with the same identity
+  re-checks those files and writes only the rest; a run with a different identity
+  discards the staging folder rather than mixing two extractions. No key value is
+  ever written: the label names a derivation, not a secret.
 - Cache keys must include everything that changes the output — the game, the
   tool versions and the profile's tables. Upstream's `b-<chain>.img` stamp
   records the game and a digest of the profile's inputs for exactly this reason.
