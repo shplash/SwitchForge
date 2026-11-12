@@ -246,10 +246,19 @@ enum GameDataArchive {
         let identity = sourceIdentity(extraction: extraction, entryCount: tree.nodes.count)
 
         // A complete image of exactly this source is already published: re-check it
-        // rather than writing gigabytes a second time.
+        // rather than writing gigabytes a second time. The extracted folder is stat-ed
+        // first, because an image is a claim about the bytes it was made from and a
+        // folder that has since lost or changed one of them is not that source any
+        // more. Reading every file to prove it would cost what writing the image costs,
+        // which is the thing this avoids.
         if let existing = try? loadManifest(at: output),
            existing.format == format,
            existing.sourceIdentity == identity,
+           sourceUnchanged(
+               filesRoot: filesRoot,
+               files: extraction.files,
+               olderThan: imageURL(in: output)
+           ),
            (try? verify(at: output, manifest: existing)) != nil {
             return Result(
                 fileCount: existing.fileCount,
@@ -472,6 +481,36 @@ enum GameDataArchive {
             throw Error.sourceHashMismatch(path: file.path, expected: file.sha256, found: hash)
         }
         return RomFSExtractor.File(path: file.path, bytes: total, sha256: hash)
+    }
+
+    /// Whether the extracted folder is still the one the published image was made
+    /// from, decided from `stat` alone.
+    ///
+    /// Two cheap conditions, and no reads: every file the extraction manifest lists is
+    /// still there at the size it recorded, and every one of them is older than the
+    /// image. The second is what catches an edit that kept the length — a same-size
+    /// change moves the modification time to the image's own or past it, so the image
+    /// is not reused, and the file is then copied and hashed, which is where the real
+    /// comparison happens. A tie counts as changed, so a filesystem too coarse to tell
+    /// the two apart costs a rebuild rather than a wrong reuse. Re-hashing the tree
+    /// here would cost what writing the image costs, which is the thing this avoids.
+    private static func sourceUnchanged(
+        filesRoot: URL,
+        files: [RomFSExtractor.File],
+        olderThan image: URL
+    ) -> Bool {
+        let manager = FileManager.default
+        guard let published = try? manager.attributesOfItem(atPath: image.path),
+              let imageDate = published[.modificationDate] as? Date else { return false }
+
+        for file in files {
+            let url = filesRoot.appendingPathComponent(file.path)
+            guard let attributes = try? manager.attributesOfItem(atPath: url.path),
+                  let size = (attributes[.size] as? NSNumber)?.intValue, size == file.bytes,
+                  let written = attributes[.modificationDate] as? Date,
+                  written < imageDate else { return false }
+        }
+        return true
     }
 
     // MARK: - The tree

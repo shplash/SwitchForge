@@ -468,15 +468,41 @@ final class GameDataArchiveTests: XCTestCase {
     }
 
     /// A previous good image must survive a later run that fails.
+    ///
+    /// The published image alone is still valid, so the failure has to come from the
+    /// source: the extracted folder lost a file the image was made from, which means
+    /// the two no longer describe the same thing.
     func testAFailedRunKeepsTheImageThatWasAlreadyThere() throws {
         let romfs = try makeExtraction(["a.txt": Array("hello".utf8)])
         _ = try writeImage(romfs)
         let good = try imageBytes()
 
         try FileManager.default.removeItem(at: romfs.appendingPathComponent("files/a.txt"))
-        XCTAssertThrowsError(try writeImage(romfs))
+        XCTAssertThrowsError(try writeImage(romfs)) { error in
+            guard case GameDataArchive.Error.sourceMissing(let path) = error else {
+                return XCTFail("expected sourceMissing, got \(error)")
+            }
+            XCTAssertEqual(path, "a.txt")
+        }
         XCTAssertEqual(try imageBytes(), good)
         XCTAssertEqual(try GameDataArchive.verify(at: output()), 5)
+    }
+
+    /// A file whose length did not change but whose bytes did is caught when it is
+    /// copied, so a published image is never claimed to be an image of it.
+    func testASameSizeChangeInTheSourceIsCaught() throws {
+        let romfs = try makeExtraction(["a.txt": Array("hello".utf8)])
+        _ = try writeImage(romfs)
+        let good = try imageBytes()
+
+        try Data("HELLO".utf8).write(to: romfs.appendingPathComponent("files/a.txt"))
+        XCTAssertThrowsError(try writeImage(romfs)) { error in
+            guard case GameDataArchive.Error.sourceHashMismatch(let path, _, _) = error else {
+                return XCTFail("expected sourceHashMismatch, got \(error)")
+            }
+            XCTAssertEqual(path, "a.txt")
+        }
+        XCTAssertEqual(try imageBytes(), good)
     }
 
     // MARK: - Bounded memory
