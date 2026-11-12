@@ -250,7 +250,11 @@ enum RomFSExtractor {
         // Try each RomFS section, each with each plausible key, until one proves
         // itself against its own master hash.
         var tried: [String] = []
+        // Named so the failure reports the section that was actually tried last, not
+        // whichever one happened to be first in the list.
+        var lastSectionIndex = candidates[0].index
         for section in candidates {
+            lastSectionIndex = section.index
             let fsHeader = NCADecryptor.sectionHeader(decryptedHeader: header.raw, index: section.index)
             let ivfc: IVFC
             do {
@@ -411,7 +415,7 @@ enum RomFSExtractor {
             }
         }
 
-        throw Error.noCandidateVerified(tried: tried, sectionIndex: candidates[0].index)
+        throw Error.noCandidateVerified(tried: tried, sectionIndex: lastSectionIndex)
     }
 
     /// Two entries resolving to the same path would silently overwrite each other,

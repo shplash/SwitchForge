@@ -120,6 +120,36 @@ final class RomFSExtractorTests: XCTestCase {
 
     /// The manifest must not contain key material, only a label naming the
     /// derivation that worked.
+    /// Two metadata entries that resolve to the same path would silently overwrite
+    /// each other, and the manifest would then describe a file the user does not
+    /// have. The image is damaged, so it is refused before anything is published.
+    func testTwoEntriesWithTheSamePathPublishNothing() throws {
+        let built = try SyntheticRomFS.buildNSP(files: [
+            ("a.txt", Array("FIRST".utf8)),
+            ("a.txt", Array("SECOND".utf8))
+        ])
+        let url = directory.appendingPathComponent("duplicate.nsp")
+        try Data(built.nsp).write(to: url)
+        let keys = try KeySet.parse(built.keyText)
+        let scan = try PackageScanner.scan(url: url, keys: keys)
+        let member = try XCTUnwrap(scan.programNCA)
+        let header = try XCTUnwrap(member.header)
+
+        XCTAssertThrowsError(try RomFSExtractor.extract(
+            package: url, scan: scan, member: member, header: header,
+            keys: keys, output: output()
+        )) { error in
+            guard case RomFSExtractor.Error.duplicatePath(let path) = error else {
+                return XCTFail("expected duplicatePath, got \(error)")
+            }
+            XCTAssertEqual(path, "a.txt")
+        }
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: output().path),
+            "an image that lists a path twice must publish nothing"
+        )
+    }
+
     func testTheManifestCarriesAKeyLabelAndNoKeyValue() throws {
         let prepared = try prepare()
         _ = try run(prepared)

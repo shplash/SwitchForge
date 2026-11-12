@@ -537,6 +537,52 @@ final class RomFSTests: XCTestCase {
         XCTAssertEqual(try section.read(offset: 0x1F0, length: 0x30), Array(plain[0x1F0..<0x220]))
     }
 
+    /// An XTS section's tweak counts data units from the **section's** start, not
+    /// from the start of the file, so a section placed at 0x1000 uses sector 0 for
+    /// its first data unit. hactool's `nca_section_fseek` sets
+    /// `sector_num = offset / sector_size` from the section-relative offset.
+    ///
+    /// This is the exact failure that stopped the first real-device test: the NCA
+    /// header decrypted to `3E D1 10 D8` instead of `NCA3`, because the tweak was
+    /// built from the file position. The negative case is pinned too — the same
+    /// plaintext numbered from the file offset must produce different ciphertext,
+    /// or this test would pass whichever numbering the reader used.
+    func testSectionReaderNumbersXTSSectorsFromTheSectionNotTheFile() throws {
+        let key = Array(0..<32).map { UInt8(0x70 &+ $0) }
+        let sectionStart: UInt64 = 0x1000
+        let plain = (0..<(0x200 * 2)).map { UInt8($0 & 0xFF) }
+
+        let ciphertext = try AESXTS.encrypt(plain, key: key, startSector: 0)
+        let numberedFromFile = try AESXTS.encrypt(
+            plain, key: key, startSector: sectionStart / UInt64(AESXTS.dataUnitSize)
+        )
+        XCTAssertNotEqual(
+            ciphertext, numberedFromFile,
+            "numbering from the file offset must change the bytes, or this proves nothing"
+        )
+
+        let url = directory.appendingPathComponent("xts-offset.bin")
+        try Data([UInt8](repeating: 0xAA, count: Int(sectionStart)) + ciphertext).write(to: url)
+        let reader = try FileRangeReader(url: url)
+        defer { reader.close() }
+        let section = try SectionReader(
+            reader: reader, sectionOffset: sectionStart, sectionLength: UInt64(ciphertext.count),
+            key: key, ctrValue: 0, encryptionType: 2
+        )
+
+        XCTAssertEqual(try section.read(offset: 0, length: 0x200), Array(plain[0..<0x200]))
+        XCTAssertEqual(try section.read(offset: 0x1F0, length: 0x30), Array(plain[0x1F0..<0x220]))
+
+        // What a reader that used the file offset would have returned instead.
+        let wrong = try AESXTS.decrypt(
+            ciphertext, key: key, startSector: sectionStart / UInt64(AESXTS.dataUnitSize)
+        )
+        XCTAssertNotEqual(
+            try section.read(offset: 0, length: 0x200), Array(wrong[0..<0x200]),
+            "the reader must not have used the section's file offset as the sector number"
+        )
+    }
+
     /// A CTR section's counter low half is the block's **absolute** offset in the
     /// file, not its offset in the section. A section placed at 0x300 in the file
     /// therefore needs a different counter from one at 0, and a reader that used
