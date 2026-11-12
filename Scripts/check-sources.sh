@@ -29,12 +29,18 @@ for f in App/Sources/SwitchForgeApp.swift \
          App/Sources/Backend/Package/NCADecryptor.swift \
          App/Sources/Backend/Package/PackageScanner.swift \
          App/Sources/Backend/Package/ExeFSExtractor.swift \
+         App/Sources/Backend/Package/SectionReader.swift \
+         App/Sources/Backend/Package/IVFC.swift \
+         App/Sources/Backend/Package/RomFS.swift \
+         App/Sources/Backend/Package/RomFSExtractor.swift \
          App/Tests/NCADecryptorTests.swift \
          App/Tests/AESXTSKnownAnswerTests.swift \
          App/Tests/PFS0Tests.swift \
          App/Tests/PackageIntegrityTests.swift \
+         App/Tests/RomFSTests.swift \
          App/Tests/ExeFSExtractorTests.swift \
          App/Tests/Fixtures/SyntheticPackage.swift \
+         App/Tests/Fixtures/SyntheticRomFS.swift \
          App/Sources/Views/RootView.swift \
          project.yml README.md LICENSE THIRD_PARTY_NOTICES.md; do
   [ -f "$f" ] && ok "$f" || bad "$f is missing"

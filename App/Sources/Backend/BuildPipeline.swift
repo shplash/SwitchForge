@@ -36,6 +36,8 @@ struct BuildPipeline {
             return await keysStage(context: context, report: report)
         case "extract":
             return await extractStage(context: context, report: report)
+        case "romfs":
+            return await romfsStage(context: context, report: report)
         case "rewrite":
             return rewriteStage(context: context)
         case "split":
@@ -401,9 +403,118 @@ struct BuildPipeline {
                     + "\(ByteText.string(Int64(result.totalBytes))). Section 0 decrypted with \(result.keyLabel) "
                     + "using \(result.cipher) (the header declared \(result.declaredEncryption)); the master hash "
                     + "matched and all \(result.dataBlocks) data block(s) matched their own SHA-256; every written "
-                    + "file was then read back and matched. RomFS is not extracted yet, so the game's data is not here."
+                    + "file was then read back and matched."
             )
         } catch let error as ExeFSExtractor.Error {
+            return .failed(error.localizedDescription)
+        } catch let error as NCADecryptor.Error {
+            switch error {
+            case .missingKeys:
+                return .blocked(error.localizedDescription)
+            default:
+                return .failed(error.localizedDescription)
+            }
+        } catch {
+            return .failed("Extraction failed: \(error.localizedDescription)")
+        }
+    }
+
+    // MARK: - RomFS
+
+    /// Real work: decrypt the Program NCA's RomFS and write the game's files out.
+    ///
+    /// This is the section that holds the game's data, and it is verified the way
+    /// ExeFS is but with the rules RomFS actually uses: the IVFC chain, where each
+    /// level's data is covered by the hash table at the level above it, and where
+    /// the final short block is hashed zero-padded rather than short. Nothing is
+    /// written until every level has passed, and each file is written to a
+    /// temporary name and renamed only when complete.
+    ///
+    /// The section is never held in memory: a RomFS can be tens of gigabytes and
+    /// the phone has 8 GB shared with everything else.
+    private static func romfsStage(context: Context, report: Reporter) async -> StageOutcome {
+        guard let keys = loadKeys(context: context, report: report) else {
+            return .blocked(
+                "No usable prod.keys is stored, so no NCA can be decrypted. Import your own key file in Settings."
+            )
+        }
+
+        let folder = context.layout.folder(for: context.game)
+        let files = PackageInspector.scan(folder: folder)
+        guard !files.isEmpty else {
+            return .failed("No files are in this game's folder. Import the game's packages again.")
+        }
+
+        var found: (url: URL, scan: PackageScan, member: PackageScan.Member)?
+        for file in files {
+            let url = folder.appendingPathComponent(file.relativePath)
+            guard let scan = try? await Task.detached(priority: .userInitiated, operation: {
+                try PackageScanner.scan(url: url, keys: keys)
+            }).value else { continue }
+            if let member = scan.programNCA { found = (url, scan, member); break }
+        }
+
+        guard let found else {
+            return .blocked(
+                "No package in this game's folder holds a Program NCA, so there is no game data to extract. "
+                    + "Import the base game's package: an update or a DLC on its own has no Program NCA."
+            )
+        }
+        guard let header = found.member.header else {
+            return .failed("The Program NCA's header could not be read, so its sections cannot be located.")
+        }
+
+        let output = context.layout.builds
+            .appendingPathComponent(context.jobID.uuidString, isDirectory: true)
+            .appendingPathComponent("extract", isDirectory: true)
+            .appendingPathComponent("RomFS", isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+        } catch {
+            return .failed("The extraction folder could not be created: \(error.localizedDescription)")
+        }
+
+        do {
+            let result = try await Task.detached(priority: .userInitiated) {
+                try RomFSExtractor.extract(
+                    package: found.url,
+                    scan: found.scan,
+                    member: found.member,
+                    header: header,
+                    keys: keys,
+                    output: output
+                )
+            }.value
+
+            for step in result.steps {
+                report(LogLine(level: .good, text: "\(step.title): \(step.detail)"))
+            }
+            for file in result.files.prefix(40) {
+                report(LogLine(
+                    level: .info,
+                    text: "  RomFS/\(file.path) — \(ByteText.string(Int64(file.bytes))), "
+                        + "SHA-256 \(file.sha256.prefix(16))…"
+                ))
+            }
+            if result.files.count > 40 {
+                report(LogLine(level: .info, text: "  … and \(result.files.count - 40) more file(s)"))
+            }
+
+            return .done(
+                "RomFS extracted from \(result.packageName): \(result.files.count) file(s), "
+                    + "\(ByteText.string(Int64(result.totalBytes))). Section \(result.sectionIndex) decrypted with "
+                    + "\(result.keyLabel) using \(result.cipher) (the header declared \(result.declaredEncryption)); "
+                    + "all \(result.ivfcBlocksVerified) IVFC block(s) over "
+                    + "\(ByteText.string(Int64(clamping: result.ivfcBytesVerified))) matched, and every written file "
+                    + "was read back and matched. Updates are not merged yet, so this is the base game's data."
+            )
+        } catch let error as RomFSExtractor.Error {
+            return .failed(error.localizedDescription)
+        } catch let error as IVFC.Error {
+            return .failed(error.localizedDescription)
+        } catch let error as RomFS.Error {
+            return .failed(error.localizedDescription)
+        } catch let error as SectionReader.Error {
             return .failed(error.localizedDescription)
         } catch let error as NCADecryptor.Error {
             switch error {
