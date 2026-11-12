@@ -296,35 +296,55 @@ jobs:
         run: |
           set -euo pipefail
           APP_PATH="build/Build/Products/Release-iphoneos/SwitchForge.app"
-          rm -rf PayloadTest SwitchForge-machotest.ipa
-          mkdir -p PayloadTest
-          cp -R "$APP_PATH" PayloadTest/SwitchForge.app
+          APP="machotest/Payload/SwitchForge.app"
+          rm -rf machotest SwitchForge-machotest.ipa
+          # An IPA is a zip whose root entry is `Payload/`. Staging under any other
+          # name produces an archive that sideloaders reject, which would look like
+          # the rewritten executable failing when it is only the folder name.
+          mkdir -p "$APP"
+          cp -R "$APP_PATH"/. "$APP"/
 
           /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier com.shplash.switchforge.machotest" \
-            PayloadTest/SwitchForge.app/Info.plist
+            "$APP/Info.plist"
           /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName SwitchForge Mach-O" \
-            PayloadTest/SwitchForge.app/Info.plist
+            "$APP/Info.plist"
 
           # The writer replaces the executable in place, so the copy is rewritten
           # rather than the build product the ordinary IPA already used.
-          ./macho-poc/machopoc \
-            PayloadTest/SwitchForge.app/SwitchForge \
-            PayloadTest/SwitchForge.app/SwitchForge.rewritten
-          mv PayloadTest/SwitchForge.app/SwitchForge.rewritten \
-             PayloadTest/SwitchForge.app/SwitchForge
-          chmod +x PayloadTest/SwitchForge.app/SwitchForge
+          ./macho-poc/machopoc "$APP/SwitchForge" "$APP/SwitchForge.rewritten"
+          mv "$APP/SwitchForge.rewritten" "$APP/SwitchForge"
+          chmod +x "$APP/SwitchForge"
 
-          rm -rf PayloadTest/SwitchForge.app/_CodeSignature
-          /usr/bin/codesign --force --deep --sign - --timestamp=none PayloadTest/SwitchForge.app
-          /usr/bin/codesign --verify --deep --strict PayloadTest/SwitchForge.app
+          rm -rf "$APP/_CodeSignature"
+          /usr/bin/codesign --force --deep --sign - --timestamp=none "$APP"
+          /usr/bin/codesign --verify --deep --strict "$APP"
           echo "the rewritten bundle re-signs and verifies"
 
           # The signature the signing step just made must be a valid one for the
           # rewritten pages, which is the thing a sideloader has to be able to do.
-          /usr/bin/codesign --display --verbose=2 PayloadTest/SwitchForge.app 2>&1 | sed -n '1,12p'
+          /usr/bin/codesign --display --verbose=2 "$APP" 2>&1 | sed -n '1,12p'
 
-          /usr/bin/zip -qry SwitchForge-machotest.ipa PayloadTest
+          # What signing did to __LINKEDIT. `codesign` puts its blob at the end of
+          # the file and extends that segment to cover it, and the end of the file
+          # now includes the appended segments. If it also grows the segment's
+          # virtual size, the two ranges overlap, which is the one thing that could
+          # stop dyld loading this. The numbers are printed so the device run is
+          # read against a measurement rather than a guess.
+          xcrun otool -l "$APP/SwitchForge" > machotest/signed-load-commands.txt
+          echo "===== segments in the signed executable ====="
+          awk '
+            /^ *segname / { n = $2 }
+            /^ *vmaddr /  { a = $2 }
+            /^ *vmsize /  { printf "%-16s vm %s size %s\n", n, a, $2; n = "" }
+          ' machotest/signed-load-commands.txt
+
+          ( cd machotest && /usr/bin/zip -qry ../SwitchForge-machotest.ipa Payload )
           /usr/bin/unzip -t SwitchForge-machotest.ipa
+          /usr/bin/unzip -Z1 SwitchForge-machotest.ipa > machotest/contents.txt
+          grep -qx 'Payload/SwitchForge.app/SwitchForge' machotest/contents.txt || {
+            echo "ERROR: the machotest IPA has no Payload/SwitchForge.app/SwitchForge."; exit 1; }
+          grep -q '^Payload/SwitchForge.app/_CodeSignature/' machotest/contents.txt || {
+            echo "ERROR: the machotest IPA is not signed."; exit 1; }
           SIZE=$(stat -f%z SwitchForge-machotest.ipa)
           echo "machotest IPA: $SIZE bytes"
           shasum -a 256 SwitchForge-machotest.ipa
