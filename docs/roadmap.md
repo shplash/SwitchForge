@@ -93,23 +93,23 @@ recorded here:
 - Copying 300,000 small files to a phone takes hours, because Files and Finder do a
   round trip per file, and costs about 1 GB of block overhead besides.
 
-The shape that fits this app is therefore the same one, and the parts SwitchForge
-would have to build are:
+The shape that fits this app is therefore the same one, and it is now built as far
+as it can be without the host:
 
-- **Packing.** The extractor already publishes a RomFS folder with a manifest. A
-  packing step turns it into `<name>.idx` plus `<name>.00…N`, grouped by top-level
-  directory so one shard holds one kind of content, and never more shards than the
-  reader can hold open (256 in that implementation). Written to a temporary name,
-  verified against the manifest, then renamed.
-- **Reading.** The index is mapped, a path is found by binary search over a sorted
-  file table, a directory listing walks one contiguous child range, shards are
-  opened lazily, and reads go straight to `pread`. That is the same shape as a
-  RomFS read, which is why it belongs in the host's filesystem layer rather than in
-  the game.
-- **Reaching the phone without a Mac.** The archive lands in a folder the user can
-  reach in Files and imports once; the IPA carries the executable, the shader
-  library and the index. That is the part of `--romfs separate` this project has to
-  replace. The archive format itself is not Mac-specific.
+- **Packing — built.** `GameDataArchive.write` takes a published RomFS extraction
+  and writes `<archive>/index.sfidx` plus `shard-NNN.bin`, grouped in path order so
+  one shard holds one kind of content, never more than 512 shards, and every file
+  hashed as it is copied. It is written to a staging folder, read back out of its
+  shards in full, covered by an `archive.json`, and only then renamed into place.
+- **Reading — built, as far as the archive.** `GameDataArchive.open` maps the index
+  and `Reader.stream` walks a path by binary search and reads its bytes with
+  `pread` in 1 MiB pieces. What is missing is the host's filesystem layer that a
+  game's file calls would land in; that belongs with the host, not with the archive.
+- **Reaching the phone without a Mac — not built.** The archive is written inside
+  the app's own `Documents`, which Files already reaches, so the transfer half is
+  a matter of the import screen: pick the archive in Files, verify it against its
+  manifest, and record it against the game. The IPA then carries the executable,
+  the shader library and the index, and not the game's data.
 
 Two consequences that reach back into earlier stages:
 
@@ -124,9 +124,11 @@ Two consequences that reach back into earlier stages:
   jetsam, and the entitlement has to be in the signature the sideloader keeps. That
   belongs in the packaging stage's own notes, not in a troubleshooting page.
 
-Nothing of this is built here. It is written down because it changes what the
-packaging stage has to do, and because doing it the other way round — putting the
-assets in the IPA first — would produce an artifact that cannot be installed.
+Nothing of the archive needs a Mac, and the packing half is written and tested
+against synthetic extractions. What is left is the import screen and the host's
+read path. It is written down because it changes what the packaging stage has to
+do, and because doing it the other way round — putting the assets in the IPA first
+— would produce an artifact that cannot be installed.
 
 The design above is taken from that project's description of its archive; no code
 from it has been copied, and its licence builds on upstream's MIT. Anything adopted

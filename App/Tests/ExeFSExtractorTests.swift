@@ -60,7 +60,8 @@ final class ExeFSExtractorTests: XCTestCase {
             "PFS0 metadata validated",
             "Data blocks verified",
             "Files written",
-            "Files validated"
+            "Files validated",
+            "Published"
         ])
     }
 

@@ -28,6 +28,8 @@ A stage is never called "works" on the strength of its source existing.
 | Check keys against a package | **In source, unit-tested** | — | yes | no |
 | Decrypt ExeFS (Program NCA section 0) | **In source, unit-tested** | hactool `nca.c` | yes | no |
 | Decrypt RomFS (Program NCA section 1) | **In source, unit-tested** | hactool `nca.c`, `ivfc.h`, `romfs.c` | no | no |
+| Write the game-data archive (index + shards) | **In source, unit-tested** | its own format, sized from a fork's measurements | no | n/a |
+| Read a game-data archive at run time | **In source, unit-tested** (the reader only) | — | no | n/a |
 | Merge a game update (BKTR) | Not built | — | — | — |
 | Read an XCI game card image | Not built | — | — | — |
 | Rewrite modules | Not built | — | — | — |
@@ -38,7 +40,6 @@ A stage is never called "works" on the strength of its source existing.
 | `getsectiondata` finds an appended section | Built, on a separate test IPA | upstream `loader.c` | **no — needs one sideloaded run** | n/a |
 | Generate the app executable | Designed, not built | upstream `loader.c`, `gen_embed.py` | — | — |
 | Package and sign the IPA | Not built | — | — | — |
-| Split data archive | Not built | — | — | — |
 
 ### RomFS in detail
 
@@ -96,10 +97,46 @@ than half-read. So RomFS output today is the base game's data only. It also refu
 an image holding two paths that differ only in case: the RomFS is case-sensitive and
 iOS's volume is not, so those would be one file on the device.
 
+### The game-data archive in detail
+
+The archive exists because of a measurement, not a preference: a 15.9 GiB game
+packed whole is 372,660 archive entries and iOS refuses the install with
+`PackageExtractionFailed`, and copying its 300,000 files one at a time through
+Files costs a round trip per file.
+
+- **In source.** `App/Sources/Backend/Archive/GameDataArchive.swift` writes one
+  index (`index.sfidx`) plus shards of at most 200 MiB, and a manifest
+  (`archive.json`) that covers the index and every shard. Entries are sorted by
+  path, so a path is found by binary search and a directory is one contiguous run.
+  A file is never split across two shards.
+- **Unit-tested.** `App/Tests/GameDataArchiveTests.swift` builds a synthetic
+  extracted RomFS and checks the round trip of every file's bytes, binary-search
+  lookup over 200 paths, that a shard holds whole files, that an oversized file
+  gets a shard of its own, and that a second run rewrites nothing. It also checks
+  every refusal: a file that changed since the extraction was verified, a missing
+  file, a path that could escape the folder, an edited manifest, an index that
+  disagrees with its manifest, a missing shard, a damaged shard, a cancelled run
+  publishing nothing, a failed run leaving the previous archive intact, too many
+  shards, and bounded read-back pieces.
+- **Reference-checked: no.** The format is this project's own, so there is no
+  independent implementation to compare it with. What *is* taken from outside is
+  the sizing: one index plus shards, 200 MiB each, from the measurements the fork
+  of upstream published (recorded in [roadmap.md](roadmap.md)).
+- **Not device-tested and not real-dump-tested.** No archive has been written from
+  a real game's data.
+- **What is missing around it.** A reader exists and is tested, but the host's
+  filesystem layer that would answer a game's file calls from an archive does not,
+  and neither does the Files import screen. Until those exist the archive is a
+  verified artifact, not something a game can use.
+
+What it does not do: compress. Shards hold the bytes verbatim, which is deliberate
+— the game reads them directly and a compressed container would put a decompressor
+in the read path.
+
 ### The Mach-O writer in detail
 
-Appending a section to an already-linked executable is the second-newest stage, and
-its state is worth spelling out the same way:
+Appending a section to an already-linked executable is the newest stage that does
+not need a game, and its state is worth spelling out the same way:
 
 - **In source.** `MachOWriter.swift` takes a parsed `MachO.Image` and a list of
   segments to add, and produces a new file: existing commands preserved in order,

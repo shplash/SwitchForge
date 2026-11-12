@@ -156,12 +156,15 @@ enum StageCatalog {
                 BuildStage(id: "keys", title: "Check keys", detail: "Confirm the supplied prod.keys opens the newest key generation the game needs."),
                 BuildStage(id: "extract", title: "Extract game modules", detail: "Decrypt the Program NCA's ExeFS, check it against the section's own hash and write its modules out."),
                 BuildStage(id: "romfs", title: "Extract game data", detail: "Decrypt the Program NCA's RomFS, verify every IVFC level and write the game's files out."),
+                // Before the code stages, because it depends only on the extraction
+                // and because it is the step that lets a 15 GB game install: the
+                // archive is imported through Files, not carried inside the IPA.
+                BuildStage(id: "data", title: "Write the game data archive", detail: "Pack the extracted game data into an index and shards, verify every file against it and publish it for import through Files."),
                 BuildStage(id: "rewrite", title: "Rewrite game modules", detail: "Patch the Switch modules so they run on the host in place of Horizon."),
                 BuildStage(id: "split", title: "Split and translate shaders", detail: "Find every shader program and translate its GPU code to SPIR-V, then to MSL."),
                 BuildStage(id: "metal", title: "Compile Metal libraries", detail: "Compile each MSL source into a Metal library on the device."),
                 BuildStage(id: "link", title: "Link the host executable", detail: "Write the game's code into a Mach-O and link the host against it."),
-                BuildStage(id: "package", title: "Package the IPA", detail: "Write Payload/SwitchForge.app, ad-hoc sign the executable and zip the IPA."),
-                BuildStage(id: "data", title: "Write the game data archive", detail: "Split the game data out as a separate archive for import through Files.")
+                BuildStage(id: "package", title: "Package the IPA", detail: "Write Payload/SwitchForge.app, ad-hoc sign the executable and zip the IPA.")
             ]
         case .shaderLab:
             return [

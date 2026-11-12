@@ -49,7 +49,7 @@ struct BuildPipeline {
         case "package":
             return packageStage(context: context)
         case "data":
-            return dataStage(context: context)
+            return await dataStage(context: context)
         default:
             return .failed("The stage \(stage.id) is not implemented in this build.")
         }
@@ -366,8 +366,12 @@ struct BuildPipeline {
             .appendingPathComponent(context.jobID.uuidString, isDirectory: true)
             .appendingPathComponent("extract", isDirectory: true)
             .appendingPathComponent("ExeFS", isDirectory: true)
+        // The extractor publishes `ExeFS` by renaming its staging folder, so only
+        // the parent is created here.
         do {
-            try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(
+                at: output.deletingLastPathComponent(), withIntermediateDirectories: true
+            )
         } catch {
             return .failed("The extraction folder could not be created: \(error.localizedDescription)")
         }
@@ -611,10 +615,71 @@ struct BuildPipeline {
         )
     }
 
-    private static func dataStage(context: Context) -> StageOutcome {
-        .blocked(
-            "Not built yet. The split data archive is written from the extracted game files, so it "
-                + "depends on the extraction stage."
-        )
+    private static func dataStage(context: Context) async -> StageOutcome {
+        // The archive is written from a published RomFS extraction, so it depends on
+        // the `romfs` stage having run in this job and published its manifest.
+        let extractFolder = context.layout.builds
+            .appendingPathComponent(context.jobID.uuidString, isDirectory: true)
+            .appendingPathComponent("extract", isDirectory: true)
+        let romfs = extractFolder.appendingPathComponent("RomFS", isDirectory: true)
+
+        let extraction: RomFSExtractor.Manifest
+        do {
+            extraction = try RomFSExtractor.loadManifest(at: romfs)
+        } catch {
+            return .blocked(
+                "There is no verified RomFS extraction to archive. Run the game-data stage first: "
+                    + "the archive is written from its manifest, so a half-extracted folder cannot become "
+                    + "an archive. \(error.localizedDescription)"
+            )
+        }
+
+        // The archive is the same bytes as the extraction, so it needs that much free
+        // space beside it, plus the index.
+        let needed = Int64(extraction.totalBytes) + 64 * 1_000_000
+        let available = DeviceStorage.available(at: context.layout.root)
+        if available < needed {
+            return .blocked(
+                "The archive needs about \(ByteText.string(needed)) free beside the extracted game data "
+                    + "and the device has \(ByteText.string(available)). Free space and try again."
+            )
+        }
+
+        let output = context.layout.builds
+            .appendingPathComponent(context.jobID.uuidString, isDirectory: true)
+            .appendingPathComponent("data", isDirectory: true)
+            .appendingPathComponent("GameData", isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(
+                at: output.deletingLastPathComponent(), withIntermediateDirectories: true
+            )
+        } catch {
+            return .failed("The archive folder could not be created: \(error.localizedDescription)")
+        }
+
+        do {
+            // Off the main actor: this copies the game's data, which is gigabytes.
+            let result = try await Task.detached(priority: .userInitiated) {
+                try GameDataArchive.write(romFS: romfs, extraction: extraction, output: output)
+            }.value
+            if result.alreadyComplete {
+                return .done(
+                    "The game data archive was already written and verified: \(result.fileCount) file(s), "
+                        + "\(ByteText.string(result.totalBytes)), \(result.shardCount) shard(s) and a "
+                        + "\(ByteText.string(result.indexBytes)) index, every file re-checked against it. "
+                        + "Nothing was rewritten. It is at \(result.archivePath)."
+                )
+            }
+            return .done(
+                "Game data archived: \(result.fileCount) file(s), \(ByteText.string(result.totalBytes)), in "
+                    + "\(result.shardCount) shard(s) and a \(ByteText.string(result.indexBytes)) index. Every "
+                    + "file was read back out of its shard and its SHA-256 matched before the archive was "
+                    + "published. Import it through Files; it is at \(result.archivePath)."
+            )
+        } catch let error as GameDataArchive.Error {
+            return .failed(error.localizedDescription)
+        } catch {
+            return .failed("Archiving failed: \(error.localizedDescription)")
+        }
     }
 }

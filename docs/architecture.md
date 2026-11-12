@@ -34,6 +34,8 @@ App/Sources/
       MachO.swift           a 64-bit executable parsed, and its layout checked
       MachOWriter.swift     a segment and its sections appended to one
       MachOSelfTest.swift   whether this build's own executable carries them
+    Archive/
+      GameDataArchive.swift a game's data as one index, shards and a manifest
   Views/
     RootView.swift          tabs, shared small views, colour and symbol maps
     LibraryView.swift       imported games and their files
@@ -60,18 +62,22 @@ SwitchForge/
   Keys/prod.keys        the user's key file
   Keys/keys.json        KeyFileSummary — key names only, never values
   Builds/<job>/extract/ExeFS/         the Program NCA's modules
+  Builds/<job>/extract/ExeFS.partial/ staging, only while that stage runs
   Builds/<job>/extract/RomFS/         a published RomFS: files/ + manifest.json
   Builds/<job>/extract/RomFS.partial/ staging: files/ + checkpoint.json
+  Builds/<job>/data/GameData/         an archive: index.sfidx, shard-NNN.bin, archive.json
   Cache/                reusable stage output (empty until stages write to it)
 ```
 
-A published RomFS folder is the only place in the app that claims to hold a
-finished output, and it says so with a `manifest.json` that covers itself: every
-file's path, length and SHA-256, plus the source's identity, the section it came
-from, the key *label* that opened it and the extractor's own version. Reading it
-back and re-hashing the files is what `verifyPublished` does, and nothing treats a
-folder as complete without it. The `RomFS.partial` folder beside it is work in
-progress; it is never mistaken for a result.
+Two folders in the app claim to hold a finished output, and each says so with a
+manifest that covers itself: a published `RomFS`, whose `manifest.json` records
+every file's path, length and SHA-256 plus the source's identity, the section it
+came from, the key *label* that opened it and the extractor's version; and a
+published `GameData`, whose `archive.json` records the index's size and SHA-256 and
+every shard's size and file count. Reading either back and re-hashing what it
+claims is what `verifyPublished` and `GameDataArchive.verify` do, and nothing
+treats a folder as complete without it. The `.partial` folders beside them are work
+in progress; they are never mistaken for a result.
 
 `UIFileSharingEnabled` and `LSSupportsOpeningDocumentsInPlace` are on, so the
 folder is reachable in Files, which is also how a split data archive will be
@@ -116,9 +122,10 @@ what its note claims.
    modules to `Builds/<job>/extract/ExeFS`. The decryption is accepted only when
    the section's own SHA-256 master hash matches, every data block then has to
    match its entry in that hash table, and nothing is written before both pass;
-   each written file is read back and compared. The note names the key derivation
-   and cipher that worked. *In source, unit-tested, device-tested; not
-   real-dump-tested.*
+   the modules go into `ExeFS.partial`, each is read back in bounded pieces, and
+   only then is that folder renamed into place, so a stopped run leaves the
+   previous extraction alone. The note names the key derivation and cipher that
+   worked. *In source, unit-tested, device-tested; not real-dump-tested.*
 4. **romfs** — decrypts section 1 of the Program NCA and writes the game's data to
    `Builds/<job>/extract/RomFS`. It verifies IVFC's chain instead of
    HierarchicalSha256: the master hash covers level 0, level *i* is covered by the
@@ -129,20 +136,25 @@ what its note claims.
    material. *In source, unit-tested, reference-checked against hactool; not
    device-tested and not real-dump-tested. Base game only: an update's BKTR
    RomFS is refused by name.*
-5. **rewrite** — patch the Switch modules. *Blocked: upstream's rewriter and a
+5. **data** — turns that published extraction into the game's data archive: one
+   `index.sfidx` with paths sorted, shards of at most 200 MiB holding whole files,
+   and an `archive.json` that covers the index and every shard. It sits here, before
+   the code stages, because it depends only on the extraction and because it is what
+   keeps a 15 GB game from being a 15 GB IPA. *In source, unit-tested; not
+   device-tested and not real-dump-tested.*
+6. **rewrite** — patch the Switch modules. *Blocked: upstream's rewriter and a
    game profile are not vendored.*
-6. **split** — find and translate shaders. *Blocked: needs upstream's splitter,
+7. **split** — find and translate shaders. *Blocked: needs upstream's splitter,
    Ryujinx's translator and SPIRV-Cross.*
-7. **metal** — compile MSL on the device. *In source; works on the built-in
+8. **metal** — compile MSL on the device. *In source; works on the built-in
    self-test program, and the note says so explicitly.*
-8. **link** — write the game's code into the executable. *Blocked on the host
+9. **link** — write the game's code into the executable. *Blocked on the host
    template being vendored, but no longer on the writing itself: `MachOWriter`
    appends a segment and its sections to an already-linked executable and is run
    against the real app executable in CI. The design and the one experiment that
    settles the rest are in
    [executable-generation.md](executable-generation.md).*
-9. **package** — write `Payload/`, sign, zip. *Blocked: nothing to package.*
-10. **data** — write the split data archive. *Blocked: depends on packaging.*
+10. **package** — write `Payload/`, sign, zip. *Blocked: nothing to package.*
 
 ## Why a generic app cannot host any game
 

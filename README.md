@@ -31,9 +31,10 @@
 </p>
 
 > **Status: research prototype.** Reading a package, checking keys against it,
-> extracting ExeFS, extracting RomFS and compiling Metal on the device all run.
-> Everything after that is blocked and says why. This app does not yet produce an
-> IPA, and it will not pretend to. Read [Status](#status) before installing it.
+> extracting ExeFS, extracting RomFS, writing the game-data archive and compiling
+> Metal on the device all run. Everything after that is blocked and says why. This
+> app does not yet produce an IPA, and it will not pretend to. Read
+> [Status](#status) before installing it.
 
 ## What it is
 
@@ -78,10 +79,11 @@ real-dump-tested.
 | Check `prod.keys` against the package | yes | yes | yes | — | yes | no |
 | Extract ExeFS | yes | yes | yes | hactool `nca.c` | yes | no |
 | Extract RomFS | yes | yes | yes | hactool `nca.c`, `ivfc.h`, `romfs.c` | no | no |
+| Write the game-data archive | yes | yes | yes | its own format; sized from a fork's measurements | no | n/a |
 | Compile Metal on the device | yes | yes | no | — | yes | n/a |
 | Rewrite a Mach-O (append sections) | yes | yes | yes | Apple `loader.h`, `otool` in CI | no | n/a |
 | Find an appended section with `getsectiondata` | yes | yes | no | upstream `loader.c` | **no** | n/a |
-| Everything after extraction | no | — | — | — | — | — |
+| Everything after the archive | no | — | — | — | — | — |
 
 What the code does today:
 
@@ -118,6 +120,17 @@ What the code does today:
     source's identity and the hash of every file already written, so a later run
     re-checks those files and writes only the rest. The checkpoint holds no key
     material, only a *label* naming the key derivation that worked.
+- **Writing the game-data archive.** A 15 GB game must not mean a 15 GB IPA:
+  packed whole, Tears of the Kingdom is 372,660 archive entries and iOS refuses it
+  with `PackageExtractionFailed`, while copying 300,000 files through Files costs a
+  round trip each and hours of waiting. The archive stage turns a verified RomFS
+  extraction into one index plus shards of at most 200 MiB — about 127 files for
+  that game instead of 300,000. Paths are sorted in the index so a file is found by
+  binary search and a directory is one contiguous run; bytes are copied in 1 MiB
+  pieces with every file hashed as it is written; the whole archive is then read
+  back out of its shards and hashed again before a manifest that covers the index
+  is written and the folder is published by rename. A second run of the same
+  extraction re-checks the archive and rewrites nothing.
 - **Compiling Metal on the device.** `MTLDevice.makeLibrary(source:options:)`
   compiles a small built-in MSL program, lists its functions and builds a compute
   pipeline from it, reporting the time in milliseconds.
@@ -131,6 +144,12 @@ What does not work, and why — the build stops at the first of these:
 - **Module rewriting.** Upstream's rewriter, plus a per-game profile.
 - **Shader splitting and translation.** Upstream's splitter, Ryujinx's
   translator and SPIRV-Cross.
+- **Reading the archive at run time.** The archive stage writes the format and
+  verifies it, and a `GameDataArchive.Reader` finds a path by binary search and
+  streams one file out of its shard. What does not exist yet is the host's
+  filesystem layer that answers a game's file calls from it, and the Files import
+  screen that copies an archive into the app. Both belong to the host, which is the
+  next bullet.
 - **Generating the app executable.** The design is a prebuilt host template built
   once by this project's own CI, with the game's sections appended to it on the
   phone — no linker, no SDK, nothing proprietary shipped. The half that does not
@@ -186,7 +205,6 @@ docs/
   executable-generation.md  the one unproven design that decides the product
   modshelf-conventions.md the release conventions this project follows
 ```
-
 The UI talks to `BuildPipeline` and nothing else, so the execution backend can be
 replaced without touching a screen. Every stage either produces its output or
 reports why it cannot.

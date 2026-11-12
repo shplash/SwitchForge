@@ -36,6 +36,7 @@ for f in App/Sources/SwitchForgeApp.swift \
          App/Sources/Backend/MachO/MachO.swift \
          App/Sources/Backend/MachO/MachOWriter.swift \
          App/Sources/Backend/MachO/MachOSelfTest.swift \
+         App/Sources/Backend/Archive/GameDataArchive.swift \
          App/Tests/NCADecryptorTests.swift \
          App/Tests/AESXTSKnownAnswerTests.swift \
          App/Tests/PFS0Tests.swift \
@@ -44,6 +45,7 @@ for f in App/Sources/SwitchForgeApp.swift \
          App/Tests/RomFSExtractorTests.swift \
          App/Tests/MachOTests.swift \
          App/Tests/MachOWriterTests.swift \
+         App/Tests/GameDataArchiveTests.swift \
          App/Tests/ExeFSExtractorTests.swift \
          App/Tests/Fixtures/SyntheticPackage.swift \
          App/Tests/Fixtures/SyntheticRomFS.swift \
@@ -163,6 +165,44 @@ if grep -q 'verifyPublished' App/Sources/Backend/Package/RomFSExtractor.swift; t
   ok "a published extraction is re-checked against its manifest"
 else
   bad "nothing re-checks a published extraction"
+fi
+
+echo
+echo "The game-data archive must stream and publish atomically"
+# The archive copies the whole game. Loading a shard or a source file whole would
+# get the app killed on a phone, so every read is bounded and every write goes
+# through a staging folder that is renamed only after the archive verifies.
+if grep -n 'Data(contentsOf:.*\.path' App/Sources/Backend/Archive/GameDataArchive.swift >/dev/null; then
+  bad "GameDataArchive loads a file whole; every read must stream"
+else
+  ok "no game file or shard is loaded whole"
+fi
+if grep -q 'read(upToCount:' App/Sources/Backend/Archive/GameDataArchive.swift; then
+  ok "the archive reads and writes in bounded pieces"
+else
+  bad "GameDataArchive has no bounded read"
+fi
+for name in manifestName indexName; do
+  if grep -q "static let $name" App/Sources/Backend/Archive/GameDataArchive.swift; then
+    ok "$name is defined"
+  else
+    bad "GameDataArchive does not define $name"
+  fi
+done
+if grep -q 'stagingFolder(for: output)' App/Sources/Backend/Archive/GameDataArchive.swift; then
+  ok "the archive is written to a staging folder and published by rename"
+else
+  bad "nothing stages the archive before publishing it"
+fi
+if grep -q 'func verify(at folder: URL)' App/Sources/Backend/Archive/GameDataArchive.swift; then
+  ok "a published archive is re-checked against its own manifest"
+else
+  bad "nothing re-checks a published archive"
+fi
+if grep -q 'App/Sources/Backend/Archive' project.yml; then
+  ok "the test target compiles the archive sources"
+else
+  bad "App/Sources/Backend/Archive is not in project.yml, so CI would not compile the archive tests"
 fi
 
 echo

@@ -160,7 +160,19 @@ enum ExeFSExtractor {
                 + "each SHA-256 matching its entry in the hash table"
         ))
 
-        // Only now, with every block proven, is anything written.
+        // Only now, with every block proven, is anything written — and then into a
+        // staging folder beside the published one, so a run that stops part-way
+        // cannot leave a folder that looks like a finished extraction.
+        let staging = output.deletingLastPathComponent()
+            .appendingPathComponent(output.lastPathComponent + ".partial", isDirectory: true)
+        let manager = FileManager.default
+        do {
+            try? manager.removeItem(at: staging)
+            try manager.createDirectory(at: staging, withIntermediateDirectories: true)
+        } catch {
+            throw Error.writeFailed(staging.lastPathComponent, error.localizedDescription)
+        }
+
         var written: [File] = []
         var total = 0
         for entry in verified.container.entries {
@@ -171,14 +183,16 @@ enum ExeFSExtractor {
             let bytes = try NCADecryptor.bytes(of: entry, in: sectionData, pfs0Offset: verified.dataOffset)
             let digest = sha256(bytes)
             do {
-                try Data(bytes).write(to: output.appendingPathComponent(name), options: .atomic)
+                try Data(bytes).write(to: staging.appendingPathComponent(name), options: .atomic)
             } catch {
+                try? manager.removeItem(at: staging)
                 throw Error.writeFailed(name, error.localizedDescription)
             }
             written.append(File(name: name, bytes: bytes.count, sha256: digest))
             total += bytes.count
         }
         guard !written.isEmpty else {
+            try? manager.removeItem(at: staging)
             throw NCADecryptor.Error.notAPFS0("its PFS0 lists no files to write")
         }
         steps.append(Step(
@@ -186,15 +200,48 @@ enum ExeFSExtractor {
             detail: "\(written.count) file(s), \(ByteText.string(Int64(total)))"
         ))
 
-        // Read each one back. A write that silently truncated or failed is not an
-        // extraction, and this is the only way to know from inside the app.
+        // Read each one back, in bounded pieces. A write that silently truncated or
+        // failed is not an extraction, and this is the only way to know from inside
+        // the app.
         for file in written {
-            let data = try Data(contentsOf: output.appendingPathComponent(file.name))
-            guard sha256([UInt8](data)) == file.sha256 else { throw Error.readBackMismatch(file.name) }
+            let onDisk: (bytes: Int, sha256: String)
+            do { onDisk = try RomFSExtractor.hashFile(at: staging.appendingPathComponent(file.name)) }
+            catch {
+                try? manager.removeItem(at: staging)
+                throw Error.writeFailed(file.name, error.localizedDescription)
+            }
+            guard onDisk.bytes == file.bytes, onDisk.sha256 == file.sha256 else {
+                try? manager.removeItem(at: staging)
+                throw Error.readBackMismatch(file.name)
+            }
         }
         steps.append(Step(
             title: "Files validated",
-            detail: "every written file was read back and its SHA-256 matched the verified bytes"
+            detail: "every written file was read back in bounded pieces and its SHA-256 matched the verified "
+                + "bytes"
+        ))
+
+        // Publish by rename, keeping any previous extraction until the new one is in
+        // place.
+        let previous = output.deletingLastPathComponent()
+            .appendingPathComponent(output.lastPathComponent + ".previous", isDirectory: true)
+        do {
+            try? manager.removeItem(at: previous)
+            if manager.fileExists(atPath: output.path) {
+                try manager.moveItem(at: output, to: previous)
+            }
+            try manager.moveItem(at: staging, to: output)
+        } catch {
+            if !manager.fileExists(atPath: output.path), manager.fileExists(atPath: previous.path) {
+                try? manager.moveItem(at: previous, to: output)
+            }
+            try? manager.removeItem(at: staging)
+            throw Error.writeFailed(output.lastPathComponent, error.localizedDescription)
+        }
+        try? manager.removeItem(at: previous)
+        steps.append(Step(
+            title: "Published",
+            detail: "\(output.lastPathComponent) now holds \(written.count) verified file(s)"
         ))
 
         return Result(
