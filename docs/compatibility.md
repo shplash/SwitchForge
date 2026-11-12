@@ -71,7 +71,7 @@ RomFS extraction is the newest stage, so its state is spelled out:
   | `romfs_hdr_t` is `0x50` bytes with those ten `u64` fields in that order | `romfs_hdr_t` | confirmed |
   | A directory entry is `0x18` bytes, name at `+0x18` | `romfs_direntry_t` | confirmed |
   | A file entry is `0x20` bytes, name at `+0x20` | `romfs_fentry_t` | confirmed |
-  | A file's offset is relative to `data_offset`, which is relative to the RomFS header | `romfs_read_file`: `header.data_offset + entry->offset` | confirmed |
+  | A file's offset is relative to `data_offset`, which is relative to the RomFS header | `nca_visit_romfs_file`: `romfs_offset + header.data_offset + entry->offset` | confirmed |
   | An empty entry is `0xFFFFFFFF` | `ROMFS_ENTRY_EMPTY` | confirmed |
   | An update's RomFS is BKTR, not this layout | `bktr_superblock_t`, `CRYPT_BKTR = 4` | confirmed |
   | A RomFS section is gated on `0x2 == 0` **and** `0x3 == 3` | `PARTITION_ROMFS = 0`, `FS_TYPE_ROMFS = 3`, and `nca_process` dispatches on both | confirmed |
