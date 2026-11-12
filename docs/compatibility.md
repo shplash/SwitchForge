@@ -169,14 +169,22 @@ not need a game, and its state is worth spelling out the same way:
   new segments and all three sections must be listed, the four original segments
   must still be there, `LC_CODE_SIGNATURE` must be gone, and the seven marker bytes
   must be at the offset `otool` reports for `__dmpocx0`.
-- **Re-signed, in CI.** The rewritten bundle is ad-hoc signed with `codesign` and
-  verified, which is the operation a sideloader performs. That is what the writer's
-  16-byte reserve for the signer's own `LC_CODE_SIGNATURE` exists for.
+- **Signs, but does not pass strict validation — measured in CI, and failing.**
+  Ad-hoc signing the rewritten bundle with `codesign --force --sign -` succeeds, and
+  `codesign --verify --deep --strict` then refuses it with `main executable failed
+  strict validation`. The ordinary app IPA, signed and strictly verified by the same
+  step in the same run, passes — so this is the appended-segment layout and not the
+  toolchain. The appended segments sit after `__LINKEDIT`, and the signer has to make
+  `__LINKEDIT` cover the end of the file, which is now their bytes. Until that is
+  fixed, **no rewritten executable can be installed**: this is the gate, and it is
+  red. [docs/executable-generation.md](executable-generation.md) records the two
+  candidate mechanisms and the numbers the packaging step now prints to tell them
+  apart.
 - **Not device-tested.** The separate `machotest` IPA carries the same rewritten
-  executable. Nothing has yet confirmed that iOS launches it or that
-  `getsectiondata` returns the marker. Settings › Executable runs that check, and
-  it reports plainly when the running build has no such section, which is the
-  ordinary IPA's case.
+  executable, and it is not produced at all while the check above fails. Nothing has
+  yet confirmed that iOS launches a rewritten executable or that `getsectiondata`
+  returns the marker. Settings › Executable runs that check, and it reports plainly
+  when the running build has no such section, which is the ordinary IPA's case.
 
 What it does not do: rewrite a real game's modules into sections. It takes bytes
 and a name; producing those bytes is the module-rewriting stage, which is not built.

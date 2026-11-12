@@ -287,6 +287,30 @@ jobs:
           shasum -a 256 SwitchForge.ipa
           ls -lh SwitchForge.ipa
 
+      - name: Attach the app IPA before the executable experiment
+        # The steps after this one are the Mach-O experiment, and an experiment is
+        # allowed to fail. When it does, this step has already put the app the tests
+        # and the build produced where the user can reach it, so a research question
+        # being open no longer costs them the build they wanted. The final attach step
+        # still uploads the machotest IPA when the experiment succeeds.
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          PLIST="build/Build/Products/Release-iphoneos/SwitchForge.app/Info.plist"
+          VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$PLIST")
+          BUILD=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$PLIST")
+          TAG="builds"
+          if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$TAG" --draft \
+              --title "SwitchForge builds" \
+              --notes "Draft release holding CI builds. It is never published, so only people with write access can see it." \
+              --repo "$GITHUB_REPOSITORY"
+          fi
+          cp SwitchForge.ipa "SwitchForge-$VERSION-$BUILD.ipa"
+          gh release upload "$TAG" "SwitchForge-$VERSION-$BUILD.ipa" --clobber --repo "$GITHUB_REPOSITORY"
+          echo "attached SwitchForge-$VERSION-$BUILD.ipa"
+
       - name: Package the executable-rewrite test build
         # A second IPA whose executable was rewritten by the same writer, and which
         # the same ad-hoc signing step then signs — the step a sideloader performs.
@@ -319,12 +343,42 @@ jobs:
           chmod +x "$APP/SwitchForge"
 
           rm -rf "$APP/_CodeSignature"
+
+          # What __LINKEDIT looked like before signing, so its growth can be seen
+          # rather than inferred. The ordinary app IPA in this same run signs and
+          # verifies, which is the control: a failure below belongs to the rewrite.
+          echo "===== segments in the rewritten executable, before signing ====="
+          xcrun otool -l "$APP/SwitchForge" | awk '
+            /^ *segname / { n = $2 }
+            /^ *vmaddr /  { a = $2 }
+            /^ *vmsize /  { v = $2 }
+            /^ *fileoff / { o = $2 }
+            /^ *filesize /{ printf "%-16s vm %s+%s  file %s+%s\n", n, a, v, o, $2; n = "" }
+          '
+
           /usr/bin/codesign --force --deep --sign - --timestamp=none "$APP"
-          /usr/bin/codesign --verify --deep --strict "$APP"
-          echo "the rewritten bundle re-signs and verifies"
 
           # The signature the signing step just made must be a valid one for the
           # rewritten pages, which is the thing a sideloader has to be able to do.
+          echo "===== strict verification of the rewritten bundle ====="
+          if ! /usr/bin/codesign --verify --deep --strict --verbose=4 "$APP" 2>&1; then
+            echo
+            echo "ERROR: the rewritten bundle signs but does not pass strict validation."
+            echo "The appended segments sit after __LINKEDIT in the file. codesign grows"
+            echo "__LINKEDIT to cover the end of the file, which now holds them, so their"
+            echo "file and virtual ranges end up inside it. The table below is the evidence:"
+            echo "compare each appended segment's vm and file range with __LINKEDIT's."
+            xcrun otool -l "$APP/SwitchForge" | awk '
+              /^ *segname / { n = $2 }
+              /^ *vmaddr /  { a = $2 }
+              /^ *vmsize /  { v = $2 }
+              /^ *fileoff / { o = $2 }
+              /^ *filesize /{ printf "%-16s vm %s+%s  file %s+%s\n", n, a, v, o, $2; n = "" }
+            '
+            exit 1
+          fi
+          echo "the rewritten bundle re-signs and verifies"
+
           /usr/bin/codesign --display --verbose=2 "$APP" 2>&1 | sed -n '1,12p'
 
           # What signing did to __LINKEDIT. `codesign` puts its blob at the end of

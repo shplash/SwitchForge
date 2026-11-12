@@ -229,9 +229,9 @@ section limit on exactly the games upstream had to work around.
 | A Mach-O can be parsed and structurally validated | **Built and unit-tested** |
 | A Mach-O can be extended without moving existing content | **Built, unit-tested, and run on the real app executable in CI** |
 | Load-command space can be reserved at template build time | **Solved without reservation**: the writer measures the linker's own padding and refuses when it is short. The real template will need `-Wl,-headerpad_max_install_names` or an explicit pad |
-| The signer can still sign the result | **Proven in CI**: the rewritten bundle is `codesign`-ed and verified; the writer holds 16 bytes back for the signer's command |
-| `getsectiondata` can find a section in an appended segment | **Built**; needs one sideloaded run |
-| iOS accepts a bundle whose executable was rewritten after linking | **Unverified.** The one remaining question |
+| The signer can still sign the result | **Signs, but fails validation.** `codesign --force --sign -` accepts the rewritten bundle; `codesign --verify --deep --strict` then reports `main executable failed strict validation`, while the unrewritten app IPA in the same run passes. **This is the current blocker** |
+| `getsectiondata` can find a section in an appended segment | **Built**; needs one sideloaded run, which cannot happen until the line above passes |
+| iOS accepts a bundle whose executable was rewritten after linking | **Unverified**, and now unreachable: nothing gets past the signer's own check |
 | Section and segment names fit 16 bytes | A hard limit `gen_embed.py` asserts, and `MachO` enforces it |
 | The whole thing is legal to distribute | Yes: no Apple SDK, no Apple binaries, no game data ships. The template is built from MIT-licensed host sources by the project's own CI |
 
@@ -276,22 +276,47 @@ which, in a rewritten executable, includes the appended segments. A linker and
 `filesize`. If both of those hold, `__LINKEDIT`'s **virtual** range grows over the
 appended segments, and dyld rejects a Mach-O whose segments overlap.
 
-This has not been measured here, so it is written down as the question the device
-run settles rather than as a defect. There are three outcomes:
+This was written down as the question the device run would settle. It has since been
+settled earlier than that, and by the second of the three outcomes:
 
 | What happens | What it means |
 |---|---|
 | It launches, and `getsectiondata` returns the marker | The layout is fine as it is. Nothing to change. |
-| `codesign` refuses the rewritten bundle | CI catches it first, in the packaging step, and prints the signer's own message. |
+| **`codesign` refuses the rewritten bundle** | **Measured.** CI caught it in the packaging step. |
 | It installs but iOS does not launch it, or dyld reports an overlap | The writer must place the new segments **before** `__LINKEDIT` and move `__LINKEDIT` after them. |
 
-The third case is the expensive one, which is why the writer is not being changed
-on a guess. Moving `__LINKEDIT` means adding one delta to every offset that points
-into it: `LC_SYMTAB`'s two, `LC_DYSYMTAB`'s several, `LC_DYLD_INFO_ONLY`'s three,
+**What was measured, in CI, on the real rewritten executable.** `codesign --force
+--sign -` succeeded and `codesign --verify --deep --strict` then failed with
+`main executable failed strict validation`. Everything before that passed on the
+same run: the unit tests, the device build, the ordinary app IPA (signed and strictly
+verified), and the writer's own `otool` proof that the three sections are where it
+says. So the failure belongs to the appended-segment layout, not to the writer's
+arithmetic, the toolchain or the app.
+
+That narrows it to the mechanism described above: the appended segments are after
+`__LINKEDIT` in the file, and the signer has to make `__LINKEDIT` cover the end of
+the file, which is now their bytes. Two things are still to be told apart by
+measurement rather than assumed, and the packaging step now prints the numbers for
+both — every segment's `vmaddr`/`vmsize` and `fileoff`/`filesize`, before and after
+signing:
+
+- **`__LINKEDIT` grows over them.** Then either a reserved gap in the file and in
+  virtual memory is enough (cheap, a few lines in the writer), or it is not, because
+  a segment may not have another segment's bytes inside its file range at all.
+- **The signer refuses content it does not cover.** Then a gap cannot help and the
+  only fix is the reordering below.
+
+The reordering is the expensive one, which is why the writer was not changed on a
+guess. Moving `__LINKEDIT` means adding one delta to every offset that points into
+it: `LC_SYMTAB`'s two, `LC_DYSYMTAB`'s several, `LC_DYLD_INFO_ONLY`'s three,
 `LC_FUNCTION_STARTS`, `LC_DATA_IN_CODE`, `LC_DYLD_EXPORTS_TRIE` and
 `LC_DYLD_CHAINED_FIXUPS`. Each is an absolute file offset, so one missed offset
-gives a binary that signs cleanly and crashes on launch. That work is worth doing
-only once the experiment says it is needed.
+gives a binary that signs cleanly and crashes on launch.
+
+One consequence of this failure is already fixed: the packaging step used to sit
+before the upload, so a failing experiment meant no IPA was published at all. The app
+IPA is now attached first, and the experiment's failure is reported after it. An open
+research question costs the user a device test, not the build.
 
 ## What has been built
 

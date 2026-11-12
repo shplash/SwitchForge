@@ -155,11 +155,14 @@ What does not work, and why — the build stops at the first of these:
   phone — no linker, no SDK, nothing proprietary shipped. The half that does not
   need a compiler is built: `MachOWriter` appends a segment and its sections to an
   already-linked executable and rewrites the load commands, and CI runs it on the
-  real app executable and reads the result back with Apple's `otool`. What is still
-  unproven is whether iOS launches such a file and returns its sections to
-  `getsectiondata`; a separate `machotest` IPA exists to answer that in one
-  sideloaded run. The host itself is not vendored yet. See
-  [docs/executable-generation.md](docs/executable-generation.md).
+  real app executable and reads the result back with Apple's `otool`, which agrees
+  the sections are where the writer says. **It does not yet survive the signer.**
+  `codesign` accepts the rewritten bundle and `codesign --verify --deep --strict`
+  then refuses it, while the unrewritten app IPA signed by the same step in the same
+  run passes. So no rewritten executable can be installed yet, and the `machotest`
+  IPA that would answer whether iOS launches one is not produced while this fails.
+  See [docs/executable-generation.md](docs/executable-generation.md). The host
+  itself is not vendored yet.
 - **Packaging and signing the IPA.** Trivial once the executable works; pointless
   before.
 
