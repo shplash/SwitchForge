@@ -131,6 +131,21 @@ struct PackageScan {
         return parts.joined(separator: " · ")
     }
 
+    /// The totals, in the terms the import stage reports them: how many entries the
+    /// container listed, how many of those actually lie inside it, how many were
+    /// long enough to be tried, how many headers came out, and which member was the
+    /// Program NCA.
+    ///
+    /// "Attempted" is not "decrypted", and neither is "validated": this line keeps
+    /// the three apart.
+    var census: String {
+        let inside = members.filter { $0.boundsProblem == nil }.count
+        return "\(members.count) entr\(members.count == 1 ? "y" : "ies"), \(inside) inside the container, "
+            + "\(candidates.count) candidate\(candidates.count == 1 ? "" : "s") of at least 0xC00 bytes, "
+            + "\(ncas.count) header\(ncas.count == 1 ? "" : "s") decrypted"
+            + (programNCA.map { "; Program NCA \($0.name)" } ?? "; no Program NCA")
+    }
+
     /// The per-candidate account, one line each.
     ///
     /// Every entry that was inspected appears, with what happened to it: how long
@@ -138,12 +153,7 @@ struct PackageScan {
     /// is a key, a title key or decrypted content — only offsets, lengths and the
     /// content type a header reported.
     var diagnostic: String {
-        var lines: [String] = []
-        lines.append(
-            "\(members.count) entries, \(candidates.count) candidate(s) of at least 0xC00 bytes, "
-                + "\(invalidBounds.count) with bounds outside the container, "
-                + "\(ncas.count) header(s) decrypted"
-        )
+        var lines: [String] = [census]
         for m in members {
             let where_ = "at 0x\(String(m.absoluteOffset, radix: 16)), \(m.size) bytes"
             if let problem = m.boundsProblem {

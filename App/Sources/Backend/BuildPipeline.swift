@@ -88,6 +88,9 @@ struct BuildPipeline {
                 }.value
 
                 report(LogLine(level: .good, text: "\(file.relativePath): \(scan.summary)"))
+                // The totals, so "the container was read" is never confused with
+                // "the headers decrypted".
+                report(LogLine(level: .info, text: "  \(scan.census)"))
                 for nca in scan.ncas {
                     guard let h = nca.header else { continue }
                     report(LogLine(

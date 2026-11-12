@@ -176,6 +176,10 @@ final class PackageIntegrityTests: XCTestCase {
         XCTAssertTrue(text.contains("aaa.nca"))
         XCTAssertTrue(text.contains("game.nca"))
         XCTAssertTrue(text.contains("Program"))
+        // The totals line names the Program NCA, so a reader does not have to
+        // infer which member was chosen.
+        XCTAssertTrue(scan.census.contains("Program NCA game.nca"), scan.census)
+        XCTAssertTrue(scan.census.contains("2 candidates"))
         XCTAssertFalse(text.contains(SyntheticPackage.hex(built.headerKey)))
         XCTAssertFalse(text.contains(SyntheticPackage.hex(built.sectionKey)))
     }
