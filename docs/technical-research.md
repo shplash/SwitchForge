@@ -253,12 +253,14 @@ its own README is explicit that it is emulation and therefore slower.
 |---|---|---|
 | Read NSP/XCI/NSZ/XCZ headers | **Yes, done** | `PackageInspector.swift`, verified against the PFS0/XCI/HEAD/NUP magics upstream reads |
 | Parse and check prod.keys | **Yes, done** | `KeyFileInspector.swift`; upstream's check is `nx_extract --keys` |
-| Decrypt NCAs, extract ExeFS/RomFS | **Partly done** | A native Swift reader (`App/Sources/Backend/Package/`); ExeFS extracts and is proven by the section's own SHA-256 master hash, RomFS is next |
+| Decrypt NCAs, extract ExeFS/RomFS | **Yes, in source and unit-tested** | A native Swift reader (`App/Sources/Backend/Package/`). ExeFS is proven by the section's own SHA-256 master hash; RomFS by its IVFC chain, verified level by level against hactool's rules. Neither has run against a real dump |
+| Merge a game update (BKTR) | Not built | Needs the relocation and subsection tables and a per-subsection counter |
 | Rewrite modules | Not built | Needs `patch_nso.py` and a game profile |
 | Split and translate shaders | Not built | Needs `shader_split.py` plus Ryujinx's translator (NativeAOT) plus SPIRV-Cross |
 | Compile MSL on device | **Yes, done** | `MetalCompiler.swift`; nxnative's own history proves the API works |
-| Link the app executable | **Blocked** | No linker, no SDK on iOS; both upstream paths need one |
-| Pack and sign the IPA | Trivial once (7) works | `build_ipa.sh`, `pack_ipa.py` |
+| Parse and validate a Mach-O | **Yes, in source and unit-tested** | `App/Sources/Backend/MachO/MachO.swift`, against Apple's `loader.h` and upstream's `loader.c` |
+| Write the game's sections into the executable | **Blocked, unproven** | See [executable-generation.md](executable-generation.md): the structure can be checked, but only a device can say whether iOS loads it |
+| Pack and sign the IPA | Trivial once the executable works | `build_ipa.sh`, `pack_ipa.py` |
 
 The project's honest position: **six of eight stages are reachable, and the
 seventh — linking — is the one that decides whether the product can exist.** It
@@ -321,6 +323,13 @@ The order of work is therefore: unpatched base-game RomFS first — IVFC levels,
 the header, then the metadata tables, then the file data — with BKTR layering as a
 separate step afterwards. They are not the same job, and combining them would make
 a failure in either impossible to attribute.
+
+The base-game half is now written and unit-tested: `IVFC.swift` verifies the
+chain, `RomFS.swift` walks the metadata, and `RomFSExtractor.swift` streams the
+files out into a staging folder, reads every one back in bounded pieces, writes a
+self-checking manifest and only then publishes. The BKTR half is not started: an
+update's RomFS is still refused by name, so nothing treats an update as the base
+game's data.
 
 ## 4. Performance and device realities
 

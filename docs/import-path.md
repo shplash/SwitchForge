@@ -15,16 +15,22 @@ deliberately specific: every claim below is a line of code that exists.
 area decryption, section key derivation, section decryption, the master-hash
 check, per-block hash verification, ExeFS extraction and read-back.
 
+**Also in source and unit-tested:** RomFS extraction — IVFC verification, the
+RomFS metadata walk, streaming writes, bounded read-back, a self-checking
+manifest and a resumable checkpoint. It is not the same code path as ExeFS and
+its rules are documented in [compatibility.md](compatibility.md).
+
 **Was broken:** the AES-XTS tweak block. See "Root cause" below. Every
 round-trip test passed while it was wrong, because the fixture encrypted with
 the same wrong function.
 
 **Untested, and honest about it:** nothing in this project has ever read a real
 NSP, a real `prod.keys` or a real device. Every test uses synthetic bytes built
-by `App/Tests/Fixtures/SyntheticPackage.swift`.
+by `App/Tests/Fixtures/SyntheticPackage.swift` and
+`App/Tests/Fixtures/SyntheticRomFS.swift`.
 
-**Not implemented:** RomFS, XCI/XCZ/NSZ, module rewriting, shader translation,
-linking, IPA packaging.
+**Not implemented:** BKTR update merging, XCI/XCZ/NSZ, module rewriting, shader
+translation, writing the game's code into an executable, IPA packaging.
 
 ## The 15 facts
 
