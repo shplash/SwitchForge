@@ -315,7 +315,9 @@ enum GameDataArchive {
             index.reserveCapacity(tree.nodes.count * entrySize)
             var fileIndex = 0
             for node in tree.nodes {
-                let name = Array(node.name.utf8)
+                // `Node.name` is already the UTF-8 bytes of the component, which is what
+                // the name pool stores: an index's name offset and length are byte counts.
+                let name = node.name
                 if node.isDirectory {
                     appendEntry(&index, a: node.firstChild, b: node.childCount,
                                 nameOffset: pool.count, nameLength: name.count, type: typeDirectory)

@@ -193,7 +193,7 @@ final class GameDataArchiveTests: XCTestCase {
         let entries = littleEndian64(bytes, 24)
         XCTAssertEqual(Int(indexOffset + indexSize), bytes.count, "the index must be the last thing in the file")
         XCTAssertEqual(Int64(bytes.count), result.imageBytes)
-        XCTAssertEqual(Int(indexSize), result.indexBytes)
+        XCTAssertEqual(Int64(indexSize), result.indexBytes)
         XCTAssertEqual(Int(entries), result.entryCount)
 
         // Entry 0 is the root: a directory with no name, and its children are the
