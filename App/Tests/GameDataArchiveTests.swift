@@ -522,7 +522,8 @@ final class GameDataArchiveTests: XCTestCase {
     }
 
     /// A file and a directory cannot share a name either: the second path needs the
-    /// first to be a directory, and the first says it is not.
+    /// first to be a directory, and the first says it is not. The conflict is the
+    /// shared component, which is what the error names.
     func testAFileAndADirectoryWithOneNameAreRefused() throws {
         let romfs = try makeExtraction(["data": [1]])
         var extraction = try published(romfs)
@@ -535,7 +536,7 @@ final class GameDataArchiveTests: XCTestCase {
             guard case GameDataArchive.Error.duplicatePath(let path) = error else {
                 return XCTFail("expected duplicatePath, got \(error)")
             }
-            XCTAssertEqual(path, "data/b.bin")
+            XCTAssertEqual(path, "data")
         }
     }
 
