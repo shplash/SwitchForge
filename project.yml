@@ -97,6 +97,13 @@ targets:
       # The detailed log is plain Foundation, and its tests prove it streams, is
       # bounded and cannot carry a key.
       - path: App/Sources/Backend/Diagnostics.swift
+      # The shader package reader, the shader library image, the host's identity file
+      # and the IPA writer are all plain Swift over bytes and files: no Metal, no
+      # device, no game. Their tests build synthetic fixtures from the layouts
+      # upstream documents, which is the only way to check a format without a dump.
+      - path: App/Sources/Backend/Shaders
+      - path: App/Sources/Backend/Host
+      - path: App/Sources/Backend/IPA
       - path: App/Sources/Model/Models.swift
       - path: App/Sources/Model/Storage.swift
     settings:

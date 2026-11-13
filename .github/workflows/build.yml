@@ -9,6 +9,7 @@ on:
     branches:
       - main
       - flash/romfs-compatibility
+      - flash/stages-7-10
     paths-ignore:
       - '**.md'
       - 'LICENSE'

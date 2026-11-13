@@ -229,25 +229,53 @@ breaking once:
 
 ## Stage status
 
-| Stage | State | Notes |
+Six kinds of evidence, never merged into one "working": **in source** (code exists),
+**unit-tested** (a test here passes on synthetic fixtures), **CI-tested** (Actions compiles
+and runs it), **device-tested** (ran on a phone, with a log), **dump-tested** (ran on a real
+game's own files). A stage can be all of the first three and still useless.
+
+| Stage | Evidence | Notes |
 |---|---|---|
-| Read package headers (NSP, XCI, NSZ, XCZ, NUP) | in source, unit-tested, **real-dump-tested** | one title, one device |
-| Summarise `prod.keys`, check keys against a package | in source, unit-tested, **real-dump-tested** | names only, never values |
-| Decrypt ExeFS (Program NCA section 0) | in source, unit-tested, **device-proven and real-dump-tested** | 870 blocks, six files, all read back |
-| Decrypt RomFS (Program NCA section 1) | in source, unit-tested, reference-checked, **device-proven and real-dump-tested** | six IVFC levels, 33,114 blocks, 37 files, all read back |
-| Write the game-data image (`DMROMFS1`) | in source, unit-tested, **device-run and real-dump-run** | 541,403,418 bytes, 42 entries, read back; host mounting still unproven |
-| Read a game-data image at run time | in source, unit-tested (reader only) | host filesystem layer missing |
-| Mount the image in a host | not built | no host vendored; `Documents/romfs.img` and `romfs.id` not written |
-| Merge a game update (BKTR) | not built | must be a virtual filesystem over two sections, not a rewrite |
+| Read package headers (NSP, XCI, NSZ, XCZ, NUP) | in source, unit-tested, CI-tested, **dump-tested** | one title, one device |
+| Summarise `prod.keys`, check keys against a package | in source, unit-tested, CI-tested, **dump-tested** | names only, never values |
+| Decrypt ExeFS (Program NCA section 0) | in source, unit-tested, CI-tested, **device- and dump-tested** | build 70: 870 blocks, six files, all read back |
+| Decrypt RomFS (Program NCA section 1) | in source, unit-tested, CI-tested, **device- and dump-tested** | build 70: six IVFC levels, 33,114 blocks, 37 files, all read back |
+| Write the game-data image (`DMROMFS1`) | in source, unit-tested, CI-tested, **device- and dump-run** | build 70: 541,403,418 bytes, 42 entries, read back. Host mounting still unproven |
+| Read a game-data image at run time | in source, unit-tested, CI-tested (the reader only) | the host's filesystem layer is missing |
+| Mount the image in a host | not built | no host vendored. `romfs.id` can now be written (`RomFSIdentity`) and the host's real paths are named (`HostBundle`), but **nothing yet moves the image to `Documents/romfs.img`** — see [stages-7-10.md](stages-7-10.md) §6.1 |
+| Merge a game update (BKTR) | not built | must be a virtual filesystem over two sections, not a rewrite. **Core Keeper's update NSP was read, not merged** — its RomFS extraction failed on key selection |
 | Read an XCI game card image | not built | |
-| Rewrite modules | not built | port of ~2,069 lines of Python over Capstone + per-game data |
-| Split and translate shaders | not built | translator is a .NET NativeAOT binary; see below |
-| Compile MSL on device | in source, device-run | `MTLDevice.makeLibrary(source:)` |
-| Parse and validate a Mach-O | in source, unit-tested | |
-| Append a segment, rewrite load commands | in source, unit-tested, **proven in CI on a real executable** | `otool` and `codesign` both accept the result |
+| Rewrite modules (stage 6) | another agent's; not touched here | |
+| **Split** shaders out of the binaries (7a) | **not built** | upstream's per-engine scanners, 3,540 lines |
+| **Read** a split package (7b) | in source, unit-tested, CI-tested | `ShaderPackage`. A parser, not a splitter |
+| **Translate** NVN to Metal (7c) | **not built**; routes analysed | the sources are in hand and the block is stage 7a, not iOS — [stages-7-10.md](stages-7-10.md) §3.4 |
+| Pack a shader library `b-<V>.img` | in source, unit-tested, CI-tested | `ShaderLibrary`; `V` is `dmsh_chain.py`'s, not this project's |
+| Compile MSL on device | in source, **device-run** | `MTLDevice.makeLibrary(source:)`, self-test program only |
+| Parse and validate a Mach-O | in source, unit-tested, CI-tested | |
+| Append a segment, rewrite load commands | in source, unit-tested, CI-tested, **proven on a real executable in CI** | `otool` and `codesign` both accept the result |
 | `getsectiondata` finds an appended section | built, packaged as a second IPA | **never sideloaded** — this is the gate |
 | Generate the app executable | designed, not built | |
-| Package and sign the IPA | CI does it for SwitchForge itself | not for a game |
+| Write `romfs.id` for the host | in source, unit-tested, CI-tested | the identity `romfs_id_same` compares, hashed as `romfs_identity.h` does |
+| Package the IPA | in source, unit-tested, CI-tested | `Payload/<App>.app`, read back and checked; the game's data refused. **Never packaged a converted game**; signing is the sideloader's step |
+
+### What the real builds proved, and what they did not
+
+**Build 70, on *The King is Watching* `[0100F2B023A26000][v0].nsp`** — device and dump:
+NCA decryption; ExeFS extraction (870 data blocks, six files, all read back); the IVFC
+header's `MaxLayers` read as 7 (the master hash plus six hashed levels); all six levels
+and 33,114 blocks verified; 37 RomFS files extracted and read back; a 541,403,418-byte
+`DMROMFS1` image written, read back and verified. This is the evidence behind the
+`dump-tested` marks above.
+
+**Core Keeper, two NSPs (base game and update)** — dump, and a failure worth stating
+exactly. Both package headers parsed; eight NCA headers decrypted; **ExeFS extraction
+succeeded with 1,271 verified data blocks**; **RomFS extraction failed** because neither
+attempted title-key derivation reproduced the IVFC master hash.
+
+That failure is an unresolved **multi-package key-selection** problem. It is not evidence
+that the base game's ExeFS extraction is broken — that succeeded in the same run — and it
+is not evidence that update merging works. The update was detected and its headers read;
+nothing was merged.
 
 ## The gate, and why nothing else matters first
 

@@ -674,9 +674,13 @@ struct BuildPipeline {
 
     private static func splitStage(context: Context) -> StageOutcome {
         .blocked(
-            "Not built yet. The shader split and the SPIR-V translation are upstream's `shader_split.py`, "
-                + "`dmsh_xlate` (a .NET NativeAOT build of Ryujinx's translator) and SPIRV-Cross. None of "
-                + "them is vendored here, and the translator is a per-architecture native binary."
+            "Half of this stage is built and half is not, and the half that is not is the one that "
+                + "starts it. Reading a split package is done (`ShaderPackage`: the `BTCDBTCD` records, "
+                + "indexed by key the way `dmsh_build.py` does, never by position). Producing one needs "
+                + "upstream's per-engine scanners in `shader_split.py` — 3,540 lines over about two dozen "
+                + "engines — and then the translation from NVN to Metal, which upstream does with "
+                + "`dmsh_xlate`, a committed .NET NativeAOT binary. An iOS app cannot exec another "
+                + "program, so that binary cannot run here at all. See docs/stages-7-10.md."
         )
     }
 
@@ -684,15 +688,22 @@ struct BuildPipeline {
         .blocked(
             "Not built yet, and this is the hardest stage. Upstream links the game's rewritten modules "
                 + "into the app executable as Mach-O sections with `clang` and `ld64.lld` from LLVM. "
-                + "Doing that on the device needs a linker that runs here, plus a prebuilt host object "
-                + "library to link against. Neither exists in this project yet."
+                + "`MachOWriter` can append those sections to an executable that is already linked and "
+                + "is proven doing it in CI, but the step before it — turning the rewritten modules into "
+                + "objects — needs a compiler toolchain that runs on the phone, and nothing in this "
+                + "project is one. It also needs the host object library to link against, which does not "
+                + "exist here yet. See docs/stages-7-10.md."
         )
     }
 
     private static func packageStage(context: Context) -> StageOutcome {
         .blocked(
-            "Not built yet. An IPA is only worth writing once there is an app bundle to put in it. "
-                + "Packaging an empty Payload would produce a file that looks like an IPA and cannot install."
+            "The packager is built; what it would put in the archive is not. `IPAPackager` assembles "
+                + "`Payload/<App>.app` from a linked executable, an `Info.plist`, `romfs.id` and the "
+                + "shader library images, writes the archive and reads it back, and refuses to carry the "
+                + "game's data at all. Until the rewrite and link stages produce an executable, the only "
+                + "app it could package is SwitchForge itself, and an IPA of this app is not a converted "
+                + "game. See docs/stages-7-10.md."
         )
     }
 

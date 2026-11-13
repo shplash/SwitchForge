@@ -12,12 +12,14 @@ They get confused constantly, so they are kept apart everywhere in this project:
 |---|---|
 | **In source** | The code is in this repository and the app is built from it |
 | **Compiles** | CI compiles it for the device |
-| **Unit-tested** | `App/Tests` exercises it with synthetic fixtures, in CI |
+| **Unit-tested** | `App/Tests` exercises it with synthetic fixtures |
+| **CI-tested** | Both of the above: GitHub Actions compiled it and ran those tests on that commit |
 | **Reference-checked** | Its format rules were compared with an independent implementation |
 | **Device-tested** | It ran on a physical iPhone |
 | **Real-dump-tested** | It ran against an actual game dump, and its output was checked |
 
-A stage is never called "works" on the strength of its source existing.
+A stage is never called "works" on the strength of its source existing. Being in source,
+unit-tested and CI-tested says nothing about whether a game has been through it.
 
 ## Stages
 
@@ -34,13 +36,15 @@ A stage is never called "works" on the strength of its source existing.
 | Merge a game update (BKTR) | Not built | — | — | — |
 | Read an XCI game card image | Not built | — | — | — |
 | Rewrite modules | Not built | — | — | — |
-| Split and translate shaders | Not built | — | — | — |
+| Split and translate shaders | Half built: reading a split package and packing `b-<V>.img` are **in source, unit-tested**; the splitter and the translator are not | upstream `shader_split.py`, `dmsh_build.py`, `shader_lib.py`; see [stages-7-10.md](stages-7-10.md) | partly | no |
 | Compile MSL on device | **In source** (self-test program) | — | yes | n/a |
 | Parse and validate a Mach-O | **In source, unit-tested** | Apple `loader.h`, upstream `loader.c` | n/a | n/a |
 | Append a segment and rewrite load commands | **In source, unit-tested**, and run on a real executable in CI | Apple `loader.h`, `otool` | no | n/a |
 | `getsectiondata` finds an appended section | Built, on a separate test IPA | upstream `loader.c` | **no — needs one sideloaded run** | n/a |
 | Generate the app executable | Designed, not built | upstream `loader.c`, `gen_embed.py` | — | — |
-| Package and sign the IPA | Not built | — | — | — |
+| Write `romfs.id`, the host's identity file | **In source, unit-tested** | upstream `dm/host/romfs_identity.h` | no | n/a |
+| Package the IPA | **In source, unit-tested, CI-tested** (of SwitchForge itself; never of a converted game) | upstream `dm/ios/tools/pack_ipa.py` | no | n/a |
+| Sign the IPA | Not built here — CI signs SwitchForge with `codesign`; a sideloader signs a game's | — | — | — |
 
 ### The game-data image in detail
 
@@ -63,9 +67,15 @@ reader rather than only this project's own.
   produces and re-reads its own output on the phone.
 - **Not proven: a host mounting it.** Nothing has yet mounted one, and the host's own
   C loader has never been compiled against a SwitchForge image — the claim rests on a
-  transcription of that loader's guards, not on running it. nxnative also reads
-  `Documents/romfs.img` and checks it against a `romfs.id` in the app bundle, and this
-  project writes neither name, so the gap left is packaging as well as proof.
+  transcription of that loader's guards, not on running it.
+- **The packaging gap, in the host's own terms.** `main.m` finds the image through
+  `romfs_locate`: `Documents/romfs.img` **in any letter case**, `Documents/romfs` as a
+  folder, or a bundled `<App>/romfs.img` (nxnative's default `DM_COPY_ROMFS=YES` build).
+  It does not look in a subfolder, and `GameData/RomFS.img` — where this project wrote it —
+  is a subfolder. `romfs.id` can now be written (`RomFSIdentity`) and every path is named
+  in `HostBundle`, but **nothing yet moves the image to `Documents/romfs.img`**, so a built
+  app would still boot to "game files not found". See
+  [stages-7-10.md](stages-7-10.md) §6.1.
 
 ### ExeFS on a real dump
 

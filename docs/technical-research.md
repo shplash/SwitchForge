@@ -256,11 +256,12 @@ its own README is explicit that it is emulation and therefore slower.
 | Decrypt NCAs, extract ExeFS/RomFS | **Yes, in source and unit-tested** | A native Swift reader (`App/Sources/Backend/Package/`). ExeFS is proven by the section's own SHA-256 master hash; RomFS by its IVFC chain, verified level by level against hactool's rules. Neither has run against a real dump |
 | Merge a game update (BKTR) | Not built | Needs the relocation and subsection tables and a per-subsection counter |
 | Rewrite modules | Not built | Needs `patch_nso.py` and a game profile |
-| Split and translate shaders | Not built | Needs `shader_split.py` plus Ryujinx's translator (NativeAOT) plus SPIRV-Cross |
+| Split and translate shaders | **Half built** | Reading a split package (`BTCDBTCD` records, indexed by key) and packing `b-<V>.img` are in source and unit-tested. Producing a package needs `shader_split.py`'s per-engine scanners; translating needs Ryujinx's translator and SPIRV-Cross, whose sources are in hand, and which an iOS app cannot *exec* — see [stages-7-10.md](stages-7-10.md) §3.4 for the routes that would link them in |
 | Compile MSL on device | **Yes, done** | `MetalCompiler.swift`; nxnative's own history proves the API works |
 | Parse and validate a Mach-O | **Yes, in source and unit-tested** | `App/Sources/Backend/MachO/MachO.swift`, against Apple's `loader.h` and upstream's `loader.c` |
 | Write the game's sections into the executable | **Blocked, unproven** | See [executable-generation.md](executable-generation.md): the structure can be checked, but only a device can say whether iOS loads it |
-| Pack and sign the IPA | Trivial once the executable works | `build_ipa.sh`, `pack_ipa.py` |
+| Write `romfs.id`, the identity the host compares | **Yes, in source and unit-tested** | `RomFSIdentity.swift`; the index is FNV-1a 64 over the image's header and index, as `romfs_identity.h` computes it |
+| Pack and sign the IPA | **Packaging built; signing is the sideloader's** | `IPAPackager.swift` writes `Payload/<App>.app` and reads it back, and refuses to carry the game's data. CI signs with `codesign` before zipping |
 
 The project's honest position: **six of eight stages are reachable, and the
 seventh — linking — is the one that decides whether the product can exist.** It
