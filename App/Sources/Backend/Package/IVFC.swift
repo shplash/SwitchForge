@@ -179,6 +179,12 @@ struct IVFC {
             throw Error.romfsOffsetOutsideSection(header.romfsOffset, section.sectionLength)
         }
         let limit = min(max(levelCount, 1), maxLevels)
+        Diagnostics.debug(.ivfc, "Verifying \(limit) of \(maxLevels) IVFC level(s)", [
+            "section \(section.sectionLength) byte(s) at 0x\(String(section.sectionOffset, radix: 16))",
+            "cipher \(section.cipher)",
+            "romfs offset 0x\(String(header.romfsOffset, radix: 16))",
+            "master hash \(header.masterHash.prefix(8).map { String(format: "%02x", $0) }.joined())…"
+        ])
 
         var reports: [LevelReport] = []
 
@@ -186,15 +192,24 @@ struct IVFC {
             let level = header.levels[i]
             let blockSize = level.blockSize
             guard blockSize >= 0x20, blockSize <= 0x10_0000, isPowerOfTwo(blockSize) else {
+                Diagnostics.error(.ivfc, "Level \(i) has an unusable block size", [
+                    "block_size_log2 \(level.blockSizeLog2)",
+                    "computed \(blockSize)"
+                ])
                 throw Error.badLevel(
                     i, "its block size field is \(level.blockSizeLog2), which is not a usable power of two"
                 )
             }
             guard level.hashDataSize > 0 else {
+                Diagnostics.error(.ivfc, "Level \(i) describes no data")
                 throw Error.badLevel(i, "it describes no data")
             }
             guard level.logicalOffset <= section.sectionLength,
                   level.hashDataSize <= section.sectionLength - level.logicalOffset else {
+                Diagnostics.error(.ivfc, "Level \(i) lies outside the section", [
+                    "offset \(level.logicalOffset), size \(level.hashDataSize), "
+                        + "section \(section.sectionLength)"
+                ])
                 throw Error.badLevel(i, "its data lies outside the section")
             }
 
@@ -204,6 +219,7 @@ struct IVFC {
             // that would overflow that multiply is refused here rather than
             // trapping on the user's phone.
             guard blocks > 0, blocks <= Int.max / 0x20 else {
+                Diagnostics.error(.ivfc, "Level \(i) needs more hashes than can be indexed", ["blocks \(blocks)"])
                 throw Error.badLevel(i, "it needs \(blocks) hash(es), which is more than this reader can index")
             }
             let hashTable: [UInt8]
@@ -213,13 +229,26 @@ struct IVFC {
                 let previous = header.levels[i - 1]
                 let need = blocks * 0x20
                 guard UInt64(need) <= previous.hashDataSize else {
+                    Diagnostics.error(.ivfc, "Level \(i)'s hash table does not fit level \(i - 1)", [
+                        "needs \(need) byte(s), level \(i - 1) holds \(previous.hashDataSize)"
+                    ])
                     throw Error.hashTableTooSmall(level: i, need: need, have: previous.hashDataSize)
                 }
                 hashTable = try section.read(offset: previous.logicalOffset, length: need)
             }
             guard hashTable.count >= blocks * 0x20 else {
+                Diagnostics.error(.ivfc, "Level \(i)'s hash table read back short", [
+                    "needs \(blocks * 0x20), read \(hashTable.count)"
+                ])
                 throw Error.hashTableTooSmall(level: i, need: blocks * 0x20, have: UInt64(hashTable.count))
             }
+            Diagnostics.debug(.ivfc, "Level \(i)", [
+                "offset 0x\(String(level.logicalOffset, radix: 16))",
+                "size \(level.hashDataSize)",
+                "block size \(blockSize) (log2 \(level.blockSizeLog2))",
+                "\(blocks) block(s)",
+                "hashes from \(i == 0 ? "the master hash" : "level \(i - 1)")"
+            ])
 
             for block in 0..<blocks {
                 let dataOffset = UInt64(block) * blockSize
@@ -236,6 +265,15 @@ struct IVFC {
                 let digest = Array(SHA256.hash(data: Data(data)))
                 let expected = Array(hashTable[(block * 0x20)..<(block * 0x20 + 0x20)])
                 guard digest == expected else {
+                    // The one place a reader needs both hashes: it says whether the
+                    // bytes are wrong (key, offset, cipher) or the table is.
+                    Diagnostics.error(.ivfc, "Hash mismatch at level \(i), block \(block)", [
+                        "data at 0x\(String(level.logicalOffset + dataOffset, radix: 16)), \(readSize) byte(s)"
+                            + (readSize < Int(blockSize) ? " (final block, zero-padded to \(blockSize))" : ""),
+                        "expected \(expected.map { String(format: "%02x", $0) }.joined())",
+                        "found    \(digest.map { String(format: "%02x", $0) }.joined())",
+                        "of \(blocks) block(s) in this level"
+                    ])
                     if i == 0 {
                         throw Error.masterHashMismatch
                     }
@@ -243,6 +281,11 @@ struct IVFC {
                         level: i, block: block, blocks: blocks, offset: level.logicalOffset + dataOffset
                     )
                 }
+                Diagnostics.recorder?.recordSampled(
+                    .ivfc, .trace,
+                    "level \(i) block \(block)/\(blocks) matched",
+                    index: block
+                )
             }
 
             reports.append(LevelReport(

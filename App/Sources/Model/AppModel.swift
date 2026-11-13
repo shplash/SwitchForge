@@ -35,9 +35,26 @@ final class AppModel: ObservableObject {
             builds[index].status = .failed
             builds[index].blocker = "The app stopped while this build was running. iOS suspends apps in the background, so a build has to be restarted."
             builds[index].finishedAt = Date()
+            // The streaming log stops at the moment the process died, which is the
+            // most useful thing in it. Say why it ends there rather than leaving a
+            // reader to wonder whether the run finished.
+            noteInterruptedBuild(builds[index])
         }
         saveBuilds()
         keySummary = decode(KeyFileSummary.self, at: layout.keys.appendingPathComponent("keys.json"))
+    }
+
+    /// Appends the reason a log ends mid-build, without disturbing what it recorded.
+    private func noteInterruptedBuild(_ build: BuildJob) {
+        let url = diagnosticsURL(for: build.id)
+        let note = "\n\(Date().ISO8601Format()) ERROR   system   "
+            + "the app was stopped while this build was running, so the log ends here; "
+            + "the build did not finish and its output is incomplete\n"
+        if let handle = try? FileHandle(forWritingTo: url) {
+            _ = try? handle.seekToEnd()
+            try? handle.write(contentsOf: Data(note.utf8))
+            try? handle.close()
+        }
     }
 
     // MARK: - Import
@@ -189,6 +206,48 @@ final class AppModel: ObservableObject {
 
     // MARK: - Builds
 
+    /// Where a build's detailed log is written.
+    ///
+    /// It lives beside the build's own output rather than in one shared file, so a
+    /// build that is deleted takes its log with it and two builds cannot interleave.
+    func diagnosticsURL(for jobID: UUID) -> URL {
+        layout.builds
+            .appendingPathComponent(jobID.uuidString, isDirectory: true)
+            .appendingPathComponent("diagnostics.log")
+    }
+
+    /// The full report for a build, header and all, built from the live recorder if
+    /// the build is still running or from the file it left if it is finished.
+    func diagnosticsText(for build: BuildJob) -> String {
+        var header = Diagnostics.environment()
+        header.insert("Game: \(build.gameName) (\(build.titleID.isEmpty ? "no title ID" : build.titleID))", at: 0)
+        header.append("Status: \(build.status.label)")
+        if let blocker = build.blocker { header.append("Stopped: \(blocker)") }
+
+        var footer = ["Stages:"]
+        for stage in build.stages {
+            footer.append("  [\(stage.state.rawValue)] \(stage.title)"
+                + (stage.note.map { " — \($0)" } ?? ""))
+        }
+
+        // A finished build's recorder is closed, so the file is the record. A running
+        // one is still in memory, and its file is only partly flushed.
+        if let recorder = Diagnostics.recorder, build.status == .running {
+            return Diagnostics.report(title: build.gameName, header: header, footer: footer)
+                + "\n\n(live: \(recorder.snapshot().count) events so far)"
+        }
+        let url = diagnosticsURL(for: build.id)
+        if let text = try? String(contentsOf: url, encoding: .utf8) {
+            return text + "\n\n--- summary ---\n" + footer.joined(separator: "\n")
+        }
+        if let recorder = Diagnostics.recorder {
+            return Diagnostics.report(title: build.gameName, header: header, footer: footer)
+        }
+        return ["SwitchForge diagnostics", "", "No detailed log was recorded for this build.",
+                "", "--- summary ---"] .joined(separator: "\n")
+            + "\n" + footer.joined(separator: "\n")
+    }
+
     func startBuild(for game: GameRecord, kind: PipelineKind) {
         guard runningTask == nil else { return }
 
@@ -202,6 +261,25 @@ final class AppModel: ObservableObject {
         builds.insert(job, at: 0)
         activeBuildID = job.id
         let jobID = job.id
+
+        // The detailed log starts before anything else does, so a failure in the very
+        // first stage is recorded rather than being the one thing missing.
+        Diagnostics.begin(url: diagnosticsURL(for: jobID))
+        for line in Diagnostics.environment() { Diagnostics.info(.system, line) }
+        Diagnostics.info(.pipeline, "Build started: \(game.name)")
+        Diagnostics.debug(.pipeline, "Pipeline \(kind.rawValue), \(job.stages.count) stage(s)", [
+            "game id \(game.id.uuidString)",
+            "files \(game.files.count)",
+            "title id \(game.titleID.isEmpty ? "(none)" : game.titleID)",
+            "notes \(game.notes.isEmpty ? "(none)" : game.notes.joined(separator: " | "))",
+            "root \(layout.root.path)"
+        ])
+        Diagnostics.debug(.io, "Storage", [
+            "games \(layout.games.path)",
+            "builds \(layout.builds.path)",
+            "keys \(layout.keys.path)",
+            "cache \(layout.cache.path)"
+        ])
 
         runningTask = Task { [weak self] in
             guard let self else { return }
@@ -228,31 +306,41 @@ final class AppModel: ObservableObject {
             // pretending to continue would produce a misleading progress bar.
             if blocked != nil {
                 setStageState(jobID: jobID, index: index, state: .skipped)
+                Diagnostics.warn(.pipeline, "Stage skipped after a stop: "
+                    + "\(stage(at: index, of: jobID).title)")
                 continue
             }
 
             setStageState(jobID: jobID, index: index, state: .running)
             let stage = stage(at: index, of: jobID)
             appendLog(jobID: jobID, LogLine(text: "\(stage.title): \(stage.detail)"))
+            let began = Date()
+            Diagnostics.info(.pipeline, "── stage \(index + 1)/\(stageCount(of: jobID)): \(stage.title)")
+            Diagnostics.debug(.pipeline, "Stage detail", [stage.detail])
 
             let outcome = await BuildPipeline.run(stage: stage, context: context) { line in
                 Task { @MainActor [weak self] in self?.appendLog(jobID: jobID, line) }
             }
+            let took = String(format: "%.1f", Date().timeIntervalSince(began) * 1000)
 
             switch outcome {
             case .done(let note):
                 setStage(jobID: jobID, index: index, state: .done, note: note)
                 appendLog(jobID: jobID, LogLine(level: .good, text: "\(stage.title): \(note)"))
+                Diagnostics.info(.pipeline, "stage done in \(took) ms: \(stage.title)", [note])
             case .skipped(let note):
                 setStage(jobID: jobID, index: index, state: .skipped, note: note)
                 appendLog(jobID: jobID, LogLine(level: .warn, text: "\(stage.title): \(note)"))
+                Diagnostics.warn(.pipeline, "stage skipped in \(took) ms: \(stage.title)", [note])
             case .blocked(let note):
                 setStage(jobID: jobID, index: index, state: .blocked, note: note)
                 appendLog(jobID: jobID, LogLine(level: .warn, text: "\(stage.title): blocked — \(note)"))
+                Diagnostics.warn(.pipeline, "stage BLOCKED after \(took) ms: \(stage.title)", [note])
                 blocked = "\(stage.title): \(note)"
             case .failed(let note):
                 setStage(jobID: jobID, index: index, state: .failed, note: note)
                 appendLog(jobID: jobID, LogLine(level: .bad, text: "\(stage.title): failed — \(note)"))
+                Diagnostics.error(.pipeline, "stage FAILED after \(took) ms: \(stage.title)", [note])
                 blocked = "\(stage.title): \(note)"
             }
         }
@@ -310,8 +398,60 @@ final class AppModel: ObservableObject {
         if let blocker {
             builds[jobIndex].log.append(LogLine(level: .warn, text: "Build stopped: \(blocker)"))
         }
+
+        let finished = builds[jobIndex]
+        Diagnostics.info(.pipeline, "Build \(finished.status.label.lowercased())")
+        if let blocker { Diagnostics.warn(.pipeline, "Build stopped: \(blocker)") }
+        for stage in finished.stages where stage.state != .done {
+            Diagnostics.debug(.pipeline, "  \(stage.state.rawValue): \(stage.title)",
+                              [stage.note ?? "(no note)"])
+        }
+        writeDiagnosticsReport(for: finished)
+
         saveBuilds()
         pruneBuilds()
+    }
+
+    /// Closes the streaming log and puts a header and a stage summary around it.
+    ///
+    /// The file already holds every event, written as they happened, so this reads it
+    /// back rather than rebuilding it from the bounded in-memory tail — a long build
+    /// has far more events than the tail keeps, and those are exactly the ones a
+    /// failure at the end needs.
+    private func writeDiagnosticsReport(for build: BuildJob) {
+        let url = diagnosticsURL(for: build.id)
+        Diagnostics.end()
+
+        var header = Diagnostics.environment()
+        header.insert("Game: \(build.gameName) (\(build.titleID.isEmpty ? "no title ID" : build.titleID))", at: 0)
+        header.append("Status: \(build.status.label)")
+        if let blocker = build.blocker { header.append("Stopped: \(blocker)") }
+        if let finished = build.finishedAt {
+            header.append("Duration: \(Int(finished.timeIntervalSince(build.startedAt))) s")
+        }
+
+        var footer = ["Stages:"]
+        for stage in build.stages {
+            footer.append("  [\(stage.state.rawValue)] \(stage.title)"
+                + (stage.note.map { " — \($0)" } ?? ""))
+        }
+
+        let events = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+        var lines: [String] = ["SwitchForge diagnostics", "======================", ""]
+        lines.append(contentsOf: header)
+        lines.append("")
+        lines.append("--- events ---")
+        lines.append(events.isEmpty ? "(no events were recorded)" : events)
+        lines.append("")
+        lines.append("--- summary ---")
+        lines.append(contentsOf: footer)
+
+        do {
+            try lines.joined(separator: "\n").write(to: url, atomically: true, encoding: .utf8)
+        } catch {
+            // A log that cannot be finished must not fail the build it describes.
+            lastError = "The detailed log could not be finished: \(error.localizedDescription)"
+        }
     }
 
     func cancelBuild() {
@@ -322,6 +462,8 @@ final class AppModel: ObservableObject {
             builds[index].status = .cancelled
             builds[index].finishedAt = Date()
             builds[index].log.append(LogLine(level: .warn, text: "Build cancelled."))
+            Diagnostics.warn(.pipeline, "Build cancelled by the user")
+            writeDiagnosticsReport(for: builds[index])
             saveBuilds()
         }
     }
@@ -331,6 +473,11 @@ final class AppModel: ObservableObject {
     func deleteBuild(_ build: BuildJob) {
         builds.removeAll { $0.id == build.id }
         if activeBuildID == build.id { activeBuildID = nil }
+        // The build's folder holds its detailed log and its output, so deleting the
+        // build deletes both rather than leaving gigabytes behind.
+        try? FileManager.default.removeItem(
+            at: layout.builds.appendingPathComponent(build.id.uuidString, isDirectory: true)
+        )
         saveBuilds()
     }
 

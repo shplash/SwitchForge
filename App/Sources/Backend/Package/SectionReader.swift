@@ -80,6 +80,16 @@ struct SectionReader {
         self.key = key
         self.ctrValue = ctrValue
         self.encryptionType = encryptionType
+
+        // The parameters, never the key: its length says which cipher it is for, and
+        // that is all a log may carry.
+        Diagnostics.debug(.crypto, "Section reader", [
+            "offset 0x\(String(sectionOffset, radix: 16))",
+            "length \(sectionLength)",
+            "encryption type \(encryptionType)",
+            "key \(key.count) byte(s), value not logged",
+            "ctr value 0x\(String(ctrValue, radix: 16))"
+        ])
     }
 
     /// `length` decrypted bytes starting `offset` bytes into the section.

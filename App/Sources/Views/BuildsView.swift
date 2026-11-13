@@ -140,6 +140,11 @@ struct BuildDetailView: View {
                 ShareLink(item: model.logText(for: build), preview: SharePreview("SwitchForge log")) {
                     Label("Export log", systemImage: "square.and.arrow.up")
                 }
+                NavigationLink {
+                    DiagnosticsView(buildID: build.id)
+                } label: {
+                    Label("Full diagnostics", systemImage: "doc.text.magnifyingglass")
+                }
                 if build.status == .running {
                     Button(role: .destructive) {
                         model.cancelBuild()
@@ -147,6 +152,8 @@ struct BuildDetailView: View {
                         Label("Cancel build", systemImage: "stop.circle")
                     }
                 }
+            } footer: {
+                Text("The summary above is written for reading. Full diagnostics is every offset, hash and decision in the order it happened, and is the file to send when something fails.")
             }
         }
     }

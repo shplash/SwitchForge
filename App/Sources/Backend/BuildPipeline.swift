@@ -68,11 +68,15 @@ struct BuildPipeline {
     private static func importStage(context: Context, report: Reporter) async -> StageOutcome {
         let folder = context.layout.folder(for: context.game)
         let files = PackageInspector.scan(folder: folder)
+        Diagnostics.info(.package, "Scanning \(files.count) file(s) in the game folder")
+        Diagnostics.debug(.io, "Game folder", [folder.path])
         guard !files.isEmpty else {
+            Diagnostics.error(.package, "No files are in the game's folder")
             return .failed("No files are in this game's folder. Import the game's packages again.")
         }
 
         let keys = loadKeys(context: context, report: report)
+        Diagnostics.debug(.keys, keys == nil ? "No prod.keys is available" : "prod.keys loaded")
 
         var scanned = 0
         var failed = 0
@@ -84,28 +88,39 @@ struct BuildPipeline {
         for file in files {
             totalSize += file.size
             let url = folder.appendingPathComponent(file.relativePath)
+            Diagnostics.info(.package, "Reading \(file.relativePath)",
+                             ["\(file.size) byte(s)", "kind \(file.kind.rawValue)"])
             do {
                 let scan = try await Task.detached(priority: .userInitiated) {
                     try PackageScanner.scan(url: url, keys: keys)
                 }.value
 
+                Diagnostics.info(.package, "\(file.relativePath): \(scan.summary)")
+                Diagnostics.debug(.package, scan.census)
                 report(LogLine(level: .good, text: "\(file.relativePath): \(scan.summary)"))
                 // The totals, so "the container was read" is never confused with
                 // "the headers decrypted".
                 report(LogLine(level: .info, text: "  \(scan.census)"))
                 for nca in scan.ncas {
                     guard let h = nca.header else { continue }
-                    report(LogLine(
-                        level: .info,
-                        text: "  \(nca.name): \(h.contentType.label), title \(String(format: "%016llx", h.programId)), "
-                            + "master key rev \(String(format: "%02x", h.masterKeyRevision)), "
-                            + "\(ByteText.string(Int64(nca.size)))"
-                    ))
+                    let line = "\(nca.name): \(h.contentType.label), "
+                        + "title \(String(format: "%016llx", h.programId)), "
+                        + "master key rev \(String(format: "%02x", h.masterKeyRevision)), "
+                        + "\(ByteText.string(Int64(nca.size)))"
+                    Diagnostics.info(.package, line, [
+                        "offset \(nca.absoluteOffset) size \(nca.size)",
+                        "rights id \(h.hasRightsId ? "present" : "none")",
+                        "key area index \(h.keyAreaEncryptionKeyIndex)",
+                        "sections \(h.enabledSections.map { "\($0.index)@0x\(String($0.offset, radix: 16))+0x\(String($0.length, radix: 16))" }.joined(separator: " "))"
+                    ])
+                    report(LogLine(level: .info, text: "  \(line)"))
                 }
                 // Every entry a header was tried on that did not produce an NCA,
                 // including ones not named `.nca`: the name is never the reason a
                 // candidate is accepted or rejected.
                 for member in scan.failedCandidates {
+                    Diagnostics.warn(.package, "\(member.name): header not read",
+                                     [member.headerError ?? "unknown reason"])
                     report(LogLine(
                         level: .warn,
                         text: "  \(member.name): header not read — \(member.headerError ?? "unknown reason")"
@@ -115,6 +130,8 @@ struct BuildPipeline {
                 // never read at all, and saying so is different from a failed
                 // decryption.
                 for member in scan.invalidBounds {
+                    Diagnostics.warn(.package, "\(member.name): skipped, its range is outside the container",
+                                     [member.boundsProblem ?? "unknown"])
                     report(LogLine(
                         level: .warn,
                         text: "  \(member.name): skipped — \(member.boundsProblem ?? "its range is outside the container")"
@@ -125,6 +142,8 @@ struct BuildPipeline {
                 // summary rather than repeated once per member.
                 if keys != nil {
                     for member in scan.skipped {
+                        Diagnostics.debug(.package, "\(member.name): not an NCA candidate",
+                                          [member.headerError ?? "too short"])
                         report(LogLine(
                             level: .info,
                             text: "  \(member.name): not an NCA candidate — \(member.headerError ?? "too short")"
@@ -138,6 +157,7 @@ struct BuildPipeline {
                 if let tid = scan.titleID { titleIDs.append(tid) }
             } catch {
                 failed += 1
+                Diagnostics.error(.package, "\(file.relativePath) could not be read", error)
                 report(LogLine(level: .bad, text: "\(file.relativePath): \(error.localizedDescription)"))
             }
         }
@@ -147,7 +167,12 @@ struct BuildPipeline {
         // while, and running out mid-build is far worse than refusing to start.
         let available = DeviceStorage.available(at: context.layout.root)
         let needed = totalSize * 2 + 10 * 1_000_000_000
+        Diagnostics.info(.io, "Space: \(available) available, \(needed) wanted", [
+            "packages \(totalSize) byte(s)",
+            "rule: twice the packages plus 10 GB"
+        ])
         if available < needed {
+            Diagnostics.error(.io, "Not enough free space to start")
             return .blocked(
                 "\(scanned) package\(scanned == 1 ? "" : "s") read, \(ByteText.string(totalSize)) in total, "
                     + "but this build needs about \(ByteText.string(needed)) free and the device has "
@@ -295,11 +320,21 @@ struct BuildPipeline {
     /// game's shaders were compiled.
     private static func metalStage(context: Context, report: Reporter) async -> StageOutcome {
         let settings = MetalCompileSettings()
+        Diagnostics.info(.metal, "Compiling the built-in MSL self-test")
         do {
             let result = try await Task.detached(priority: .userInitiated) {
                 try MetalCompiler.compile(source: MetalCompiler.selfTestSource, settings: settings)
             }.value
 
+            Diagnostics.info(.metal, "Metal compilation succeeded", [
+                "device \(result.deviceName)",
+                "MSL \(result.languageVersion)",
+                "source \(result.sourceBytes) byte(s)",
+                "took \(String(format: "%.1f", result.durationMilliseconds)) ms",
+                "functions \(result.functionNames.joined(separator: ", "))",
+                "pipeline built \(result.computePipelineBuilt)",
+                result.pipelineNote
+            ])
             report(LogLine(level: .good, text: "Metal device: \(result.deviceName), MSL \(result.languageVersion)."))
             report(LogLine(level: .info,
                            text: "Compiled \(result.sourceBytes) bytes in \(String(format: "%.1f", result.durationMilliseconds)) ms; "
@@ -311,6 +346,7 @@ struct BuildPipeline {
                 + "\(String(format: "%.1f", result.durationMilliseconds)) ms. "
                 + "This was the built-in self-test program, not a game's shader.")
         } catch {
+            Diagnostics.error(.metal, "Metal compilation failed", error)
             return .failed(error.localizedDescription)
         }
     }
@@ -443,14 +479,17 @@ struct BuildPipeline {
     /// the phone has 8 GB shared with everything else.
     private static func romfsStage(context: Context, report: Reporter) async -> StageOutcome {
         guard let keys = loadKeys(context: context, report: report) else {
+            Diagnostics.error(.keys, "RomFS needs prod.keys and none could be loaded")
             return .blocked(
                 "No usable prod.keys is stored, so no NCA can be decrypted. Import your own key file in Settings."
             )
         }
+        Diagnostics.debug(.keys, "prod.keys loaded for the RomFS stage")
 
         let folder = context.layout.folder(for: context.game)
         let files = PackageInspector.scan(folder: folder)
         guard !files.isEmpty else {
+            Diagnostics.error(.package, "No files are in the game's folder")
             return .failed("No files are in this game's folder. Import the game's packages again.")
         }
 
@@ -460,7 +499,12 @@ struct BuildPipeline {
             let url = folder.appendingPathComponent(file.relativePath)
             guard let scan = try? await Task.detached(priority: .userInitiated, operation: {
                 try PackageScanner.scan(url: url, keys: keys)
-            }).value else { continue }
+            }).value else {
+                Diagnostics.warn(.package, "\(file.relativePath) could not be scanned")
+                continue
+            }
+            Diagnostics.info(.package, "\(file.relativePath): \(scan.ncas.count) NCA(s), "
+                + "program \(scan.programNCA?.name ?? "none")")
             if let member = scan.programNCA { found = (url, scan, member); break }
             if !scan.ncas.isEmpty { containersWithoutProgram.append(file.relativePath) }
         }
@@ -470,20 +514,32 @@ struct BuildPipeline {
             // none held a Program NCA, which is what an update-only folder looks
             // like.
             if !containersWithoutProgram.isEmpty {
+                Diagnostics.error(.package, "Containers read but no Program NCA in any",
+                                  containersWithoutProgram)
                 return .blocked(
                     "The \(containersWithoutProgram.count) package(s) read hold no Program NCA "
                         + "(\(containersWithoutProgram.joined(separator: ", "))). Import the base game's "
                         + "package: an update or a DLC on its own carries no game data."
                 )
             }
+            Diagnostics.error(.package, "No package holds a Program NCA")
             return .blocked(
                 "No package in this game's folder holds a Program NCA, so there is no game data to extract. "
                     + "Import the base game's package: an update or a DLC on its own has no Program NCA."
             )
         }
         guard let header = found.member.header else {
+            Diagnostics.error(.crypto, "The Program NCA's header could not be read")
             return .failed("The Program NCA's header could not be read, so its sections cannot be located.")
         }
+        Diagnostics.info(.crypto, "Program NCA chosen: \(found.member.name)", [
+            "container \(found.url.lastPathComponent)",
+            "offset \(found.member.absoluteOffset) size \(found.member.size)",
+            "title \(String(format: "%016llx", header.programId))",
+            "master key rev \(String(format: "%02x", header.masterKeyRevision))",
+            "key area index \(header.keyAreaEncryptionKeyIndex)",
+            "rights id \(header.hasRightsId ? "present" : "none")"
+        ])
 
         let extractFolder = context.layout.builds
             .appendingPathComponent(context.jobID.uuidString, isDirectory: true)
@@ -518,14 +574,34 @@ struct BuildPipeline {
             }.value
 
             for step in result.steps {
+                Diagnostics.info(.romfs, "\(step.title): \(step.detail)")
                 report(LogLine(level: .good, text: "\(step.title): \(step.detail)"))
             }
+            Diagnostics.info(.romfs, "RomFS extraction finished", [
+                "section \(result.sectionIndex)",
+                "cipher \(result.cipher) (declared \(result.declaredEncryption))",
+                "key \(result.keyLabel)",
+                "files \(result.files.count)",
+                "bytes \(result.totalBytes)",
+                "IVFC blocks \(result.ivfcBlocksVerified), bytes \(result.ivfcBytesVerified)",
+                "written \(result.extractedFiles), reused \(result.reusedFiles)",
+                "manifest \(result.manifestPath)"
+            ])
             for file in result.files.prefix(40) {
                 report(LogLine(
                     level: .info,
                     text: "  RomFS/\(file.path) — \(ByteText.string(Int64(file.bytes))), "
                         + "SHA-256 \(file.sha256.prefix(16))…"
                 ))
+            }
+            // Every file in the detailed log, not just the first forty: a read-back
+            // failure names a path, and the path has to be findable.
+            for (index, file) in result.files.enumerated() {
+                Diagnostics.recorder?.recordSampled(
+                    .romfs, .trace,
+                    "RomFS/\(file.path) \(file.bytes) byte(s) sha256 \(file.sha256)",
+                    index: index
+                )
             }
             if result.files.count > 40 {
                 report(LogLine(level: .info, text: "  … and \(result.files.count - 40) more file(s)"))
@@ -552,14 +628,19 @@ struct BuildPipeline {
         } catch let error as RomFSExtractor.Error {
             // A cancellation is reported as a failure with its own wording: what was
             // written is kept and the next run resumes from it.
+            Diagnostics.error(.romfs, "RomFS extraction failed", error)
             return .failed(error.localizedDescription)
         } catch let error as IVFC.Error {
+            Diagnostics.error(.ivfc, "The RomFS section did not verify", error)
             return .failed("The RomFS section did not verify: \(error.localizedDescription)")
         } catch let error as RomFS.Error {
+            Diagnostics.error(.romfs, "The RomFS filesystem is not usable", error)
             return .failed("The RomFS filesystem is not usable: \(error.localizedDescription)")
         } catch let error as SectionReader.Error {
+            Diagnostics.error(.crypto, "The RomFS section could not be read", error)
             return .failed("The RomFS section could not be read: \(error.localizedDescription)")
         } catch let error as NCADecryptor.Error {
+            Diagnostics.error(.crypto, "The RomFS section key could not be derived", error)
             switch error {
             case .missingKeys:
                 return .blocked(error.localizedDescription)
@@ -627,18 +708,28 @@ struct BuildPipeline {
         do {
             extraction = try RomFSExtractor.loadManifest(at: romfs)
         } catch {
+            Diagnostics.error(.archive, "No verified RomFS extraction to image", error, [romfs.path])
             return .blocked(
                 "There is no verified RomFS extraction to archive. Run the game-data stage first: "
                     + "the archive is written from its manifest, so a half-extracted folder cannot become "
                     + "an archive. \(error.localizedDescription)"
             )
         }
+        Diagnostics.info(.archive, "Imaging from the extraction manifest", [
+            "files \(extraction.files.count)",
+            "bytes \(extraction.totalBytes)",
+            "identity \(extraction.identity)",
+            "section \(extraction.sectionIndex) at \(extraction.sectionOffset) length \(extraction.sectionLength)",
+            "cipher \(extraction.cipher)"
+        ])
 
         // The archive is the same bytes as the extraction, so it needs that much free
         // space beside it, plus the index.
         let needed = Int64(extraction.totalBytes) + 64 * 1_000_000
         let available = DeviceStorage.available(at: context.layout.root)
+        Diagnostics.info(.io, "Image space: \(available) available, \(needed) wanted")
         if available < needed {
+            Diagnostics.error(.io, "Not enough free space to write the image")
             return .blocked(
                 "The archive needs about \(ByteText.string(needed)) free beside the extracted game data "
                     + "and the device has \(ByteText.string(available)). Free space and try again."
@@ -663,8 +754,18 @@ struct BuildPipeline {
                 try GameDataArchive.write(romFS: romfs, extraction: extraction, output: output)
             }.value
             for step in result.steps {
+                Diagnostics.info(.archive, "\(step.title): \(step.detail)")
                 report(LogLine(level: .good, text: "\(step.title): \(step.detail)"))
             }
+            Diagnostics.info(.archive, "Image finished", [
+                "files \(result.fileCount), entries \(result.entryCount)",
+                "bytes \(result.totalBytes), image \(result.imageBytes), index \(result.indexBytes)",
+                "verified \(result.verifiedBytes)",
+                "identity \(result.identity)",
+                "path \(result.imagePath)",
+                "manifest \(result.manifestPath)",
+                "reused \(result.alreadyComplete)"
+            ])
             if result.alreadyComplete {
                 return .done(
                     "The game data image was already written and verified: \(result.fileCount) file(s), "
@@ -680,8 +781,10 @@ struct BuildPipeline {
                     + "identity is \(result.identity); it is at \(result.imagePath)."
             )
         } catch let error as GameDataArchive.Error {
+            Diagnostics.error(.archive, "Writing the image failed", error)
             return .failed(error.localizedDescription)
         } catch {
+            Diagnostics.error(.archive, "Writing the image failed", error)
             return .failed("Imaging failed: \(error.localizedDescription)")
         }
     }
