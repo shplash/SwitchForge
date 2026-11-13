@@ -271,10 +271,19 @@ final class MachOWriterTests: XCTestCase {
     /// The same rewrite applied twice, which is what a later stage does when it adds a
     /// second thing to an executable it has already changed. Each pass has to keep the
     /// order the previous one established.
+    ///
+    /// Both passes add one segment and one section: the fixture reserves 0x400 bytes of
+    /// header padding, so a pair of larger plans would run out of room for the second
+    /// pass's commands and fail for a reason this test is not about.
     func testRewritingAnAlreadyRewrittenExecutableKeepsTheOrder() throws {
-        let first = try appendTo(SyntheticMachO.build())
+        let start = SyntheticMachO.build()
+        let first = try MachOWriter.append(
+            [.executable("__DMPA", sections: [MachOWriter.SectionPlan(name: "__dmpax", bytes: Self.marker)])],
+            to: start.bytes,
+            fileLength: start.fileLength
+        )
         let second = try MachOWriter.append(
-            [.writable("__DMPOCZ", sections: [MachOWriter.SectionPlan(name: "__img2", bytes: [0x09])])],
+            [.writable("__DMPB", sections: [MachOWriter.SectionPlan(name: "__dmpbx", bytes: [0x09])])],
             to: first.bytes,
             fileLength: UInt64(first.bytes.count)
         )
@@ -284,8 +293,9 @@ final class MachOWriterTests: XCTestCase {
             if b.fileSize != 0 { XCTAssertGreaterThanOrEqual(b.fileOffset, a.fileOffset, "\(a.name) then \(b.name)") }
             XCTAssertGreaterThanOrEqual(b.vmAddress, a.vmAddress, "\(a.name) then \(b.name)")
         }
-        XCTAssertNotNil(second.image.section(Self.textSegment, "__dmpocx0"), "the first pass's sections survive")
-        XCTAssertNotNil(second.image.section("__DMPOCZ", "__img2"))
+        XCTAssertNotNil(second.image.section("__DMPA", "__dmpax"), "the first pass's section survives")
+        XCTAssertNotNil(second.image.section("__DMPB", "__dmpbx"))
+        XCTAssertNoThrow(try MachO.validate(second.image, fileLength: UInt64(second.bytes.count)))
     }
 
     /// `__LINKEDIT`'s bytes are carried across the move unchanged, and the load
