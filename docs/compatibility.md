@@ -147,8 +147,10 @@ RomFS extraction is the newest stage, so its state is spelled out:
 What it does not do: merge an update. An update's RomFS is a BKTR patch, with a
 relocation table and per-subsection counters, and it is refused by name rather
 than half-read. So RomFS output today is the base game's data only. It also refuses
-an image holding two paths that differ only in case: the RomFS is case-sensitive and
-iOS's volume is not, so those would be one file on the device.
+an image holding two paths that differ only in case: the RomFS is case-sensitive, and
+whether the destination volume is depends on how it was formatted — APFS can be either.
+Writing both would silently lose one file on a case-insensitive volume, so the pair is
+refused instead. That refusal is a recorded limitation, not a solved case.
 
 It also does not carry a directory that holds no files. The extraction manifest lists
 files, so an empty directory in the RomFS metadata is dropped and never reaches the
@@ -228,17 +230,28 @@ not need a game, and its state is worth spelling out the same way:
   new segments and all three sections must be listed, the four original segments
   must still be there, `LC_CODE_SIGNATURE` must be gone, and the seven marker bytes
   must be at the offset `otool` reports for `__dmpocx0`.
-- **Signs, and the layout that once failed is fixed and proven in CI.** The first
-  layout put the appended segments after `__LINKEDIT`; `codesign` accepted the rewrite
-  and `codesign --verify --deep --strict` then refused it with `main executable failed
-  strict validation`, while the unrewritten app IPA signed by the same step in the
-  same run passed. The writer now opens the gap before `__LINKEDIT` and moves it after
-  the new segments, patching every load-command offset into it, and CI now reports
-  `valid on disk` / `satisfies its Designated Requirement` for the rewritten
-  executable. [docs/executable-generation.md](executable-generation.md) has the
-  measurement and the change.
+- **Signs, and the signer's check passes — which turned out not to be enough.** The
+  first layout put the appended segments after `__LINKEDIT`; `codesign` accepted the
+  rewrite and `codesign --verify --deep --strict` then refused it with `main executable
+  failed strict validation`. The writer then opened the gap before `__LINKEDIT` and moved
+  it after the new segments, patching every load-command offset into it, and CI reported
+  `valid on disk` / `satisfies its Designated Requirement`. **A device still refused
+  that build**, at `dlopen`, with `segment '__LINKEDIT' file offset out of order`: dyld
+  requires the load commands to list the segments in the same order as their file
+  offsets and their addresses, and the new segment commands had been appended *after*
+  `__LINKEDIT`'s while their bytes sat before it.
+- **That order is now enforced twice.** `MachO.validate` refuses a segment listed after
+  one at a higher file offset or address, so the writer cannot emit that shape and the
+  independent parser rejects it; and the packaging step checks the **signed** artifact's
+  own `otool -l` output, so the guarantee does not rest on this project's parser. Both
+  orders are checked because dyld compares both in one loop, and moving a segment in the
+  file without moving its address trades one refusal for the other.
+  [docs/executable-generation.md](executable-generation.md) has the measurement, the
+  dyld source and the change.
 - **Not device-tested.** The separate `machotest` IPA carries the same rewritten
-  executable and is built and signed by CI, but nothing has yet confirmed that iOS
+  executable and is built and signed by CI. It has been sideloaded **once**, and dyld
+  refused that build for the ordering above, before `getsectiondata` could run. No build
+  carrying the fix has been tried on a device, so nothing has yet confirmed that iOS
   launches a rewritten executable or that `getsectiondata` returns the marker.
   Settings › Executable runs that check, and it reports plainly when the running build
   has no such section, which is the ordinary IPA's case.

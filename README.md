@@ -56,8 +56,11 @@ to a bug report.
 - **No IPA for a game yet.** The steps after the game-data image do not exist.
 - **The executable gate is unproven.** Whether iOS will load an app whose executable was
   extended after signing decides whether the product can exist. A test app,
-  `SwitchForge-machotest`, is built for exactly that check and **has never been
-  sideloaded**.
+  `SwitchForge-machotest`, is built for exactly that check. It has been sideloaded once,
+  and dyld refused the executable with `segment '__LINKEDIT' file offset out of order` —
+  the load commands listed the segments in a different order from their bytes in the
+  file. That is fixed in the writer and now enforced by the validator; a build carrying
+  the fix has not been tried on a device yet.
 - **One title, one device.** No update, DLC, XCI, NSZ or XCZ has been through the whole
   extraction half.
 - **Merging an update is not implemented.** An update's RomFS is a patch over the base

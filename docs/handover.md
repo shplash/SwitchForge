@@ -421,11 +421,68 @@ gap the new segments occupy and patching every load command that points into it;
 `otool` and `codesign --verify --deep --strict` both accept the result
 (`valid on disk`, `satisfies its Designated Requirement`).
 
+### The order rule that nothing checked, and the device found
+
+`codesign` accepted the layout above, and dyld still refused it on the phone with
+`segment '__LINKEDIT' file offset out of order`. Both are true at once because they
+check different things, and this project checked only the first.
+
+`dyld3::UnsafeHeader::validSemanticsSegments` (Apple's `dyld`, `mach_o/UnsafeHeader.cpp`)
+walks the `LC_SEGMENT_64` commands **in load-command order** and compares each with the
+one before it:
+
+    if ( (b.file.start < a.file.start) && (b.file.start != b.file.end) )
+        return Error("segment '%s' file offset out of order", a.name.c_str());
+    if ( b.vm.start < a.vm.start ) return Error("segment '%s' vm address out of order", ...);
+
+Note which segment it names: the **earlier** one. So the message named `__LINKEDIT`
+while the segment actually in the wrong place was the one listed after it. The writer
+put the new content in a gap before `__LINKEDIT` — right, because the signer extends
+`__LINKEDIT` to the end of the file — and then appended the new segment commands at the
+end of the list. In load-command order that reads as `__LINKEDIT` at the higher file
+offset, followed by segments at lower ones. Their ranges do not overlap, so an overlap
+check passes them; a gap between ranges is legal, being out of order is not.
+
+The CI numbers that show it, from the build the user installed:
+
+| Segment | Listed | File range | Memory range |
+|---|---|---|---|
+| `__DATA` | 4th | 966656 + 16384 | 0x1000ec000 |
+| `__LINKEDIT` | 5th | 1032192 + 1161912 | 0x1000f8000 |
+| `__DMPOCT` | 6th | **983040** + 32768 | 0x100314000 |
+| `__DMPOCW` | 7th | **1015808** + 16384 | 0x10031c000 |
+
+Both appended offsets are below `__LINKEDIT`'s while being listed after it, which is
+the refusal exactly.
+
+**The fix** is in `MachOWriter`: the new segments' commands are written **before**
+`__LINKEDIT`'s, and `__LINKEDIT`'s `vmaddr` moves up with its bytes. Moving only the
+file offset would have traded this refusal for the address one, because dyld applies
+both comparisons in the same loop. `MachO.validate` now enforces both orders too, so the
+independent parser refuses what dyld refuses instead of accepting it — which is why the
+writer can no longer produce this shape, and why the existing unit tests would catch a
+regression. CI additionally reads the **signed** artifact's `otool -l` output with
+`awk` and refuses a build whose segment order is not ascending, so the check does not
+rest on this project's own code.
+
+**Evidence level:** in source, unit-tested, reference-checked against Apple's dyld
+source. **Not device-tested**: no build carrying this fix has been sideloaded.
+
 What is not proven: that iOS loads such an executable and that
 `getsectiondata("__DMPOCT", "__dmpocx0")` returns those bytes on the device.
 `SwitchForge-machotest.ipa` exists for exactly that run, and Settings › Executable
-performs the check. **Nobody has sideloaded it.** Until someone does, the gate stays
-closed.
+performs the check.
+
+**It has now been sideloaded once, and dyld refused it.** The build the user installed
+in LiveContainer failed before the check could run:
+
+    dlopen(.../SwitchForge, 0x0109):
+    tried: '.../SwitchForge' (segment '__LINKEDIT' file offset out of order)
+
+So the gate is **closed, and it failed for a reason nobody here had checked for**. The
+cause, the fix and the evidence are in "The gate, and why nothing else matters first"
+below. Until a build carrying that fix is sideloaded and reports the marker, the gate
+stays closed.
 
 The structural problem, recorded in full in
 [executable-generation.md](executable-generation.md): upstream's `loader.c` looks up
@@ -553,6 +610,10 @@ here rather than deleted, so nobody re-derives them from a fragment:
   "Stopping a build, and what used to be wrong".
 - **"`PackageScanner.swift:122` can crash on a force-unwrap."** Incorrect: `ncas` is
   filtered to entries whose header decrypted, so it cannot be nil there.
+- **"`codesign --verify --deep --strict` accepting the rewrite means it will load."**
+  Disproved on a phone: the same build signed and verified in CI, and dyld refused it
+  with `segment '__LINKEDIT' file offset out of order`. The signer and dyld check
+  different things. See "The order rule that nothing checked".
 
 What has *not* been superseded, and must not be read as if it had: no host has
 mounted the image, `getsectiondata` has never been exercised on a device, no game
@@ -563,8 +624,9 @@ exists at all.
 
 - **A host mounting the image.** No nxnative host has read a SwitchForge image, and
   the host's own C loader has never been compiled against one.
-- **`getsectiondata` on a device.** `SwitchForge-machotest.ipa` has never been
-  sideloaded, so the executable gate is untested.
+- **`getsectiondata` on a device.** `SwitchForge-machotest.ipa` has been sideloaded
+  once, and dyld refused the executable before the check could run; the fix for that
+  refusal has not been through a device. The executable gate is still untested.
 - **Any stage after the image.** No module rewriting, no shader extraction or
   translation, no game executable, no IPA for a game.
 - **A re-run of Core Keeper against the selection fix.** The cause is diagnosed from the
@@ -576,8 +638,10 @@ exists at all.
 
 The gate is one question: will iOS load an app whose executable was extended after
 signing, and will `getsectiondata("__DMPOCT", "__dmpocx0")` return the bytes written
-there? CI already proves the file is structurally valid — `otool` and
-`codesign --verify --deep --strict` both accept it. Only a device can prove it loads.
+there? CI proves the file is structurally valid — `otool` reads it and
+`codesign --verify --deep --strict` accepts it — but that is **not** enough: a build
+that satisfied both was still refused by dyld on the phone. Only a device proves it
+loads.
 
 Everything needed is built by CI, so no Mac is involved:
 
@@ -602,8 +666,14 @@ the product is possible. Failure is equally useful: it says the game's code has 
 in a reserved region inside `__TEXT` at template-build time instead, which changes the
 template and nothing else in the pipeline.
 
-**Status: not run.** Nobody has sideloaded it. Until someone reports back, the gate is
-closed and nothing in this file should be read as saying otherwise.
+**Status: run once, and it failed before the check.** The first sideload died at
+`dlopen` with `segment '__LINKEDIT' file offset out of order`, which is dyld refusing the
+segment order — see "The order rule that nothing checked". The writer is fixed and the
+validator now enforces the rule, but **no build carrying that fix has been tried**. If a
+new build reports the same message, the fix did not work and the next step is the
+reserved-region template; if it launches and reports the marker, the gate is open. Until
+someone reports back, the gate is closed and nothing in this file should be read as
+saying otherwise.
 
 ## Rules for whoever continues
 

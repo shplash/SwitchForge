@@ -229,9 +229,10 @@ section limit on exactly the games upstream had to work around.
 | A Mach-O can be parsed and structurally validated | **Built and unit-tested** |
 | A Mach-O can be extended without moving its sections | **Built, unit-tested, and run on the real app executable in CI**. Only `__LINKEDIT` moves, and the offsets into it are patched |
 | Load-command space can be reserved at template build time | **Solved without reservation**: the writer measures the linker's own padding and refuses when it is short. The real template will need `-Wl,-headerpad_max_install_names` or an explicit pad |
-| The signer can still sign the result | **Fixed and passing in CI.** The first layout was signed but refused by `codesign --verify --deep --strict` (`main executable failed strict validation`); the writer now keeps `__LINKEDIT` last in the file and CI reports `valid on disk` / `satisfies its Designated Requirement` |
+| The signer can still sign the result | **Passing in CI.** The first layout was signed but refused by `codesign --verify --deep --strict` (`main executable failed strict validation`); the writer now keeps `__LINKEDIT` last in the file and CI reports `valid on disk` / `satisfies its Designated Requirement` |
+| The load commands list the segments in file and address order | **Built and enforced.** dyld refused a real build with `segment '__LINKEDIT' file offset out of order`; `MachOWriter` now writes `__LINKEDIT`'s command last and moves its `vmaddr` with its bytes, `MachO.validate` refuses a bad order, and CI checks the signed artifact's own `otool -l` output |
 | `getsectiondata` can find a section in an appended segment | **Built**; needs one sideloaded run |
-| iOS accepts a bundle whose executable was rewritten after linking | **Unverified**: no sideloader has loaded one |
+| iOS accepts a bundle whose executable was rewritten after linking | **Tried once and refused by dyld** on the segment order, before the check could run. Fixed in the writer; **not yet re-run on a device** |
 | Section and segment names fit 16 bytes | A hard limit `gen_embed.py` asserts, and `MachO` enforces it |
 | The whole thing is legal to distribute | Yes: no Apple SDK, no Apple binaries, no game data ships. The template is built from MIT-licensed host sources by the project's own CI |
 
@@ -311,6 +312,79 @@ overlap.
 
 One consequence of this failure is already fixed: the packaging step used to sit
 before the upload, so a failing experiment meant no IPA was published at all. The app
+IPA is now attached first, and the experiment's failure is reported after it.
+
+### The second failure: the order dyld requires
+
+Keeping `__LINKEDIT` last in the file made `codesign` happy, and the build still would
+not load. Sideloaded in LiveContainer, it died at `dlopen`:
+
+    segment '__LINKEDIT' file offset out of order
+
+That is `dyld3::UnsafeHeader::validSemanticsSegments` (`mach_o/UnsafeHeader.cpp`), which
+walks the `LC_SEGMENT_64` commands **in load-command order** and compares each with the
+one before it:
+
+    for (int i=1; i < ranges.count()-1; ++i) {
+        const SegRange& a = ranges[i-1];
+        const SegRange& b = ranges[i];
+        if ( (b.file.start < a.file.start) && (b.file.start != b.file.end) )
+            return Error("segment '%s' file offset out of order", a.name.c_str());
+        if ( b.vm.start < a.vm.start ) return Error("segment '%s' vm address out of order", ...);
+    }
+
+The error names the **earlier** segment, so `__LINKEDIT` being named means a segment
+listed *after* it was lower in the file. That is exactly what the writer produced: the
+new content went into the gap before `__LINKEDIT` — correct, for the signer — but the
+new segment commands were appended at the end of the list. Measured on the real
+artifact, in load-command order:
+
+| Segment | File offset | Address |
+|---|---|---|
+| `__DATA` | 966656 | 0x1000ec000 |
+| `__LINKEDIT` | 1032192 | 0x1000f8000 |
+| `__DMPOCT` | **983040** | 0x100314000 |
+| `__DMPOCW` | **1015808** | 0x10031c000 |
+
+Both appended offsets are below `__LINKEDIT`'s, so dyld stopped there. The ranges do not
+overlap, so the overlap rule — the only ordering rule this project had — passed them. A
+gap between segment ranges is legal; being out of order is not.
+
+`codesign --verify --deep --strict` had accepted the same file. **The signer and dyld
+check different things, and a green signature check says nothing about whether the
+image will load.** That is the generalisable lesson, and it is why the new checks are in
+the validator and in the packaging step rather than only in a test.
+
+**The fix.** Two changes, because dyld checks two things in one loop:
+
+- `MachOWriter` holds `__LINKEDIT`'s segment command back and writes it **after** the
+  new segments' commands, so the list ends where the file does.
+- `__LINKEDIT`'s `vmaddr` moves up with its bytes, above the appended segments. Moving
+  only the file offset would have traded the file-order refusal for the address one.
+
+**The checks that now make this class impossible to ship.**
+
+- `MachO.validate` gained `checkSegmentOrder`: the segments must appear in the load
+  commands in ascending file-offset order (empty file ranges exempt, as `__PAGEZERO` is)
+  and ascending address order. The writer validates its own output through it, so it
+  cannot produce this shape again, and the independent parser refuses what dyld refuses
+  instead of accepting it.
+- `MachOTests` states the rule directly on a hand-built image, with the ranges chosen so
+  that they do not overlap — an overlap check alone passes them — and asserts the error
+  names the same segment dyld would name.
+- `MachOWriterTests` asserts the rewritten executable's segments ascend in both orders,
+  that the appended segments are listed *before* `__LINKEDIT`, and that a second rewrite
+  keeps the order.
+- The packaging step reads the **signed** artifact's `otool -l` output with `awk` and
+  fails the build if any segment is listed after one at a higher offset or address. That
+  check does not use this project's parser at all.
+
+**Evidence level:** in source, unit-tested, reference-checked against Apple's dyld
+source, CI-tested. **Not device-tested**: no build carrying this fix has been
+sideloaded, so whether iOS then loads it is still open.
+
+One consequence of this failure is already fixed: the packaging step used to sit
+before the upload, so a failing experiment meant no IPA was published at all. The app
 IPA is now attached first, and the experiment's failure is reported after it. An open
 research question costs the user a device test, not the build.
 
@@ -325,6 +399,9 @@ header, every load command, every `LC_SEGMENT_64` with its `section_64` records,
 - `ncmds` matches what is actually there;
 - every segment is page aligned and inside the file;
 - no two segments overlap in the file or in memory;
+- **the segments are listed in the load commands in ascending file-offset and address
+  order**, which is the rule dyld enforces and the one this project had no check for
+  until a device found it; an empty file range is exempt, as `__PAGEZERO` is;
 - every section's `segname` **is** its containing segment's name — the rule this
   document got wrong once;
 - every section lies inside its segment, in both the file and memory, and honours
