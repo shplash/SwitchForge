@@ -287,6 +287,13 @@ finished. Each file's bytes are also inflated and compared with the source in th
 which is what caught the writer's first draft streaming data and then writing the local
 header over its start.
 
+**Nothing here loads the archive.** The end record is found in the last 64 KB, the central
+directory is read alone, and one entry's bytes are read from their own offset — so listing
+an IPA costs its directory, not its size, and checking one file costs that file. The
+deflater is a class rather than a struct for a related reason: a struct cannot declare a
+deinitializer, so it could not have released the `compression_stream` that `stream()`
+abandons whenever it decides a file is not worth compressing.
+
 **What it does not do:** sign the bundle. Signing is the sideloader's step — CI does it
 with `codesign` before zipping, and AltStore or SideStore signs on the way in.
 
