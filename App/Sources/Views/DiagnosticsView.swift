@@ -15,13 +15,11 @@ struct DiagnosticsView: View {
     let buildID: UUID
 
     @State private var text: String = "Reading the log…"
-    @State private var shown = false
     @State private var filter: Filter = .everything
 
     enum Filter: String, CaseIterable, Identifiable {
         case everything = "Everything"
         case problems = "Problems only"
-        case trace = "Trace"
 
         var id: String { rawValue }
     }
@@ -71,26 +69,31 @@ struct DiagnosticsView: View {
                 .split(separator: "\n", omittingEmptySubsequences: false)
                 .filter { line in
                     let s = String(line)
-                    // Keep the header (before the events) and anything that is not a
-                    // plain trace or debug line.
+                    // Keep the header, which is before the events, and anything that
+                    // is not a plain trace or debug line.
                     if !s.hasPrefix("20") { return true }
                     return s.contains(" WARN ") || s.contains(" ERROR")
                 }
                 .joined(separator: "\n")
-        case .trace:
-            return text
         }
     }
 
+    /// Reads the log off the main actor: a 64 MB file must not be read on the
+    /// thread that draws the screen.
     private func load() async {
         guard let build else {
             text = "This build is no longer in the history."
             return
         }
-        let generated = await Task.detached(priority: .userInitiated) { [model, build] in
-            model.diagnosticsText(for: build)
+        let url = model.diagnosticsURL(for: build.id)
+        let recorded = await Task.detached(priority: .userInitiated) {
+            try? String(contentsOf: url, encoding: .utf8)
         }.value
-        text = generated
-        shown = true
+        if let recorded {
+            text = recorded
+        } else {
+            // A build that has not written anything yet, or one whose file is gone.
+            text = Diagnostics.report(title: build.gameName, header: Diagnostics.environment())
+        }
     }
 }

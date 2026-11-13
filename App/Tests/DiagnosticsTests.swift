@@ -160,7 +160,8 @@ final class DiagnosticsTests: XCTestCase {
     }
 
     func testAnEmptyDumpSaysEmpty() {
-        let lines = Diagnostics.hex([][...], label: "nothing")
+        let empty: [UInt8] = []
+        let lines = Diagnostics.hex(empty[...], label: "nothing")
         XCTAssertEqual(lines, ["nothing: (empty)"])
     }
 

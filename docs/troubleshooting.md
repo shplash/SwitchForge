@@ -68,17 +68,53 @@ workflow's `concurrency` group, so every later run sits queued behind it and
 never starts — the queue looks like a capacity problem and is not one.
 
 The concurrency group names in `.github/workflows/` are versioned
-(`switchforge-ipa-v3`) for exactly this: a new run joins a group the orphan does
+(`switchforge-ipa-v5`) for exactly this: a new run joins a group the orphan does
 not own and starts at once. If it happens again, bump the suffix in a commit.
 GitHub reaps orphaned jobs on its own eventually, but "eventually" is not a
 schedule to wait on.
 
 ## Reporting a bug
 
+A build produces two different logs, and they are for different readers:
+
+- **The build screen's log** is the summary: one line per step. It is what you
+  watch while a build runs.
+- **Full diagnostics** (Builds → a build → Full diagnostics) is everything: every
+  offset, hash, key *label* and refusal, in the order it happened, written to
+  `Documents/SwitchForge/Builds/<build id>/diagnostics.log` as it happens. It is
+  the file to send when something fails, and it is the only witness a failure on a
+  phone has — there is no debugger behind it.
+
+What it holds, and why each part is there:
+
+- **The header**: app version, iOS version, hardware model (`iPhone16,1` and so
+  on), core count, memory, free space. A failure on an A17 Pro and a failure on an
+  A14 are different bugs, and without this line a log cannot be read.
+- **One line per stage** with how long it took and how it ended.
+- **Every package and NCA** with its content type, title ID, master key revision,
+  section list and offsets.
+- **The IVFC chain level by level**, and on a mismatch *both* hashes — the expected
+  one from the hash table and the one the data actually produced. That is what
+  tells a wrong key from a wrong offset.
+- **Every file** written from the RomFS with its size and SHA-256, sampled so a
+  300,000-file game stays readable (the first twenty are always kept, which is
+  where a failure usually is).
+- **The image's** identity line and sizes, and **Metal's** device, function names
+  and timings.
+
+What it never holds: a key value, a title key or decrypted key bytes. The section
+reader reports its key's *length* and not its contents, and `Diagnostics.redact()`
+is applied to anything a caller did not build itself.
+
+Two limits worth knowing when you read one. The file stops at 64 MB and says so.
+And if iOS kills the app mid-build, the log simply ends — a line is appended on the
+next launch saying the app was stopped while the build was running, so a log that
+stops abruptly is not mistaken for one that finished.
+
 Include:
 
-- The device and iOS version.
+- The device and iOS version (the diagnostics header has both).
 - The stage that stopped and the note it gave.
-- The exported log from the build screen (Share → Export log).
+- **Full diagnostics**, not only the summary.
 
 Do not attach game files, keys or screenshots containing them.

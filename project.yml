@@ -94,6 +94,9 @@ targets:
       # The game-data image is Foundation and CryptoKit only: one image file, an index
       # of 24-byte entries and a manifest that covers both, all over ordinary file I/O.
       - path: App/Sources/Backend/Archive
+      # The detailed log is plain Foundation, and its tests prove it streams, is
+      # bounded and cannot carry a key.
+      - path: App/Sources/Backend/Diagnostics.swift
       - path: App/Sources/Model/Models.swift
       - path: App/Sources/Model/Storage.swift
     settings:

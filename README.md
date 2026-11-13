@@ -171,6 +171,15 @@ The app's build screen lists every stage with its outcome, and a blocked stage
 names the missing component. There is no progress bar that creeps towards an IPA
 that will not be produced.
 
+Every build also writes a **detailed log** as it runs — every offset, hash, key
+label and refusal in the order it happened, streamed to
+`Documents/SwitchForge/Builds/<build>/diagnostics.log` as it happens, so a build
+that iOS kills mid-way still leaves everything up to that point. It is the file to
+send when something fails: there is no debugger behind a phone build, and the
+summary on the build screen is written for reading rather than for diagnosis.
+Builds → a build → **Full diagnostics** shows it and shares it. It never contains a
+key value. [docs/troubleshooting.md](docs/troubleshooting.md) lists what it holds.
+
 ## Install
 
 1. Open the [latest release](https://github.com/shplash/SwitchForge/releases/latest)

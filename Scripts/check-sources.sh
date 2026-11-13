@@ -18,6 +18,7 @@ for f in App/Sources/SwitchForgeApp.swift \
          App/Sources/Model/AppModel.swift \
          App/Sources/Model/Storage.swift \
          App/Sources/Backend/BuildPipeline.swift \
+         App/Sources/Backend/Diagnostics.swift \
          App/Sources/Backend/MetalCompiler.swift \
          App/Sources/Backend/PackageInspector.swift \
          App/Sources/Backend/KeyFileInspector.swift \
@@ -46,12 +47,14 @@ for f in App/Sources/SwitchForgeApp.swift \
          App/Tests/MachOTests.swift \
          App/Tests/MachOWriterTests.swift \
          App/Tests/GameDataArchiveTests.swift \
+         App/Tests/DiagnosticsTests.swift \
          App/Tests/ExeFSExtractorTests.swift \
          App/Tests/Fixtures/SyntheticPackage.swift \
          App/Tests/Fixtures/SyntheticRomFS.swift \
          App/Tests/Fixtures/SyntheticMachO.swift \
          Scripts/macho-poc/main.swift \
          App/Sources/Views/RootView.swift \
+         App/Sources/Views/DiagnosticsView.swift \
          project.yml README.md LICENSE THIRD_PARTY_NOTICES.md; do
   [ -f "$f" ] && ok "$f" || bad "$f is missing"
 done
@@ -238,6 +241,47 @@ if grep -q 'gameSectionAlignment' App/Sources/Backend/MachO/MachO.swift; then
   ok "the 16 KB alignment loader.c requires is checked"
 else
   bad "nothing checks the 16 KB alignment of an embedded game section"
+fi
+
+echo
+echo "The detailed log must exist, stream, and never carry a key"
+# A build that fails on someone else's phone has no debugger behind it. The log is
+# the only witness, so it has to be real: written as events happen (not at the end,
+# which a killed app loses), bounded (a 300,000-file game must not fill the phone),
+# and incapable of carrying key material.
+for name in tailLimit maxFileBytes; do
+  if grep -q "static let $name" App/Sources/Backend/Diagnostics.swift; then
+    ok "$name is defined"
+  else
+    bad "Diagnostics does not define $name"
+  fi
+done
+if grep -q 'handle.write(contentsOf:' App/Sources/Backend/Diagnostics.swift; then
+  ok "events are written to the file as they happen"
+else
+  bad "Diagnostics never writes to its file, so a killed build would lose its log"
+fi
+if grep -q 'func close()' App/Sources/Backend/Diagnostics.swift; then
+  ok "the log has an explicit end"
+else
+  bad "nothing closes the log"
+fi
+# The one rule that must never slip: a key value in a log. The section reader is the
+# only place a key is in scope, and it may log the key's length and nothing else.
+if grep -q 'key.count' App/Sources/Backend/Package/SectionReader.swift; then
+  ok "the section reader reports its key's length"
+else
+  bad "SectionReader does not report its key length, so its parameters are not logged"
+fi
+if grep -n 'key.map\|key\[0\]\|key.prefix\|String(decoding: key' App/Sources/Backend/Package/SectionReader.swift >/dev/null; then
+  bad "SectionReader formats key bytes; a key value must never reach a log"
+else
+  ok "no key value is ever formatted for a log"
+fi
+if grep -q 'redact(' App/Sources/Backend/Diagnostics.swift; then
+  ok "there is a redaction helper for text a caller did not construct"
+else
+  bad "Diagnostics has no redaction helper"
 fi
 
 echo

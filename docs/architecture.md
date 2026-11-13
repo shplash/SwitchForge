@@ -199,6 +199,13 @@ architecture assumes this:
 - Cache keys must include everything that changes the output — the game, the
   tool versions and the profile's tables. Upstream's `b-<chain>.img` stamp
   records the game and a digest of the profile's inputs for exactly this reason.
+- Every build writes a **detailed log** as it runs:
+  `Builds/<job>/diagnostics.log`, streamed event by event through
+  `Diagnostics.swift` rather than assembled at the end, because a killed build's
+  log is exactly the one that matters. It is the only witness a failure on a phone
+  has, since there is no debugger behind it. It is bounded (64 MB, and a sampled
+  per-file trace) and it cannot carry key material: the section reader reports its
+  key's *length*, never its bytes. `docs/troubleshooting.md` says what is in it.
 
 ## Extending it
 
