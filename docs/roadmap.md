@@ -52,6 +52,21 @@ drives it. The output is the `*.patched.bin` and `*.fixups.tsv` that
 and `BACK_LEN`. Those numbers are exactly what the Mach-O writer needs, so this
 step and the gate share a data model.
 
+Its actual shape, measured from `dm/tools/patch_nso.py` at `0c07813` rather than
+guessed: **2,069 lines** of Python over an ARM64 disassembler (Capstone 5, a C
+library that does build for iOS), plus `nso.py` and `nso_asm.py` for the container
+and its instruction encoders, plus a **per-game `patches.py`** that supplies the
+build IDs, cuts and observation gates. It rewrites x18 and `tpidr_el0` accesses into
+thread slots, turns `svc` and `cntpct_el0` into host gates, adds acquire/release
+ordering to every exclusive access, rounds misaligned stack adjustments, and
+patches spin loops. None of that is a mechanical translation: each rewrite is a rule
+about what Apple's kernel does differently from Horizon, and every one of them was
+found by a game failing.
+
+So this stage is a port of a 2,000-line analyser **plus** a per-game data set, and
+its output cannot be checked without a device running the result. It is the largest
+single piece of work after the host itself, and it is why the gate comes first.
+
 **Shader splitting.** Port `shader_split.py`. Its output is a shader table and the
 GPU programs a game's NSO references.
 
@@ -60,6 +75,33 @@ GPU programs a game's NSO references.
 built for ARM64 iOS or replaced. This is the largest unknown after the gate, and
 it is deliberately last among the code steps because it is the one that could
 change the product's shape without the gate mattering.
+
+What upstream's own packing notes establish, and what it means here — read from
+`docs/reference/packing.md` at commit `0c07813`, not inferred:
+
+- Both tools that do real work on a game are **committed native executables**:
+  `dm/gfx/tools/dmsh_xlate_bin/dmsh_xlate` and
+  `dm/tools/nx_extract_bin/nx_extract`, built ahead of time with .NET NativeAOT,
+  universal (arm64 and x86_64). They embed Ryujinx's shader library and LibHac,
+  about 49,000 lines between them, and upstream ships them rather than rebuilding.
+- An iOS app cannot `exec` them. There is no `fork`/`exec` of an unsigned binary
+  from an app's container, so a native executable in the bundle is not a tool the
+  app can run — it is only bytes.
+- So they are not portable as binaries. Each has to become **a static library
+  linked into the host**, which for the translator means .NET NativeAOT building
+  for `ios-arm64` rather than for macOS, and for the extractor means LibHac running
+  under .NET on iOS. That is a real path — NativeAOT supports iOS — but it is a
+  build-engineering project of its own, and it needs .NET and Xcode on a build
+  machine, which is CI, not the phone.
+- The alternative is a Swift reimplementation of the parts a given game needs,
+  which is strictly harder than the extraction this project has already written and
+  would have to be redone per GPU generation.
+
+The consequence for the product is worth stating plainly: **the on-device half of
+the pipeline cannot include a general-purpose translator.** Either the translator
+is linked in as a library built once by CI, or the app ships shaders that were
+translated ahead of time — which would be game data derived on a build machine,
+against the product requirement.
 
 **Metal library generation and caching.** `MetalCompiler` already compiles MSL on
 the device and reports how long it took. What is missing is compiling tens of
