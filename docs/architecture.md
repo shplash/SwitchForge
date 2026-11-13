@@ -126,7 +126,8 @@ what its note claims.
    the modules go into `ExeFS.partial`, each is read back in bounded pieces, and
    only then is that folder renamed into place, so a stopped run leaves the
    previous extraction alone. The note names the key derivation and cipher that
-   worked. *In source, unit-tested, device-tested; not real-dump-tested.*
+   worked. *In source, unit-tested, device-tested and real-dump-tested: 870 blocks,
+   six files, all read back.*
 4. **romfs** — decrypts section 1 of the Program NCA and writes the game's data to
    `Builds/<job>/extract/RomFS`. It verifies IVFC's chain instead of
    HierarchicalSha256: the master hash covers level 0, level *i* is covered by the
@@ -134,16 +135,18 @@ what its note claims.
    whole block. Output is transactional — a staging folder, per-file read-back in
    1 MiB pieces, a self-checking manifest, and only then a rename into place — and
    a stopped run resumes from a checkpoint that names the source and holds no key
-   material. *In source, unit-tested, reference-checked against hactool; not
-   device-tested and not real-dump-tested. Base game only: an update's BKTR
-   RomFS is refused by name.*
+   material. *In source, unit-tested, reference-checked against hactool, and
+   device-tested and real-dump-tested: six IVFC levels, 33,114 blocks, 37 files, all
+   read back. Base game only: an update's BKTR RomFS is refused by name.*
 5. **data** — turns that published extraction into the game's data image: one
    `RomFS.img` in nxnative's `DMROMFS1` layout, whose entries are breadth-first with
    each directory's children sorted, so a path is a binary search per component. The
    index is written last, so a truncated copy is refused rather than mounted. It sits
    here, before the code stages, because it depends only on the extraction and
    because it is what keeps a 15 GB game from being a 15 GB IPA. *In source,
-   unit-tested; not device-tested and not real-dump-tested.*
+   unit-tested, and device-run and real-dump-run: 541,403,418 bytes written and read
+   back. Its output satisfies every guard in nxnative's `romfs_image_open`, but that
+   loader has not been compiled against it and no host has mounted it.*
 6. **rewrite** — patch the Switch modules. *Blocked: upstream's rewriter and a
    game profile are not vendored.*
 7. **split** — find and translate shaders. *Blocked: needs upstream's splitter,

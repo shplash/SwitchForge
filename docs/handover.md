@@ -1,10 +1,10 @@
 # Handover
 
 Written to be the first thing read by whoever picks this up next. It records where
-the repository actually is — not where the roadmap would like it to be — the one
-unverified fix in the tree, and the order the work has to happen in. Nothing here is
-a plan for later; everything is either a fact about the tree or an instruction about
-the next action.
+the repository actually is — not where the roadmap would like it to be — what a real
+device has proven and what it has not, and the order the work has to happen in.
+Nothing here is a plan for later; everything is either a fact about the tree or an
+instruction about the next action.
 
 ## The requirement, and its hard edges
 
@@ -25,42 +25,60 @@ Everything else follows from that:
 ## Where the repository stands
 
 - Repository `SwitchForge`, remote `origin`
-  (`https://github.com/shplash/SwitchForge`), branch `main`.
-- `85f3c84` (the CTR fix), `0e2e90a` (these notes) and `ec3c0bc` (required NCA base,
-  independent CTR tests) are on `origin/main`. `0e2e90a`'s CI failed on three stale
-  tests (job `131674004132`); `ec3c0bc` fixed them.
-- **Real-device, real-dump evidence (app 0.1.0 build 69, iPhone16,1, iOS 27.0.1,
-  `The King is Watching [0100F2B023A26000][v0].nsp`, Program NCA at package offset
-  `0xB90`, master key revision 15):** the CTR fix works. Section 0 decrypts with the
-  ticket's title key via `titlekek_15` and the NCA-relative counter, the master
-  SHA-256 matches, all 870 ExeFS data blocks match, six files (57 MB) are written
-  and every one passes read-back. **Do not revisit that path.**
-- **Next real-device failure, fixed in the commit after `ec3c0bc` but not yet seen
-  working:** stage 4 stopped in `IVFC.parse` with "declares 7 level(s)". The field
-  at IVFC `+0x0C` is `MaxLayers` (switchbrew), the number of *layers*: the master
-  hash plus six hashed levels, 1 + 6 = 7. There are still exactly six level records
-  (`0x10` + 6 × `0x18` = `0xA0`, then a `0x20` salt, then the master hash at `0xC0`).
-  The parser demanded 6 and so rejected every real RomFS. It now requires 7 and
-  keeps six records. See "The IVFC layer count" below. **That change has unit tests
-  and reference checks only: no CI result and no device run yet.**
-- **No IPA exists for the IVFC fix.** Build 69 contains the working CTR path and the
-  old IVFC check, so it will fail at stage 4 exactly as reported.
-- No pull requests, no branches other than `main`.
+  (`https://github.com/shplash/SwitchForge`), branch `main`. The
+  `flash/romfs-compatibility` branch (the image compatibility audit) is merged into
+  it.
+- CI is green on `main` and was green on the branch before the merge.
+
+**Real-device, real-dump evidence — app 0.1.0 build 70, iPhone16,1, iOS 27.0.1,
+`The King is Watching [0100F2B023A26000][v0].nsp`, Program NCA at package offset
+`0xB90`, master key revision 15, rights ID present.** Stages 1–5 all completed on
+the phone against that one dump:
+
+| Stage | What the device proved |
+|---|---|
+| Read the package | PFS0 parsed; four NCAs found; all four NCA headers decrypted |
+| Check keys | the key the header named was present and opened the header |
+| ExeFS (section 0) | ticket title key via `titlekek_15`, AES-CTR with the NCA-relative counter, master SHA-256 matched, **all 870 data blocks** matched, six files (57 MB) written, every one read back |
+| RomFS (section 1) | `MaxLayers 7` accepted, **all six IVFC levels and 33,114 blocks verified**, metadata parsed, **37 files extracted**, every one read back |
+| Game-data image | **541,403,418-byte `DMROMFS1`** written — 37 files, 42 index entries, 1,805-byte index — read back in 1 MiB pieces and every file's SHA-256 matched |
+
+That is one title, one device. It says nothing about other titles, XCI, NSZ, an
+update, or a second run. It is nevertheless real-dump and device evidence for the
+whole extraction half of the pipeline, which is more than any earlier note in this
+file claimed.
+
+**What that evidence does not reach.** No nxnative host has mounted the image. The
+format is checked against a transcription of the host's loader (see "The RomFS
+image, and whether nxnative can mount it"), which is not the same as running that
+loader — the C has never been compiled against a SwitchForge image. And nothing
+after the image exists: no module rewriting, no shaders, no executable, no IPA for
+a game.
+
+**Do not revisit the CTR path or the IVFC layer count.** Both are device-proven
+above; a failure in either on a new title is a new fact to investigate, not a
+reason to change these rules.
 
 ## The next action, in order
 
-1. Read the CI result for the IVFC commit (`github_checks`). Do not assume it
-   passed. If it fails, read the log, fix the cause, push again.
-2. Only after it is green and an IPA is attached: ask the user to rerun the same NSP.
-   Expected in the diagnostics log for the RomFS section:
-   - `IVFC header` with `MaxLayers 7`, the six level records (offset, size, log2
-     block size) and no key material;
-   - `IVFC master hash verified` naming 7 layers, 6 levels and the RomFS data level;
-   - `IVFC levels verified`: 6 level(s) and the block count;
-   - `RomFS metadata parsed`: a file count.
-   If any of these is missing, the stage did not succeed, whatever else it printed.
-3. If RomFS then fails, read which level and which block the log names; do not touch
-   the CTR path.
+The extraction half is done and device-proven. The next real work is packaging, in
+this order:
+
+1. **Make the image reachable by a host.** Write it where nxnative looks
+   (`Documents/romfs.img`) and emit the `romfs.id` the host compares it against, from
+   the identity line the image stage already computes. That is the difference between
+   "the bytes are compatible" and "a host mounts it". See
+   [romfs-image-compatibility.md](romfs-image-compatibility.md) § Incompatibilities.
+2. **Compile the host's own loader against a real image.** `dm/host/romfs_image.h` is
+   header-only C with no dependencies; a CI job can compile it and run
+   `romfs_image_open` over an image this project writes. Until that exists, the
+   compatibility claim rests on a transcription, not on the C.
+3. **Then the rest of the pipeline**, in the order
+   [roadmap.md](roadmap.md) gives: the vendored host, module rewriting, shaders, the
+   executable, and packaging.
+
+Do not reopen stage 4 to get there. If a later stage needs something from the RomFS
+extraction that is not in the manifest, add it; do not re-derive the extraction.
 
 ## The IVFC layer count
 
@@ -85,14 +103,18 @@ master hash size, `MaxLayers` and all six records. Nothing about `IVFC.verify`
 changed: the zero-padded final block, the level-by-level chain and the bounds checks
 are as they were.
 
-**Status:** in source, unit-tested (`IVFCHeaderTests`, `RomFSTests`), reference-checked
-against the three sources above, and device-evidenced only in the sense that a device
-reported the value 7. Not yet device-tested or real-dump-tested as passing.
+**Status:** in source, unit-tested (`IVFCHeaderTests`, `RomFSTests`),
+reference-checked against the three sources above, and **device-proven and
+real-dump-proven**: build 70 on the phone accepted `MaxLayers 7` for the real RomFS,
+verified all six levels and 33,114 blocks, parsed the metadata and extracted 37
+files. The correction is no longer a hypothesis about a value a device once
+reported; it is the rule under which a real extraction completed.
 
 ## The RomFS image, and whether nxnative can mount it
 
-The image stage is the one stage whose output can be checked against another
-project's reader, and it now is. Full report:
+The image stage is the one stage whose output can be compared with another project's
+reader. It has been compared, guard by guard, and the comparison is tested; the
+reader itself has not been run on it. Full report:
 [romfs-image-compatibility.md](romfs-image-compatibility.md).
 
 - **The bytes are compatible.** Every guard in nxnative's `romfs_image_open`
@@ -102,8 +124,9 @@ project's reader, and it now is. Full report:
   entries, the index last, breadth-first numbering with each directory's child run
   contiguous and sorted by name bytes, `a == next_child`, file ranges inside
   `[32, ioff)`, names under `0x300` bytes with no `/`, no NUL, not `.` or `..`, and
-  `flags` zero. No format change was needed, so **the image build 70 produced is
-  mountable by that loader.**
+  `flags` zero. No format change was needed, so **the image build 70 produced
+  satisfies every guard that loader states** — which is not the same as the loader
+  having accepted it.
 - **What is still missing is packaging, not bytes.** nxnative reads
   `Documents/romfs.img` and compares it against a `romfs.id` inside the app bundle
   (`dm/host/romfs_identity.h`, written by `romfs_image.py --identity` with `title=`,
@@ -120,11 +143,14 @@ project's reader, and it now is. Full report:
   case-insensitive volume, so such a pair collides during *extraction*. It fails
   loudly rather than producing a wrong image. Upstream solves it with `.dm-case-N`
   host names and an xattr; there is no equivalent here yet.
-- **The proof is a transcription**, `App/Tests/HostImageCompatibilityTests.swift`:
-  the host's checks re-implemented in Swift, sharing no code with this project's
-  reader, run over the writer's output, plus sixteen mutations it must refuse. It
-  has **not been run** — no Xcode on the writing device — so it is a claim about what
-  the tests assert until a CI run is green.
+- **The proof is a transcription, and only a transcription**,
+  `App/Tests/HostImageCompatibilityTests.swift`: the host's checks re-implemented in
+  Swift, sharing no code with this project's reader, run over the writer's output,
+  plus sixteen mutations it must refuse. It compiles and passes in CI. **It is not
+  the host's C loader.** Nothing has compiled `dm/host/romfs_image.h` against an
+  image this project wrote, so the claim is "every guard the C states is satisfied
+  by these bytes", not "the C accepted them". Compiling that header in CI is the
+  step that would turn one into the other.
 
 ## The CTR fix, proven on one device
 
@@ -171,8 +197,11 @@ What changed in `85f3c84`:
   agreed and every test passed while a phone failed. The existing CTR tests are now
   a regression test for this bug rather than a proof against it.
 
-**Unverified.** No CI run, no device run, no real-dump run has exercised `85f3c84`.
-It is a well-argued fix, not a demonstrated one.
+**Proven, not merely argued.** Build 69 on the phone ran this on the real NSP: the
+master hash matched, all 870 ExeFS data blocks matched, and six files were written
+and read back. The independent CTR tests added in `ec3c0bc` (against the NIST
+vector, a transcription of `nca_update_ctr`, and ciphertext built with raw AES-ECB)
+compile and pass in CI.
 
 ## What "done" is allowed to mean
 
@@ -202,12 +231,13 @@ breaking once:
 
 | Stage | State | Notes |
 |---|---|---|
-| Read package headers (NSP, XCI, NSZ, XCZ, NUP) | in source, unit-tested, device-run | |
-| Summarise `prod.keys`, check keys against a package | in source, unit-tested, device-run | names only, never values |
-| Decrypt ExeFS (Program NCA section 0) | in source, unit-tested, device-run — **real dump failed, fix unverified** | see above |
-| Decrypt RomFS (Program NCA section 1) | in source, unit-tested, reference-checked | never device-run |
-| Write the game-data image (`DMROMFS1`) | in source, unit-tested | never device-run |
+| Read package headers (NSP, XCI, NSZ, XCZ, NUP) | in source, unit-tested, **real-dump-tested** | one title, one device |
+| Summarise `prod.keys`, check keys against a package | in source, unit-tested, **real-dump-tested** | names only, never values |
+| Decrypt ExeFS (Program NCA section 0) | in source, unit-tested, **device-proven and real-dump-tested** | 870 blocks, six files, all read back |
+| Decrypt RomFS (Program NCA section 1) | in source, unit-tested, reference-checked, **device-proven and real-dump-tested** | six IVFC levels, 33,114 blocks, 37 files, all read back |
+| Write the game-data image (`DMROMFS1`) | in source, unit-tested, **device-run and real-dump-run** | 541,403,418 bytes, 42 entries, read back; host mounting still unproven |
 | Read a game-data image at run time | in source, unit-tested (reader only) | host filesystem layer missing |
+| Mount the image in a host | not built | no host vendored; `Documents/romfs.img` and `romfs.id` not written |
 | Merge a game update (BKTR) | not built | must be a virtual filesystem over two sections, not a rewrite |
 | Read an XCI game card image | not built | |
 | Rewrite modules | not built | port of ~2,069 lines of Python over Capstone + per-game data |
@@ -252,9 +282,11 @@ the reservation, for every game.
 
 - **Native Swift ExeFS and RomFS.** No extraction dependency was added. The
   alternative was a wrapper over a C library, which buys nothing on device.
-- **The game-data image is upstream's `DMROMFS1` layout**, so a vendored host mounts
-  it unchanged: 32-byte header, file bytes, then 24-byte index entries and a name
-  pool, index written last so a truncated copy is refused rather than mounted.
+- **The game-data image is upstream's `DMROMFS1` layout**, so that a vendored host
+  can read it unchanged: 32-byte header, file bytes, then 24-byte index entries and a
+  name pool, index written last so a truncated copy is refused rather than mounted.
+  Every guard the host's loader states is satisfied by the bytes (transcribed and
+  tested); the loader itself has not been run against one.
 - **No linker, no SDK, no proprietary binary shipped.** The game's sections are
   appended to a template this project's CI builds once.
 - **MIT.** The project was relicensed from GPL-3.0 to MIT (the same licence as
@@ -335,25 +367,37 @@ From `docs/reference/packing.md` and `dm/tools` at upstream `0c07813`:
   of work. `docs/executable-generation.md` — the gate in full.
   `docs/troubleshooting.md` — what to look at when a build stops.
 
-## Documentation that is now behind the code
+## Statements in this file that are now superseded
 
-Fix these when touching the area, not before; they are known and deliberate:
+This file has carried several claims that later evidence disproved. They are listed
+here rather than deleted, so nobody re-derives them from a fragment:
 
-- `docs/compatibility.md` and `README.md` describe the CTR path as it was **before**
-  `85f3c84` — they do not mention the counter base offset, and their "device" column
-  still says ExeFS works on a device, which the real NSP disproved.
-- Neither document records that the reported NSP failure was diagnosed and fixed, or
-  that the fix is unverified.
+- **"No stage has been run against a real game dump."** Superseded: build 70 ran
+  stages 1–5 against one real NSP on one device (see the table above).
+- **"RomFS extraction has never run on a device."** Superseded: six IVFC levels,
+  33,114 blocks, 37 files, all read back.
+- **"The game-data image has never been written on a device."** Superseded: a
+  541,403,418-byte image was written and read back.
+- **"The IVFC layer-count change has unit tests and reference checks only."**
+  Superseded: it is the rule the real extraction completed under.
+- **"The CTR fix is unverified."** Superseded: proven on the device at build 69.
+- **"No IPA exists for the IVFC fix."** Superseded: build 70 was sideloaded and run.
+
+What has *not* been superseded, and must not be read as if it had: no host has
+mounted the image, `getsectiondata` has never been exercised on a device, no game
+has been converted to an IPA by any means, and none of the stages after the image
+exists at all.
 
 ## What has never been done, at all
 
-- No stage has been run against a real game dump end to end. No dump and no
-  `prod.keys` have been in this project's loop; the one real package the user tried
-  failed at section 0.
-- RomFS extraction has never run on a device.
-- The game-data image has never been written on a device.
-- `SwitchForge-machotest.ipa` has never been sideloaded, so the gate is untested.
-- No IPA has been produced for a game, by any means.
+- **A host mounting the image.** No nxnative host has read a SwitchForge image, and
+  the host's own C loader has never been compiled against one.
+- **`getsectiondata` on a device.** `SwitchForge-machotest.ipa` has never been
+  sideloaded, so the executable gate is untested.
+- **Any stage after the image.** No module rewriting, no shader extraction or
+  translation, no game executable, no IPA for a game.
+- **Any title other than *The King is Watching*, and no update, DLC, XCI, NSZ or
+  XCZ.** One dump, one device, one run.
 
 ## Rules for whoever continues
 

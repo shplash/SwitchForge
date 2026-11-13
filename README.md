@@ -32,7 +32,8 @@
 
 > **Status: research prototype.** Reading a package, checking keys against it,
 > extracting ExeFS, extracting RomFS, writing the game-data image and compiling
-> Metal on the device all run. Everything after that is blocked and says why. This
+> Metal on the device all run, and the first five have been run against one real
+> game on a physical iPhone. Everything after that is blocked and says why. This
 > app does not yet produce an IPA, and it will not pretend to. Read
 > [Status](#status) before installing it.
 
@@ -53,9 +54,10 @@ with Nintendo or Apple.
 
 ## Status
 
-One stage has been run against a real game dump: ExeFS extraction, for one title (see
-below). The others were written without a dump and report an obstacle instead of
-success where they cannot prove a result.
+The extraction half of the pipeline has been run against a real game dump on a
+physical iPhone: one title, *The King is Watching*, through reading the package,
+checking keys, ExeFS, RomFS and the game-data image. Everything after the image
+exists only as design and says why. Nothing has mounted that image in a host yet.
 
 This project distinguishes six different things that "works" can mean, because
 they are routinely confused:
@@ -69,21 +71,30 @@ they are routinely confused:
 | **Device-tested** | A person ran it on a physical iPhone |
 | **Real-dump-tested** | It ran against an actual game dump and its output was checked |
 
-Only the first four are true of most stages here. Section 0 (ExeFS) of one title,
-*The King is Watching*, has been extracted and verified on a physical iPhone from a
-real dump; nothing else is device-tested against a real dump yet.
+Build 70 on an iPhone16,1 (iOS 27.0.1) took
+`The King is Watching [0100F2B023A26000][v0].nsp` through stages 1–5: all four NCA
+headers decrypted; section 0's master SHA-256 and all 870 ExeFS data blocks matched
+and six files were written and read back; section 1's six IVFC levels and 33,114
+blocks verified, 37 files were extracted and every one read back; and a
+541,403,418-byte `DMROMFS1` image was written and read back file by file.
 
 | Stage | In source | Compiles | Unit-tested | Reference-checked | Device | Real dump |
 |---|---|---|---|---|---|---|
-| Read package headers | yes | yes | yes | — | yes | no |
-| Check `prod.keys` against the package | yes | yes | yes | — | yes | no |
+| Read package headers | yes | yes | yes | — | yes | **yes**, one title |
+| Check `prod.keys` against the package | yes | yes | yes | — | yes | **yes**, one title |
 | Extract ExeFS | yes | yes | yes | hactool `nca.c` | yes | **yes**, one title |
-| Extract RomFS | yes | yes | yes | hactool `nca.c`, `ivfc.h`, `romfs.c`; switchbrew; hacPack | no | no (stopped at the IVFC header once; fixed, not re-run) |
-| Write the game-data image | yes | yes | yes | upstream's `DMROMFS1` format | no | n/a |
+| Extract RomFS | yes | yes | yes | hactool `nca.c`, `ivfc.h`, `romfs.c`; switchbrew; hacPack | **yes** | **yes**, one title |
+| Write the game-data image | yes | yes | yes | upstream's `DMROMFS1` format and `dm/host/romfs_image.h` | **yes** | **yes**, one title |
+| Mount the image in a host | no | — | — | — | — | — |
 | Compile Metal on the device | yes | yes | no | — | yes | n/a |
 | Rewrite a Mach-O (append sections) | yes | yes | yes | Apple `loader.h`, `otool` in CI | no | n/a |
 | Find an appended section with `getsectiondata` | yes | yes | no | upstream `loader.c` | **no** | n/a |
 | Everything after the archive | no | — | — | — | — | — |
+
+The one real run is one title on one device. It says nothing about other games, an
+update, an XCI or an NSZ, and it does not prove that nxnative can mount the image:
+the image stage's output is checked against a transcription of the host's loader,
+not against the loader itself.
 
 What the code does today:
 
@@ -161,8 +172,10 @@ What does not work, and why — the build stops at the first of these:
   --strict` then refused it, because the appended segments sat after `__LINKEDIT` and
   the signer's signature has to extend that segment to the end of the file. The
   writer now opens the gap before `__LINKEDIT` and moves it after them, patching every
-  offset into it. That fix has not yet been through CI, so nothing here claims it
-  passes. See [docs/executable-generation.md](docs/executable-generation.md). The host
+  offset into it, and CI reports `valid on disk` and `satisfies its Designated
+  Requirement` for the rewritten executable. What is still unproven is the device:
+  iOS has never loaded one. See
+  [docs/executable-generation.md](docs/executable-generation.md). The host
   itself is not vendored yet.
 - **Packaging and signing the IPA.** Trivial once the executable works; pointless
   before.

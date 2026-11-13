@@ -5,11 +5,14 @@ nxnative actually runs (`dm/host/romfs_image.h`), and the tests that now hold th
 together. Written after the first real-device run produced an image — build 70,
 541,403,418 bytes, 37 files, 42 entries — and before any host has been given one.
 
-Short answer: **the bytes are compatible.** A writer output satisfies every check
-`romfs_image_open` performs, and the compatibility test now proves that by running a
-transcription of the host's own checks over it. What is *not* yet true is the
-surrounding packaging: nxnative looks for `Documents/romfs.img` and compares it
-against `romfs.id` in the app bundle, and this project writes neither name yet.
+Short answer: **the bytes are compatible, and that is a claim about the C's rules, not
+a result from the C.** The writer's output satisfies every check `romfs_image_open`
+performs, established by reading those checks and by running a transcription of them
+over the writer's output — which is not the same as compiling the header and calling
+it. Two things are still missing, and neither is a format defect: the host's C loader
+has never been run against a SwitchForge image, and the surrounding packaging does not
+exist, because nxnative looks for `Documents/romfs.img` and compares it against
+`romfs.id` in the app bundle while this project writes neither name.
 
 ## The two implementations
 
@@ -74,9 +77,9 @@ as "identical behaviour".
    because the bytes are wrong, but because neither name exists. Making one
    consumable is a packaging decision: copy the image to `Documents/romfs.img` and
    emit `romfs.id` in the bundle. Not done here; recorded.
-   (`romfs_image.py` also accepts `RomFS.img` as the *packer's* output name, which is
-   what SwitchForge already uses, so the two names are both upstream's — for
-   different consumers.)
+   (`RomFS.img` itself is the right name for an *extraction* folder: upstream's own
+   tools look for it first, in `dm/tools/romfs.py` `source()`. The two names serve
+   two different consumers, and SwitchForge currently produces only the first.)
 
 2. **A damaged file.** The host mounts an image whose file entry carries
    `IMG_ENT_DAMAGED` and logs the count. SwitchForge refuses such an image
@@ -114,8 +117,8 @@ as "identical behaviour".
 ## What changed
 
 Nothing in the writer. No format defect was found, so no format change was made: the
-image stage that produced build 70's 541 MB image is unchanged, and that image would
-be read the same way by a host.
+image stage that produced build 70's 541 MB image is unchanged, and its bytes satisfy
+the same rules a host's loader states.
 
 Added: `App/Tests/HostImageCompatibilityTests.swift`, `Scripts/check-sources.sh`
 checks that the compatibility test exists and that the writer's name limit has not
@@ -152,9 +155,11 @@ Covered:
   formulation, over a hand-built image with a 53-byte index; and a check that the
   identity does not cover file data at all.
 
-Not run here: the suite itself. There is no Xcode on the device this was written on,
-so CI is where it compiles and runs. Until a run is green, this document describes
-what the tests assert, not what they proved.
+The suite compiles and passes in CI, which is the only place it can run: the device
+this was written on has no Xcode. What that proves is that the assertions hold. What
+it does **not** prove is anything about the C: a transcription can be wrong in the
+same direction as the code it transcribes, and this one has never been checked
+against the header by a compiler.
 
 ## Memory and performance
 
@@ -185,19 +190,39 @@ what the tests assert, not what they proved.
 2. Empty directories are dropped (divergence 4).
 3. A case-only name collision fails the extraction stage rather than being carried
    through (divergence 5).
-4. The host's loader has never been compiled against a SwitchForge image. The
-   transcription is careful, but a transcription can be wrong in the same direction
-   as the thing it transcribes if it is read carelessly. Compiling
-   `dm/tools/tests/test_romfs_image.py`'s validator against a real image in CI would
-   close that gap; it needs the vendored header, which is not in this repository yet.
-5. Nothing here has been run on a device. The image stage is device-proven as far as
-   "it writes and re-reads its own output"; the host's agreement with that output is
-   a test-suite claim.
+4. **The host's loader has never been compiled against a SwitchForge image.** This is
+   the one that matters most: everything above is a claim about the C's stated rules,
+   made by reading them. Compiling `dm/host/romfs_image.h` — header-only, no
+   dependencies — in CI and running `romfs_image_open` over an image this project
+   writes would turn a transcription into a result. It needs the vendored header,
+   which is not in this repository yet.
+5. **No host has mounted the image**, so the file's name and the `romfs.id` check have
+   never been exercised end to end. The image stage itself is device-proven as far as
+   "it writes and re-reads its own output" — see the verdict below.
+
+## What the device proved about the image
+
+Build 70, iPhone16,1, iOS 27.0.1, from `The King is Watching`'s real RomFS: an image
+of 541,403,418 bytes was written — 37 files, 42 index entries, 1,805-byte index,
+identity `DMROMFSID1` with index hash prefix `ce6e4c88b19f9923` — then read back in
+1 MiB pieces with every file's SHA-256 matched, and published with an `archive.json`
+whose digest covers the manifest and every file's hash (prefix `5e3d34675f327fc7`).
+
+That is evidence that the writer produces, verifies and re-reads an image from a real
+game's data on the phone. It is **not** evidence that nxnative read it: nothing has,
+and the identity's `size=`/`index=` pair was compared only against this project's own
+recomputation.
 
 ## Verdict on build 70's image
 
-The 541,403,418-byte image with 42 entries is, on the evidence above, **mountable by
-`romfs_image_open`**: its header, index, entry table, name pool, ordering, ranges and
-flags satisfy every guard in that function. It is **not** directly usable by nxnative
-today, because that host reads `Documents/romfs.img` and checks it against
-`romfs.id`, and SwitchForge produces neither. The gap is in packaging, not in bytes.
+The 541,403,418-byte image with 42 entries satisfies **every guard `romfs_image_open`
+states** — its header, index, entry table, name pool, ordering, ranges and flags were
+each checked against the C, and a transcription of those guards accepts the bytes. It
+was written and read back on a phone from a real dump. What has not happened is the
+step that would make this a result rather than a well-supported claim: the C has never
+been compiled against it.
+
+It is also **not** directly usable by nxnative today, because that host reads
+`Documents/romfs.img` and checks it against a `romfs.id`, and SwitchForge produces
+neither. Two separate gaps, then: proof on the reading side, packaging on the host's
+side. Neither is a format defect.

@@ -23,12 +23,13 @@ A stage is never called "works" on the strength of its source existing.
 
 | Stage | State | Reference | Device | Real dump |
 |---|---|---|---|---|
-| Read package headers (NSP, XCI, NSZ, XCZ, NUP) | **In source, unit-tested** | — | yes | no |
-| Summarise `prod.keys` | **In source, unit-tested** | — | yes | no |
-| Check keys against a package | **In source, unit-tested** | — | yes | no |
+| Read package headers (NSP, XCI, NSZ, XCZ, NUP) | **In source, unit-tested** | — | yes | **yes** — one title |
+| Summarise `prod.keys` | **In source, unit-tested** | — | yes | **yes** — one title |
+| Check keys against a package | **In source, unit-tested** | — | yes | **yes** — one title |
 | Decrypt ExeFS (Program NCA section 0) | **In source, unit-tested**; **real-dump-tested** | hactool `nca.c` | yes | **yes** — one dump, one device (see below) |
-| Decrypt RomFS (Program NCA section 1) | **In source, unit-tested**. Its first real-dump run stopped at the IVFC header (layer count 7, fixed, not yet re-run) | hactool `nca.c`, `ivfc.h`, `romfs.c`; switchbrew `IntegrityMetaInfo`; hacPack `nca.c` | no | no |
-| Write the game-data image (`DMROMFS1`) | **In source, unit-tested**, and its output is checked against a transcription of nxnative's own loader | upstream `dm/tools/romfs_image.py`, `dm/host/romfs_image.h` | no | n/a |
+| Decrypt RomFS (Program NCA section 1) | **In source, unit-tested**; **real-dump-tested** — six IVFC levels, 33,114 blocks, 37 files (see below) | hactool `nca.c`, `ivfc.h`, `romfs.c`; switchbrew `IntegrityMetaInfo`; hacPack `nca.c` | **yes** | **yes** — one dump, one device |
+| Write the game-data image (`DMROMFS1`) | **In source, unit-tested**; **written and read back on a device**; its output is checked against a transcription of nxnative's own loader | upstream `dm/tools/romfs_image.py`, `dm/host/romfs_image.h` | **yes** | **yes** — 541,403,418 bytes |
+| Mount the image in a host | Not built | `dm/host/romfs_image.h`, `romfs_identity.h` | no | no |
 | Read a game-data image at run time | **In source, unit-tested** (the reader only) | upstream `romfs_image.py`, `romfs_image.h` | no | n/a |
 | Merge a game update (BKTR) | Not built | — | — | — |
 | Read an XCI game card image | Not built | — | — | — |
@@ -56,11 +57,15 @@ reader rather than only this project's own.
   catch a rule both this writer and this reader got wrong in the same way, which is
   exactly what the NCA counter bug was. See
   [romfs-image-compatibility.md](romfs-image-compatibility.md).
-- **Not device-tested against a host.** A real run produced an image (build 70,
-  541,403,418 bytes, 42 entries) and re-read it, which proves the writer is
-  self-consistent; nothing has yet mounted one. nxnative reads `Documents/romfs.img`
-  and checks it against a `romfs.id` in the app bundle, and this project writes
-  neither name yet, so the gap left is packaging rather than bytes.
+- **Written and read back on a device.** Build 70 produced a 541,403,418-byte image
+  from the real extraction — 37 files, 42 index entries, 1,805-byte index — read every
+  file out of it in 1 MiB pieces and matched its SHA-256. That proves the writer
+  produces and re-reads its own output on the phone.
+- **Not proven: a host mounting it.** Nothing has yet mounted one, and the host's own
+  C loader has never been compiled against a SwitchForge image — the claim rests on a
+  transcription of that loader's guards, not on running it. nxnative also reads
+  `Documents/romfs.img` and checks it against a `romfs.id` in the app bundle, and this
+  project writes neither name, so the gap left is packaging as well as proof.
 
 ### ExeFS on a real dump
 
@@ -69,8 +74,10 @@ One real run exists, and only one: app 0.1.0 (69), iPhone16,1, iOS 27.0.1,
 `0xB90`, master key revision 15, rights ID present. Section 0 decrypted with the
 ticket's title key (`titlekek_15`) under AES-CTR with the NCA-relative counter; the
 section's master SHA-256 matched; all 870 ExeFS data blocks matched their hashes; six
-files (57 MB) were written and each passed read-back. That is real-dump evidence for
-one title on one device. It says nothing about other titles, XCI, NSZ or updates.
+files (57 MB) were written and each passed read-back. Build 70 of the same app then
+carried the same run on through RomFS and the image, so the two halves are one
+continuous session against one dump. That is real-dump evidence for one title on one
+device. It says nothing about other titles, XCI, NSZ or updates.
 
 ### RomFS in detail
 
@@ -115,13 +122,17 @@ RomFS extraction is the newest stage, so its state is spelled out:
   | AES-CTR's counter low half is the block's offset **within the NCA** (not in the section, not in the package) | `nca_section_fseek` calls `nca_update_ctr(ctr, ctx->offset + offset)` with `ctx->offset = media_to_real(media_start_offset)`, an NCA-relative number | confirmed by reading; first implemented the wrong way (package offset), which failed on a device — see handover |
   | The final short block is zero-padded then hashed over the **whole** block | `memset(block, 0, read_size)` before the short read, then `sha256_hash_buffer(..., full_block ? block_size : read_size)` | confirmed |
 
-  What that does **not** establish is that a real dump extracts correctly. It
-  establishes that the offsets are not a misreading of the format, which is the
-  failure a synthetic fixture cannot catch.
-- **Not device-tested.** It has not been run on an iPhone.
-- **Not real-dump-tested.** No game dump was available. A synthetic fixture can
-  agree with a mistaken reading of the format, which is why the reference check
-  above matters and why this row stays "no".
+- **Device-tested and real-dump-tested.** Build 70, iPhone16,1, iOS 27.0.1, on
+  `The King is Watching [0100F2B023A26000][v0].nsp`: the section decrypted with the
+  ticket's title key and the NCA-relative CTR counter, the master hash matched, all
+  **six IVFC levels and 33,114 blocks** verified, the metadata parsed and **37 files**
+  were extracted, each read back and hashed. That is the reference check above being
+  exercised by a real game rather than by a fixture built to agree with it — including
+  the `MaxLayers 7` rule, which the first implementation got wrong and a real device
+  exposed.
+- **Still one title, one device, one run.** It says nothing about another game, an
+  update, a DLC, an XCI or an NSZ, and it is not evidence that a second run of the
+  same package behaves identically.
 
 What it does not do: merge an update. An update's RomFS is a BKTR patch, with a
 relocation table and per-subsection counters, and it is refused by name rather
@@ -153,10 +164,12 @@ runs the phone's file service out of open files.
 - **Reference-checked, and the format is not this project's own.** The layout, the
   entry record, the breadth-first numbering, the sorted child runs and the
   `DMROMFSID1` identity line are all taken from `dm/tools/romfs_image.py` at upstream
-  `0c07813`, and the host already mounts that format. That is the strongest form of
-  reference check available here: the bytes are what another implementation reads.
-  The identity is additionally recomputed in the tests from upstream's description of
-  it (FNV-1a 64 over the header and index), independently of the code under test.
+  `0c07813`, and the host reads that format. The identity is additionally recomputed
+  in the tests from upstream's description of it (FNV-1a 64 over the header and
+  index), independently of the code under test. The guards in `romfs_image_open` are
+  transcribed in `App/Tests/HostImageCompatibilityTests.swift` and run over this
+  writer's output — a transcription, not the C, so it establishes that every stated
+  rule is satisfied, not that the host accepted the file.
 - **Unit-tested.** `App/Tests/GameDataArchiveTests.swift` builds a synthetic
   extracted RomFS and checks the round trip of every file's bytes, nested lookups two
   levels deep, binary-search lookup over 200 paths, the breadth-first entry order, the
@@ -166,8 +179,11 @@ runs the phone's file service out of open files.
   missing image, a damaged data byte, an edited index, a cancelled run publishing
   nothing, a failed run leaving the previous image intact, and bounded read-back
   pieces.
-- **Not device-tested and not real-dump-tested.** No image has been written from a
-  real game's data, and nothing has mounted one.
+- **Written and read back on a device, from a real dump.** Build 70 wrote
+  541,403,418 bytes from the real extraction — 37 files, 42 entries, a 1,805-byte
+  index — then read every file out of the image in 1 MiB pieces and matched its
+  SHA-256. What remains unproven is the other side: **no host has mounted it**, and
+  the host's own C loader has never been compiled against a SwitchForge image.
 - **What is missing around it.** A reader exists and is tested, but the host's
   filesystem layer that would answer a game's file calls from an image does not, and
   neither does the Files import screen. Until those exist the image is a verified
@@ -202,20 +218,20 @@ not need a game, and its state is worth spelling out the same way:
   new segments and all three sections must be listed, the four original segments
   must still be there, `LC_CODE_SIGNATURE` must be gone, and the seven marker bytes
   must be at the offset `otool` reports for `__dmpocx0`.
-- **Signs, and the layout that failed is fixed but unproven.** The first layout put
-  the appended segments after `__LINKEDIT`; `codesign` accepted the rewrite and
-  `codesign --verify --deep --strict` then refused it with `main executable failed
+- **Signs, and the layout that once failed is fixed and proven in CI.** The first
+  layout put the appended segments after `__LINKEDIT`; `codesign` accepted the rewrite
+  and `codesign --verify --deep --strict` then refused it with `main executable failed
   strict validation`, while the unrewritten app IPA signed by the same step in the
-  same run passed. The writer now opens the gap before `__LINKEDIT` and moves it
-  after the new segments, patching every load-command offset into it. **That fix has
-  not been through CI yet**, so this is a claim about the code, not a result.
-  [docs/executable-generation.md](executable-generation.md) has the measurement and
-  the change.
+  same run passed. The writer now opens the gap before `__LINKEDIT` and moves it after
+  the new segments, patching every load-command offset into it, and CI now reports
+  `valid on disk` / `satisfies its Designated Requirement` for the rewritten
+  executable. [docs/executable-generation.md](executable-generation.md) has the
+  measurement and the change.
 - **Not device-tested.** The separate `machotest` IPA carries the same rewritten
-  executable, and it is not produced at all while the check above fails. Nothing has
-  yet confirmed that iOS launches a rewritten executable or that `getsectiondata`
-  returns the marker. Settings › Executable runs that check, and it reports plainly
-  when the running build has no such section, which is the ordinary IPA's case.
+  executable and is built and signed by CI, but nothing has yet confirmed that iOS
+  launches a rewritten executable or that `getsectiondata` returns the marker.
+  Settings › Executable runs that check, and it reports plainly when the running build
+  has no such section, which is the ordinary IPA's case.
 
 What it does not do: rewrite a real game's modules into sections. It takes bytes
 and a name; producing those bytes is the module-rewriting stage, which is not built.

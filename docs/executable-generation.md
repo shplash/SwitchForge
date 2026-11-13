@@ -229,9 +229,9 @@ section limit on exactly the games upstream had to work around.
 | A Mach-O can be parsed and structurally validated | **Built and unit-tested** |
 | A Mach-O can be extended without moving its sections | **Built, unit-tested, and run on the real app executable in CI**. Only `__LINKEDIT` moves, and the offsets into it are patched |
 | Load-command space can be reserved at template build time | **Solved without reservation**: the writer measures the linker's own padding and refuses when it is short. The real template will need `-Wl,-headerpad_max_install_names` or an explicit pad |
-| The signer can still sign the result | **Failed, then fixed, awaiting CI.** The first layout was signed but refused by `codesign --verify --deep --strict` (`main executable failed strict validation`); the writer now keeps `__LINKEDIT` last in the file. Not yet re-run |
-| `getsectiondata` can find a section in an appended segment | **Built**; needs one sideloaded run, which needs the line above to pass |
-| iOS accepts a bundle whose executable was rewritten after linking | **Unverified**, and still unreachable until the signer accepts the rewrite |
+| The signer can still sign the result | **Fixed and passing in CI.** The first layout was signed but refused by `codesign --verify --deep --strict` (`main executable failed strict validation`); the writer now keeps `__LINKEDIT` last in the file and CI reports `valid on disk` / `satisfies its Designated Requirement` |
+| `getsectiondata` can find a section in an appended segment | **Built**; needs one sideloaded run |
+| iOS accepts a bundle whose executable was rewritten after linking | **Unverified**: no sideloader has loaded one |
 | Section and segment names fit 16 bytes | A hard limit `gen_embed.py` asserts, and `MachO` enforces it |
 | The whole thing is legal to distribute | Yes: no Apple SDK, no Apple binaries, no game data ships. The template is built from MIT-licensed host sources by the project's own CI |
 

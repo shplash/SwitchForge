@@ -353,9 +353,14 @@ with hard disk-space preconditions. That is what this app's stage model is for.
 
 Recorded so nobody mistakes silence for success:
 
-- No game dump, no `prod.keys` and no physical device were available here, so
-  nothing in this document was measured on an iPhone by this project. Every
-  timing quoted is upstream's, from its own documentation.
+- **Superseded in part.** When this document was written, no game dump, no
+  `prod.keys` and no physical device were available, so nothing in it was measured on
+  an iPhone. A device and one dump have since been used: the extraction half of the
+  pipeline (package, keys, ExeFS, RomFS, image) has run on an iPhone 16,1 against
+  *The King is Watching*, and the results are in
+  [compatibility.md](compatibility.md) and [handover.md](handover.md). Everything
+  below this point remains unmeasured, and every timing quoted here is upstream's,
+  from its own documentation.
 - Runtime compilation of a *real translated game shader* has not been attempted.
   Only the built-in self-test has run through this app's compiler.
 - Whether LLVM's ARM64 Linux `clang` and `ld64.lld` can be made to work inside
