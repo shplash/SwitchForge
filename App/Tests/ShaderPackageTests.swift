@@ -487,8 +487,11 @@ final class ShaderPackageTests: XCTestCase {
     }
 
     func testTheMapRefusesAKeyThatIsNotSixteenHexDigits() {
+        // The empty key needs a column after it: the row's trailing whitespace is trimmed,
+        // so a line ending in a tab would lose its fourth column entirely and be refused
+        // for the wrong reason.
         for key in ["001122334455667", "00112233445566778", "00112233445566zz", ""] {
-            let text = "one\ttwo\tps\t\(key)"
+            let text = "one\ttwo\tps\t\(key)\twhere"
             XCTAssertThrowsError(try ShaderPackage.map(from: text), "\(key) should be refused") { error in
                 guard case ShaderPackage.Error.unreadable(let why) = error else {
                     return XCTFail("expected unreadable, got \(error)")

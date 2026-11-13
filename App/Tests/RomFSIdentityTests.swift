@@ -151,9 +151,11 @@ final class RomFSIdentityTests: XCTestCase {
     }
 
     func testAnImageWithADifferentIndexGetsADifferentHash() throws {
-        // The point of the check: two images whose indexes differ must not compare
-        // equal, or the host would mount the wrong one. The index is where a file's
-        // size and name live, so an image holding more data has a different index.
+        // The point of the check: two images whose indexes differ must not compare equal,
+        // or the host would mount the wrong one. The index is where a file's size and name
+        // live, so an image holding more data has a different index. The two images are the
+        // same total length, because the data region is padded to 16 bytes either way —
+        // which is why the size alone would not tell them apart.
         let first = imageBytes(data: [1, 2, 3, 4])
         let second = imageBytes(data: [1, 2, 3, 4, 5])
 
@@ -162,9 +164,9 @@ final class RomFSIdentityTests: XCTestCase {
         let b = try RomFSIdentity.value(ofImageAt: try writeImage(second, named: "b.img"),
                                         title: "T", version: "1", build: "1")
 
+        XCTAssertEqual(a.size, b.size, "the fixtures are only interesting if the sizes match")
+        XCTAssertNotEqual(a.index, b.index, "the index records the file's size, so it differs")
         XCTAssertFalse(RomFSIdentity.same(a, b))
-        XCTAssertNotEqual(a.index, b.index)
-        XCTAssertNotEqual(a.size, b.size)
     }
 
     func testTheHashCoversTheHeaderAndTheIndexAndNotTheFileData() throws {

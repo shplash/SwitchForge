@@ -182,7 +182,11 @@ enum ZipWriter {
                     // why the header is filled in below rather than as it is laid out.
                     let start = offset
                     let written = try stream(source: source, into: out, isCancelled: isCancelled)
-                    compressedSize = offset - start
+                    // `stream` writes straight to the handle, so it reports how many bytes
+                    // it put there; `offset` is not advanced by those writes. Reading the
+                    // size off `offset - start` would give 0 for every entry.
+                    compressedSize = written.written
+                    offset = start + written.written
                     uncompressedSize = written.bytes
                     crc = written.crc
                     method = written.method
@@ -299,11 +303,14 @@ enum ZipWriter {
     /// **A deflate that fails means stored, never a short stream.** A truncated deflate
     /// record would produce an archive whose entry inflates to the wrong size, so any
     /// error from the compressor discards the deflated bytes and the file is stored.
+    ///
+    /// It reports `written`, the number of bytes it put into the archive, because it writes
+    /// straight to the handle and the caller's own position counter cannot see them.
     private static func stream(
         source: URL,
         into out: FileHandle,
         isCancelled: () -> Bool
-    ) throws -> (bytes: UInt64, crc: UInt32, method: Method) {
+    ) throws -> (bytes: UInt64, written: UInt64, crc: UInt32, method: Method) {
         let input: FileHandle
         do { input = try FileHandle(forReadingFrom: source) }
         catch { throw Error.writeFailed(source.lastPathComponent, error.localizedDescription) }
@@ -345,21 +352,23 @@ enum ZipWriter {
         let value = crc.finalize()
         if worthDeflating, bytes >= UInt64(minDeflateBytes), deflated.count < Int(bytes) {
             try out.write(contentsOf: Data(deflated))
-            return (bytes, value, .deflated)
+            return (bytes, UInt64(deflated.count), value, .deflated)
         }
 
         // Stored: the bytes again, verbatim.
+        var stored: UInt64 = 0
         do {
             try input.seek(toOffset: 0)
             while true {
                 let piece = try input.read(upToCount: chunkSize) ?? Data()
                 if piece.isEmpty { break }
                 try out.write(contentsOf: piece)
+                stored += UInt64(piece.count)
             }
         } catch {
             throw Error.writeFailed(source.lastPathComponent, error.localizedDescription)
         }
-        return (bytes, value, .stored)
+        return (bytes, stored, value, .stored)
     }
 
     // MARK: - Reading an archive back

@@ -1,5 +1,6 @@
 import XCTest
 import Foundation
+import CryptoKit
 
 /// Tests for the last stage: the `.ipa` a sideloader installs, and the zip writer it is
 /// built on.
@@ -242,19 +243,40 @@ final class IPAPackagingTests: XCTestCase {
     // MARK: - What must never be in the archive
 
     func testTheGameDataImageIsRefusedByName() throws {
-        // The host mounts `Documents/romfs.img`, so a copy inside the app is never the one
-        // it reads — and the copy is the user's game, in a file that is easy to hand on.
+        // The host mounts the image from the app's Documents, and SwitchForge keeps it out
+        // of the app. One source file serves every case: the names differ only in letter
+        // case, and on a case-insensitive volume two of them cannot exist side by side, so
+        // the guard is checked directly rather than by writing four files.
+        let holder = try makeFile("staging/holder.bin", [1, 2, 3])
         for name in ["romfs.img", "RomFS.img", "ROMFS.IMG", "archive.json", "aoc/1.img"] {
-            let placement = try makeFile(name, [1, 2, 3])
-            let app = try makeApp(placements: [placement])
-            XCTAssertThrowsError(try IPAPackager.write(app, to: output()), "\(name) should be refused") { error in
+            let placement = HostBundle.Placement(source: holder.source, path: name)
+            XCTAssertThrowsError(
+                try IPAPackager.check(notGameData: placement, image: nil),
+                "\(name) should be refused"
+            ) { error in
                 guard case IPAPackager.Error.gameDataInApp = error else {
                     return XCTFail("expected gameDataInApp for \(name), got \(error)")
                 }
             }
-            XCTAssertFalse(FileManager.default.fileExists(atPath: output().path),
-                           "a refused build left an archive behind")
         }
+        // A name that only looks similar is not refused: the guard is exact, not a prefix.
+        XCTAssertNoThrow(try IPAPackager.check(
+            notGameData: HostBundle.Placement(source: holder.source, path: "dm/romfs.id.bak"),
+            image: nil
+        ))
+    }
+
+    func testARefusedBuildLeavesNoArchiveBehind() throws {
+        let placement = try makeFile("romfs.img", [1, 2, 3])
+        let app = try makeApp(placements: [placement])
+
+        XCTAssertThrowsError(try IPAPackager.write(app, to: output())) { error in
+            guard case IPAPackager.Error.gameDataInApp = error else {
+                return XCTFail("expected gameDataInApp, got \(error)")
+            }
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: output().path),
+                       "a refused build left an archive behind")
     }
 
     func testTheGameDataImageIsRefusedUnderAnotherName() throws {
@@ -409,6 +431,8 @@ final class IPAPackagingTests: XCTestCase {
     func testAStoredEntryIsWrittenVerbatim() throws {
         // Data that does not compress is stored, and stored data has to come back byte for
         // byte: an already-compressed payload is the normal case for a shader library.
+        // The comparison is by digest, not by array: a failure prints one line instead of
+        // two 64 KB literals into the CI log.
         var bytes = [UInt8](repeating: 0, count: 65536)
         var state: UInt64 = 0x2545_F491_4F6C_DD1D
         for index in bytes.indices {
@@ -428,7 +452,10 @@ final class IPAPackagingTests: XCTestCase {
         let info = try XCTUnwrap(try archiveEntries().first)
         XCTAssertEqual(info.method, ZipWriter.Method.stored.rawValue)
         XCTAssertEqual(info.uncompressedSize, UInt64(bytes.count))
-        XCTAssertEqual(try contents("random.bin"), bytes)
+        XCTAssertEqual(info.compressedSize, UInt64(bytes.count), "a stored entry is its own size")
+        let read = try contents("random.bin")
+        XCTAssertEqual(read.count, bytes.count)
+        XCTAssertEqual(Self.digest(read), Self.digest(bytes), "the stored bytes came back changed")
         XCTAssertEqual(result.fileCount, 1)
     }
 
@@ -442,7 +469,9 @@ final class IPAPackagingTests: XCTestCase {
         let info = try XCTUnwrap(try archiveEntries().first)
         XCTAssertEqual(info.method, ZipWriter.Method.deflated.rawValue)
         XCTAssertLessThan(info.compressedSize, info.uncompressedSize)
-        XCTAssertEqual(try contents("plain.txt"), bytes)
+        let read = try contents("plain.txt")
+        XCTAssertEqual(read.count, bytes.count)
+        XCTAssertEqual(Self.digest(read), Self.digest(bytes), "the inflated bytes do not match")
     }
 
     func testTheCRCIsTheOneTheDataHas() throws {
@@ -475,7 +504,9 @@ final class IPAPackagingTests: XCTestCase {
 
         let info = try XCTUnwrap(try archiveEntries().first)
         XCTAssertEqual(info.uncompressedSize, UInt64(bytes.count))
-        XCTAssertEqual(try contents("big.bin"), bytes)
+        let read = try contents("big.bin")
+        XCTAssertEqual(read.count, bytes.count)
+        XCTAssertEqual(Self.digest(read), Self.digest(bytes), "the bytes across the chunk boundary changed")
     }
 
     func testAnEmptyFileIsAnEntryOfItsOwn() throws {
@@ -608,6 +639,11 @@ final class IPAPackagingTests: XCTestCase {
     }
 
     // MARK: - Helpers
+
+    /// A digest, so a failed byte comparison prints one line instead of two literals.
+    private static func digest(_ bytes: [UInt8]) -> String {
+        SHA256.hash(data: Data(bytes)).map { String(format: "%02x", $0) }.joined()
+    }
 
     /// The CRC-32 zip uses, computed from the polynomial rather than from the writer.
     private static func crc32(_ bytes: [UInt8]) -> UInt32 {
