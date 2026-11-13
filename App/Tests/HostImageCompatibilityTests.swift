@@ -407,7 +407,9 @@ final class HostImageCompatibilityTests: XCTestCase {
             ]),
             ("a deep path", ["1/2/3/4/5/6/7/8/9/10/leaf.bin": [9]]),
             ("many files in one directory",
-             Dictionary(uniqueKeysWithValues: (0..<300).map { ("f\(String(format: "%04d", $0))", [$0 % 251]) })),
+             Dictionary(uniqueKeysWithValues: (0..<300).map { index -> (String, [UInt8]) in
+                 ("f\(String(format: "%04d", index))", [UInt8(index % 251)])
+             })),
             ("a file larger than the 1 MiB copy chunk", [
                 "big.bin": [UInt8](repeating: 0xA5, count: (1 << 20) + 4096)
             ])
@@ -449,6 +451,10 @@ final class HostImageCompatibilityTests: XCTestCase {
                 XCTAssertFalse(entry.isDirectory, "\"\(tree.name)\": \(path) came back as a directory")
                 XCTAssertEqual(Int(entry.b), expected.count, "\"\(tree.name)\": \(path) has the wrong size")
                 let start = Int(entry.a)
+                guard start >= 0, start + expected.count <= bytes.count else {
+                    XCTFail("\"\(tree.name)\": \(path) names bytes outside the file")
+                    continue
+                }
                 XCTAssertEqual(
                     Array(bytes[start..<(start + expected.count)]), expected,
                     "\"\(tree.name)\": \(path) does not hold its bytes at the offset the index gives"
@@ -463,7 +469,7 @@ final class HostImageCompatibilityTests: XCTestCase {
                 for component in components.dropLast() {
                     prefix = prefix.isEmpty ? component : prefix + "/" + component
                     XCTAssertEqual(
-                        image.entry(prefix)?.isDirectory, true,
+                        image.entry(prefix)?.isDirectory ?? false, true,
                         "\"\(tree.name)\": \(prefix) is not a directory in the image"
                     )
                 }
