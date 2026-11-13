@@ -34,7 +34,11 @@ concurrency:
   # v5: the v4 run for 9aab696 stayed "in progress" with no runner to receive a
   # cancel, and every push after it queued behind it without ever registering a
   # check. Runs from here on join a group the orphan does not own.
-  group: switchforge-ipa-v5
+  #
+  # v6: the same thing again. Pushing 28b6f06 cancelled the run for 03b3be1 and no
+  # check for the new commit ever appeared, so the cancelled run was holding the
+  # group. Bumping the suffix is the documented way out and costs nothing.
+  group: switchforge-ipa-v6
   cancel-in-progress: true
 
 env:

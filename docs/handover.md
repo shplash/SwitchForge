@@ -556,7 +556,7 @@ From `docs/reference/packing.md` and `dm/tools` at upstream `0c07813`:
 - **The CI concurrency group can be held by an orphaned run** that no runner will
   ever receive a cancel for, and every later push then queues behind it without
   registering a check. The escape hatch is bumping the group suffix in
-  `build.yml`; it is at `switchforge-ipa-v5`.
+  `build.yml`; it is at `switchforge-ipa-v6` (bumped twice now, for this reason).
 - **`xcodebuild test` can print failures and then hang.** Both workflows wrap it with
   a step-level timeout for that reason.
 - **Large games cannot be one IPA.** Tears of the Kingdom is 372,660 entries packed
