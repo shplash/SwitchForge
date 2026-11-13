@@ -193,12 +193,7 @@ enum SyntheticPackage {
             keyArea.append(contentsOf: try AESXTS.ECB.encryptBlock(Array(areaPlain[(i * 16)..<(i * 16 + 16)]), key: areaKey))
         }
 
-        // Where the NCA will sit inside the NSP, worked out before the section is
-        // encrypted: an NCA's CTR counter counts 16-byte blocks from the start of
-        // the *file*, so the fixture has to encrypt with the same absolute offset
-        // the reader will decrypt with. XTS does not care — its tweak counts
-        // sectors from the section's own start — which is why only the CTR tests
-        // catch a mistake here.
+        // The NCA's members, worked out before the section is encrypted.
         let memberNames = (mode == .rightsIDCTR && includeTicket)
             ? ["synthetic.nca", "synthetic.tik"]
             : ["synthetic.nca"]
@@ -206,6 +201,17 @@ enum SyntheticPackage {
         let ncaOffsetInNSP = UInt64(0x10 + memberNames.count * 0x18 + memberNamesLength)
 
         // The section, encrypted.
+        //
+        // **A CTR section's counter counts 16-byte blocks from the section's place in
+        // the NCA, not from its place in the NSP.** This fixture used to encrypt with
+        // `ncaOffsetInNSP + sectionOffset`, and the reader decrypted with the same
+        // number, so the two agreed and every test passed — while a real NSP failed on
+        // a phone, because there the NCA sits at a package offset the counter must
+        // ignore. hactool's `nca_section_fseek` keys the counter on `ctx->offset`,
+        // which is `media_to_real(media_start_offset)` — an NCA-relative number.
+        //
+        // XTS never cared: its tweak counts sectors from the section's own start.
+        // Only the CTR modes can catch this, which is why they are the regression.
         var sectionCiphertext: [UInt8]
         if encryptionType == 2 {
             sectionCiphertext = try AESXTS.encrypt(section, key: sectionKey, startSector: 0)
@@ -213,7 +219,7 @@ enum SyntheticPackage {
             sectionCiphertext = try AESCTR.decrypt(
                 section,
                 key: sectionKey,
-                counter: ctrCounter(value: ctrValue, absoluteOffset: ncaOffsetInNSP + UInt64(sectionOffset))
+                counter: ctrCounter(value: ctrValue, absoluteOffset: UInt64(sectionOffset))
             )
         }
         if let at = corruptCiphertextByteAt, at >= 0, at < sectionCiphertext.count {

@@ -46,6 +46,19 @@ struct SectionReader {
     let reader: FileRangeReader
     /// Where the section begins in the file.
     let sectionOffset: UInt64
+    /// Where the section begins **within its NCA**, which is not the same number.
+    ///
+    /// An NCA inside an NSP starts at some package offset, and the Switch encrypts
+    /// the NCA as a unit: a CTR section's counter counts from the section's place in
+    /// the NCA, never from its place in the container. hactool does exactly this —
+    /// `nca_section_fseek` calls `nca_update_ctr(ctx->ctr, ctx->offset + offset)`
+    /// where `ctx->offset` is `media_to_real(media_start_offset)`, an NCA-relative
+    /// number.
+    ///
+    /// Using the package offset here instead is a real bug that shipped: for an NCA
+    /// at package offset 0xB90 every counter was 0xB9 blocks wrong, so no CTR section
+    /// decrypted and the master hash blamed the key.
+    let counterBaseOffset: UInt64
     let sectionLength: UInt64
     let key: [UInt8]
     /// The FS header's 8 bytes at +0x140, used as a CTR section's counter high half.
@@ -66,7 +79,8 @@ struct SectionReader {
         sectionLength: UInt64,
         key: [UInt8],
         ctrValue: UInt64,
-        encryptionType: UInt8
+        encryptionType: UInt8,
+        counterBaseOffset: UInt64? = nil
     ) throws {
         guard encryptionType == 1 || encryptionType == 2 || encryptionType == 3 else {
             throw Error.unsupportedEncryption(encryptionType)
@@ -76,6 +90,7 @@ struct SectionReader {
         }
         self.reader = reader
         self.sectionOffset = sectionOffset
+        self.counterBaseOffset = counterBaseOffset ?? sectionOffset
         self.sectionLength = sectionLength
         self.key = key
         self.ctrValue = ctrValue
@@ -84,7 +99,9 @@ struct SectionReader {
         // The parameters, never the key: its length says which cipher it is for, and
         // that is all a log may carry.
         Diagnostics.debug(.crypto, "Section reader", [
-            "offset 0x\(String(sectionOffset, radix: 16))",
+            "file offset 0x\(String(sectionOffset, radix: 16))",
+            "offset in the NCA 0x\(String(self.counterBaseOffset, radix: 16))"
+                + (self.counterBaseOffset == sectionOffset ? " (same: the NCA starts at 0)" : ""),
             "length \(sectionLength)",
             "encryption type \(encryptionType)",
             "key \(key.count) byte(s), value not logged",
@@ -160,7 +177,9 @@ struct SectionReader {
         guard encrypted.count == wanted else {
             throw Error.shortRead(offset: offset, expected: wanted, got: encrypted.count)
         }
-        let counter = Self.ctrCounter(value: ctrValue, absoluteOffset: absolute)
+        // The counter counts from the section's place in the *NCA*, not in the
+        // container it happens to be stored in. See `counterBaseOffset`.
+        let counter = Self.ctrCounter(value: ctrValue, absoluteOffset: counterBaseOffset + alignedStart)
         let plain = try AESCTR.decrypt(encrypted, key: key, counter: counter)
         return Array(plain[skip..<(skip + length)])
     }

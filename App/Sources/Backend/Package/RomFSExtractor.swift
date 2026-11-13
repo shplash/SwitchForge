@@ -286,7 +286,12 @@ enum RomFSExtractor {
                     sectionLength: section.length,
                     key: candidate.key,
                     ctrValue: fsHeader.ctrValue,
-                    encryptionType: fsHeader.encryptionType
+                    encryptionType: fsHeader.encryptionType,
+                    // A CTR section's counter counts from the section's place in the
+                    // NCA, not from its place in the package it is stored in.
+                    counterBaseOffset: section.offset >= header.baseOffset
+                        ? section.offset - header.baseOffset
+                        : section.offset
                 ) else { continue }
 
                 // The master hash alone is the cheap, decisive test: it covers the

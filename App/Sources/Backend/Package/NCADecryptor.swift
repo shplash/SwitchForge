@@ -221,72 +221,73 @@ enum NCADecryptor {
 
     /// The title key, decrypted with `titlekek_<rev>` (AES-ECB).
     ///
-    /// Which revision's titlekek applies is not worth guessing: hactool uses the
-    /// NCA's own master key revision, while the ticket carries one as well, and
-    /// they can differ. Both are offered and the master hash decides.
+    /// hactool uses the **NCA's** master key revision (`titlekeks[ctx->crypto_type]`)
+    /// and ignores the ticket's own field, so that is tried first. The ticket's is
+    /// kept as a second candidate because the two are not required to agree and the
+    /// master hash decides — but the log names which revision produced the key.
     static func titleKeyCandidates(ticket: Ticket, header: NCAHeader, keys: KeySet) -> [KeyCandidate] {
         var seen = Set<Int>()
         var out: [KeyCandidate] = []
-        for revision in [ticket.masterKeyRevision, header.masterKeyRevision] where seen.insert(revision).inserted {
+        for (order, revision) in [header.masterKeyRevision, ticket.masterKeyRevision].enumerated()
+        where seen.insert(revision).inserted {
             let name = String(format: "titlekek_%02x", revision)
             guard let kek = keys.key(name) else { continue }
             guard let titleKey = try? AESXTS.ECB.decryptBlock(ticket.encryptedTitleKey, key: kek) else { continue }
-            out.append(KeyCandidate(label: "the ticket's title key (via \(name))", key: titleKey))
+            out.append(KeyCandidate(
+                label: "the ticket's title key (via \(name), the "
+                    + (order == 0 ? "NCA's" : "ticket's") + " revision)",
+                key: titleKey
+            ))
         }
         return out
     }
 
-    /// Every way this NCA's section key can plausibly be derived, with the cipher
-    /// the section declares tried first.
+    /// Every way this NCA's section key can plausibly be derived.
+    ///
+    /// hactool's `nca_process` splits on one thing only — whether the header carries
+    /// a rights ID — and the two branches do not overlap:
+    ///
+    /// - **Rights ID.** The section key is the ticket's title key, decrypted with
+    ///   `titlekek_<master key revision>`, and the cipher is AES-CTR. The key area is
+    ///   not looked at at all. The titlekek revision comes from the **NCA's** master
+    ///   key revision, not the ticket's.
+    /// - **No rights ID.** The section key comes from the key area, decrypted with
+    ///   `key_area_key_<area>_<revision>`: entry 2 (16 bytes) for AES-CTR, entries 0+1
+    ///   (32 bytes) for AES-XTS.
+    ///
+    /// An earlier version offered all of these at once and let the master hash pick,
+    /// which made a wrong key and a wrong counter look identical in the log. The two
+    /// branches are now separate so the failure names which one was searched.
     static func sectionKeyCandidates(
         header: NCAHeader,
         section: SectionHeader,
         ticket: Ticket?,
         keys: KeySet
     ) -> [KeyCandidate] {
-        var xts: [KeyCandidate] = []
-        var ctr: [KeyCandidate] = []
-
-        // 1. A rights-ID NCA is covered by a ticket, and hactool's `nca.c` uses
-        //    the decrypted title key directly as the section key.
-        if let ticket {
-            ctr.append(contentsOf: titleKeyCandidates(ticket: ticket, header: header, keys: keys))
+        if header.hasRightsId {
+            guard let ticket else { return [] }
+            // A rights-ID section is CTR by construction: the key is 16 bytes and
+            // hactool builds an AES-CTR context from it whatever the FS header says.
+            // An XTS declaration here would be content this reader cannot open, and
+            // `SectionReader` refuses type 2 with a 16-byte key by name.
+            return titleKeyCandidates(ticket: ticket, header: header, keys: keys)
         }
 
-        // 2. The key area, decrypted with key_area_key_<area>_<rev>.
+        var out: [KeyCandidate] = []
         let areaName = ["application", "ocean", "system"][min(Int(header.keyAreaEncryptionKeyIndex), 2)]
         let revisionName = String(format: "%02x", header.masterKeyRevision)
         if let areaKey = keys.keyAreaKey(area: Int(header.keyAreaEncryptionKeyIndex), revision: header.masterKeyRevision),
            let area = try? keyArea(header: header, decryptingWith: areaKey), area.count >= 0x30 {
-            xts.append(KeyCandidate(
-                label: "key_area_key_\(areaName)_\(revisionName), XTS entries 0+1",
-                key: Array(area[0x00..<0x20])
-            ))
-            ctr.append(KeyCandidate(
+            out.append(KeyCandidate(
                 label: "key_area_key_\(areaName)_\(revisionName), CTR entry 2",
                 key: Array(area[0x20..<0x30])
             ))
+            out.append(KeyCandidate(
+                label: "key_area_key_\(areaName)_\(revisionName), XTS entries 0+1",
+                key: Array(area[0x00..<0x20])
+            ))
         }
-
-        // 3. The key area decrypted with the title key instead: the other way a
-        //    rights-ID NCA's key area can be wrapped.
-        if let ticket {
-            for titleKey in titleKeyCandidates(ticket: ticket, header: header, keys: keys) {
-                guard let area = try? keyArea(header: header, decryptingWith: titleKey.key), area.count >= 0x30 else { continue }
-                xts.append(KeyCandidate(
-                    label: "\(titleKey.label) → key area, XTS entries 0+1",
-                    key: Array(area[0x00..<0x20])
-                ))
-                ctr.append(KeyCandidate(
-                    label: "\(titleKey.label) → key area, CTR entry 2",
-                    key: Array(area[0x20..<0x30])
-                ))
-            }
-        }
-
-        // The FS header's own encryption type decides the order. It is only a
-        // hint: the master hash is what accepts a candidate.
-        return section.encryptionType == 2 ? xts + ctr : ctr + xts
+        return out
     }
 
     // MARK: - Sections
@@ -296,12 +297,20 @@ enum NCADecryptor {
     /// Each candidate is tried on a probe that covers the hash table, and only the
     /// winner is asked for the whole section, so a wrong candidate costs kilobytes
     /// rather than megabytes. Nothing is returned unless the hash matched.
+    ///
+    /// `ncaBaseOffset` is where this NCA begins in the file being read. It matters
+    /// for AES-CTR and only for AES-CTR: a CTR section's counter counts from the
+    /// section's place **in the NCA**, so the number the counter needs is
+    /// `section.offset - ncaBaseOffset`. Passing 0 (or omitting it) makes the counter
+    /// wrong for every NCA that is not at the start of its container, which is every
+    /// NCA in an NSP.
     static func decryptSection(
         reader: FileRangeReader,
         section: (index: Int, offset: UInt64, length: UInt64),
         sectionHeader: SectionHeader,
         candidates: [KeyCandidate],
-        limit: Int
+        limit: Int,
+        ncaBaseOffset: UInt64 = 0
     ) throws -> DecryptedSection {
         guard section.length > 0 else { throw Error.sectionMissing(section.index) }
         let cap = UInt64(max(limit, 0))
@@ -311,6 +320,26 @@ enum NCADecryptor {
         guard !candidates.isEmpty else {
             throw Error.missingKeys(["a key that opens section \(section.index)"])
         }
+
+        // Where the section starts inside the NCA, which is what a CTR counter counts
+        // from. It is the file offset minus the NCA's own place in the file.
+        let counterBase = section.offset >= ncaBaseOffset ? section.offset - ncaBaseOffset : section.offset
+
+        Diagnostics.debug(.crypto, "Decrypting section \(section.index)", [
+            "file offset 0x\(String(section.offset, radix: 16))",
+            "offset in the NCA 0x\(String(counterBase, radix: 16))",
+            "NCA starts at 0x\(String(ncaBaseOffset, radix: 16))",
+            "length \(section.length)",
+            "filesystem \(sectionHeader.fsTypeLabel), hash type \(sectionHeader.hashType), "
+                + "declared \(sectionHeader.encryptionLabel)",
+            "ctr value 0x\(String(sectionHeader.ctrValue, radix: 16))",
+            "hash table 0x\(String(sectionHeader.hashTableOffset, radix: 16)) for "
+                + "0x\(String(sectionHeader.hashTableSize, radix: 16)) bytes",
+            "pfs0 at 0x\(String(sectionHeader.pfs0Offset, radix: 16)) for "
+                + "0x\(String(sectionHeader.pfs0Size, radix: 16)) bytes",
+            "block size 0x\(String(sectionHeader.blockSize, radix: 16))",
+            "\(candidates.count) key candidate(s)"
+        ])
 
         // The probe has to reach the end of the hash table, and AES-XTS needs whole
         // 0x200-byte sectors.
@@ -338,9 +367,19 @@ enum NCADecryptor {
                 key: candidate.key,
                 header: sectionHeader,
                 sectionStart: section.offset,
-                chunkStart: section.offset
-            ) else { continue }
-            guard verify(plain, header: sectionHeader) else { continue }
+                chunkStart: section.offset,
+                counterBase: counterBase
+            ) else {
+                Diagnostics.trace(.crypto, "candidate rejected: \(candidate.label) with \(cipher)",
+                                  ["the cipher refused the bytes"])
+                continue
+            }
+            guard verify(plain, header: sectionHeader) else {
+                Diagnostics.trace(.crypto, "candidate rejected: \(candidate.label) with \(cipher)",
+                                  ["the master hash did not match"])
+                continue
+            }
+            Diagnostics.info(.crypto, "section \(section.index) accepted \(candidate.label) with \(cipher)")
 
             // Proven. Only now is the rest of the section worth decrypting.
             var bytes = plain
@@ -352,7 +391,8 @@ enum NCADecryptor {
                         key: candidate.key,
                         header: sectionHeader,
                         sectionStart: section.offset,
-                        chunkStart: section.offset + UInt64(probe)
+                        chunkStart: section.offset + UInt64(probe),
+                        counterBase: counterBase
                       )
                 else {
                     throw Error.unsupported("Section \(section.index) could not be read past byte \(probe).")
@@ -373,24 +413,33 @@ enum NCADecryptor {
     }
 
     /// Decrypts one chunk of a section.
+    ///
+    /// `counterBase` is the section's offset **within its NCA**, which is what a CTR
+    /// counter counts from. `sectionStart` is its offset in the file being read, used
+    /// only to turn `chunkStart` into a within-section offset for the XTS tweak.
     private static func decrypt(
         _ data: [UInt8],
         key: [UInt8],
         header: SectionHeader,
         sectionStart: UInt64,
-        chunkStart: UInt64
+        chunkStart: UInt64,
+        counterBase: UInt64
     ) throws -> [UInt8] {
+        let within = chunkStart - sectionStart
         if key.count == 32 {
             // AES-XTS: the tweak counts 0x200-byte data units from the section start.
-            let sector = (chunkStart - sectionStart) / UInt64(AESXTS.dataUnitSize)
+            // hactool's `nca_section_fseek` sets `sector_num = offset / sector_size`
+            // with `offset` the within-section one, so this is section-relative and
+            // needs no NCA-relative correction.
+            let sector = within / UInt64(AESXTS.dataUnitSize)
             return try AESXTS.decrypt(data, key: key, startSector: sector)
         }
 
         // AES-CTR: the counter's top half is the FS header's own 8 bytes and its
-        // bottom half the chunk's absolute offset in 16-byte blocks.
+        // bottom half the block's offset in the NCA in 16-byte blocks.
         var counter = [UInt8](repeating: 0, count: 16)
         for i in 0..<8 { counter[i] = UInt8(truncatingIfNeeded: header.ctrValue >> (8 * UInt64(7 - i))) }
-        let block = chunkStart / 16
+        let block = (counterBase + within) / 16
         for i in 0..<8 { counter[8 + i] = UInt8(truncatingIfNeeded: block >> (8 * UInt64(7 - i))) }
         return try AESCTR.decrypt(data, key: key, counter: counter)
     }

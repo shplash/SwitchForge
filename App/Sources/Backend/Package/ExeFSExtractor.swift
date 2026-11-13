@@ -139,7 +139,10 @@ enum ExeFSExtractor {
             section: section,
             sectionHeader: fsHeader,
             candidates: candidates,
-            limit: 256 * 1024 * 1024
+            limit: 256 * 1024 * 1024,
+            // A CTR section's counter counts from the section's place in the NCA, so
+            // the reader has to know where the NCA starts in the package.
+            ncaBaseOffset: header.baseOffset
         )
         steps.append(Step(title: "Section decrypted", detail: "with \(sectionData.keyLabel) using \(sectionData.cipher)"))
         steps.append(Step(
