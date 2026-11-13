@@ -312,7 +312,7 @@ enum ZipWriter {
         var crc = CRC32()
         var bytes: UInt64 = 0
         var deflated: [UInt8] = []
-        var deflater = Deflater()
+        let deflater = Deflater()
         var worthDeflating = true
 
         do {
@@ -524,73 +524,91 @@ enum ZipWriter {
     ///
     /// Apple's `COMPRESSION_ZLIB` is raw DEFLATE — no zlib header, no checksum — which is
     /// exactly the wire format a zip entry needs. The CRC is computed separately, above.
-    struct Deflater {
+    ///
+    /// **A class, not a struct, and that is not a style choice.** A struct cannot declare a
+    /// deinitializer in Swift, so a struct holding this `compression_stream` could not
+    /// release it: `stream()` abandons a deflater as soon as it decides a file is not
+    /// worth compressing, and a struct would leak one stream per such file. As a class,
+    /// `deinit` releases whatever is still open.
+    final class Deflater {
         private var stream: UnsafeMutablePointer<compression_stream>?
-        private var status: compression_status
+        /// Set when the compressor could not be started or reported an error, so a caller
+        /// stores the file instead of writing a stream it cannot trust.
+        private(set) var failed = false
 
         init() {
             let pointer = UnsafeMutablePointer<compression_stream>.allocate(capacity: 1)
-            status = compression_stream_init(pointer, COMPRESSION_STREAM_ENCODE, COMPRESSION_ZLIB)
-            stream = status == COMPRESSION_STATUS_OK ? pointer : nil
-            if status != COMPRESSION_STATUS_OK { pointer.deallocate() }
+            if compression_stream_init(pointer, COMPRESSION_STREAM_ENCODE, COMPRESSION_ZLIB)
+                == COMPRESSION_STATUS_OK {
+                stream = pointer
+            } else {
+                pointer.deallocate()
+                failed = true
+            }
         }
 
-        mutating func compress(_ data: Data) -> [UInt8] {
+        func compress(_ data: Data) -> [UInt8] {
             run(data, finish: false)
         }
 
-        mutating func finish() -> [UInt8] {
+        func finish() -> [UInt8] {
             run(nil, finish: true)
         }
 
-        private mutating func run(_ data: Data?, finish: Bool) -> [UInt8] {
-            guard var pointer = stream else { return [] }
-            defer { if !finish { stream = pointer } }
+        private func run(_ data: Data?, finish: Bool) -> [UInt8] {
+            guard let pointer = stream else { return [] }
             var out: [UInt8] = []
             var buffer = [UInt8](repeating: 0, count: max(64 * 1024, (data?.count ?? 0) + 64))
             let flags = Int32(finish ? COMPRESSION_STREAM_FINALIZE.rawValue : 0)
 
-            func pump(_ source: UnsafePointer<UInt8>?, count: Int) {
-                pointer.src_ptr = source
-                pointer.src_size = count
-                var remaining = count
-                repeat {
-                    pointer.dst_ptr = UnsafeMutablePointer<UInt8>(mutating: buffer)
-                    pointer.dst_size = buffer.count
-                    let result = compression_stream_process(&pointer, flags)
-                    status = result
-                    let produced = buffer.count - pointer.dst_size
-                    if produced > 0 { out.append(contentsOf: buffer[0..<produced]) }
-                    remaining -= count - pointer.src_size
-                    if result == COMPRESSION_STATUS_ERROR { return }
-                    if result == COMPRESSION_STATUS_END { return }
-                    // A full output buffer with nothing consumed means the stream is
-                    // waiting for input; the caller will give it more.
-                    if pointer.dst_size == 0 { continue }
-                } while pointer.src_size > 0
-            }
+            // The output buffer's pointer is only valid inside this closure, and the
+            // compressor holds it between calls, so every use of it stays here.
+            buffer.withUnsafeMutableBufferPointer { destination in
+                guard let base = destination.baseAddress else { return }
 
-            if let data, !data.isEmpty {
-                data.withUnsafeBytes { raw in
-                    pump(raw.bindMemory(to: UInt8.self).baseAddress, count: data.count)
+                func pump(_ source: UnsafePointer<UInt8>?, count: Int) {
+                    pointer.src_ptr = source
+                    pointer.src_size = count
+                    repeat {
+                        pointer.dst_ptr = base
+                        pointer.dst_size = destination.count
+                        let result = compression_stream_process(pointer, flags)
+                        let produced = destination.count - pointer.dst_size
+                        if produced > 0 {
+                            out.append(contentsOf: UnsafeBufferPointer(start: base, count: produced))
+                        }
+                        if result == COMPRESSION_STATUS_ERROR {
+                            self.failed = true
+                            return
+                        }
+                        if result == COMPRESSION_STATUS_END { return }
+                        // A full output buffer with nothing consumed means the stream is
+                        // waiting for input; the caller will give it more.
+                        if pointer.dst_size == 0 { continue }
+                    } while pointer.src_size > 0
                 }
-            } else if finish {
-                pump(nil, count: 0)
+
+                if let data, !data.isEmpty {
+                    data.withUnsafeBytes { raw in
+                        pump(raw.bindMemory(to: UInt8.self).baseAddress, count: data.count)
+                    }
+                } else if finish {
+                    pump(nil, count: 0)
+                }
             }
-            if finish {
-                compression_stream_destroy(pointer)
-                pointer.deallocate()
-                stream = nil
-            }
+            if finish { release() }
             return out
         }
 
-        deinit {
-            if let stream {
-                compression_stream_destroy(stream)
-                stream.deallocate()
-            }
+        /// Ends the stream and gives its memory back.
+        private func release() {
+            guard let stream else { return }
+            compression_stream_destroy(stream)
+            stream.deallocate()
+            self.stream = nil
         }
+
+        deinit { release() }
     }
 
     /// Raw DEFLATE in, bytes out. Apple's decoder wants to know how much to expect, and
