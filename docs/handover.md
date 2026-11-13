@@ -237,17 +237,18 @@ breaking once:
 | Decrypt RomFS (Program NCA section 1) | in source, unit-tested, reference-checked, **device-proven and real-dump-tested** | six IVFC levels, 33,114 blocks, 37 files, all read back |
 | Write the game-data image (`DMROMFS1`) | in source, unit-tested, **device-run and real-dump-run** | 541,403,418 bytes, 42 entries, read back; host mounting still unproven |
 | Read a game-data image at run time | in source, unit-tested (reader only) | host filesystem layer missing |
-| Mount the image in a host | not built | no host vendored; `Documents/romfs.img` and `romfs.id` not written |
+| Mount the image in a host | not built | no host vendored. `romfs.id` can now be written (`RomFSIdentity`), but nothing yet moves the image to `Documents/romfs.img`, which is where the host looks |
 | Merge a game update (BKTR) | not built | must be a virtual filesystem over two sections, not a rewrite |
 | Read an XCI game card image | not built | |
 | Rewrite modules | not built | port of ~2,069 lines of Python over Capstone + per-game data |
-| Split and translate shaders | not built | translator is a .NET NativeAOT binary; see below |
+| Split and translate shaders | half built | reading a split package and packing `b-<chain>.img` are in source and unit-tested; the scanners and the translator are not, and the translator is a .NET NativeAOT binary an iOS app cannot exec. See [stages-7-10.md](stages-7-10.md) |
 | Compile MSL on device | in source, device-run | `MTLDevice.makeLibrary(source:)` |
 | Parse and validate a Mach-O | in source, unit-tested | |
 | Append a segment, rewrite load commands | in source, unit-tested, **proven in CI on a real executable** | `otool` and `codesign` both accept the result |
 | `getsectiondata` finds an appended section | built, packaged as a second IPA | **never sideloaded** — this is the gate |
 | Generate the app executable | designed, not built | |
-| Package and sign the IPA | CI does it for SwitchForge itself | not for a game |
+| Write `romfs.id` for the host | in source, unit-tested | the identity `romfs_id_same` compares |
+| Package the IPA | in source, unit-tested; CI packages SwitchForge itself | `Payload/<App>.app`, read back and checked; the game's data is refused. Signing is the sideloader's step |
 
 ## The gate, and why nothing else matters first
 

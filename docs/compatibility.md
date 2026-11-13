@@ -34,13 +34,15 @@ A stage is never called "works" on the strength of its source existing.
 | Merge a game update (BKTR) | Not built | — | — | — |
 | Read an XCI game card image | Not built | — | — | — |
 | Rewrite modules | Not built | — | — | — |
-| Split and translate shaders | Not built | — | — | — |
+| Split and translate shaders | Half built: reading a split package and packing `b-<chain>.img` are **in source, unit-tested**; the scanners and the translator are not | upstream `shader_split.py`, `dmsh_build.py`, `shader_lib.py`; see [stages-7-10.md](stages-7-10.md) | partly | no |
 | Compile MSL on device | **In source** (self-test program) | — | yes | n/a |
 | Parse and validate a Mach-O | **In source, unit-tested** | Apple `loader.h`, upstream `loader.c` | n/a | n/a |
 | Append a segment and rewrite load commands | **In source, unit-tested**, and run on a real executable in CI | Apple `loader.h`, `otool` | no | n/a |
 | `getsectiondata` finds an appended section | Built, on a separate test IPA | upstream `loader.c` | **no — needs one sideloaded run** | n/a |
 | Generate the app executable | Designed, not built | upstream `loader.c`, `gen_embed.py` | — | — |
-| Package and sign the IPA | Not built | — | — | — |
+| Write `romfs.id`, the host's identity file | **In source, unit-tested** | upstream `dm/host/romfs_identity.h` | yes | n/a |
+| Package the IPA | **In source, unit-tested**; CI packages SwitchForge itself | upstream `dm/ios/tools/pack_ipa.py` | yes | n/a |
+| Sign the IPA | Not built here — CI signs SwitchForge with `codesign`; a sideloader signs a game's | — | — | — |
 
 ### The game-data image in detail
 
