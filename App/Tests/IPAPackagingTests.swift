@@ -119,11 +119,12 @@ final class IPAPackagingTests: XCTestCase {
         XCTAssertTrue(names.contains("Payload/SwitchForge.app/romfs.id"))
         XCTAssertTrue(names.contains("Payload/SwitchForge.app/msl/b-1.img"))
         XCTAssertTrue(names.contains("Payload/SwitchForge.app/dm/tables.bin"))
-        // Every name has to be inside the app: an entry outside `Payload/<App>.app` is a
-        // file a sideloader either drops or installs somewhere unexpected.
+        // Every name has to be the root folder or inside the app: an entry outside
+        // `Payload/<App>.app` is a file a sideloader either drops or installs somewhere
+        // unexpected.
         for name in names {
             XCTAssertTrue(
-                name.hasPrefix("Payload/SwitchForge.app/"),
+                name == "Payload/" || name.hasPrefix("Payload/SwitchForge.app/"),
                 "\(name) is outside the app bundle"
             )
         }

@@ -538,8 +538,8 @@ enum ZipWriter {
 
         init() {
             let pointer = UnsafeMutablePointer<compression_stream>.allocate(capacity: 1)
-            if compression_stream_init(pointer, COMPRESSION_STREAM_ENCODE, COMPRESSION_ZLIB)
-                == COMPRESSION_STATUS_OK {
+            let started = compression_stream_init(pointer, COMPRESSION_STREAM_ENCODE, COMPRESSION_ZLIB)
+            if started == COMPRESSION_STATUS_OK {
                 stream = pointer
             } else {
                 pointer.deallocate()
@@ -567,13 +567,13 @@ enum ZipWriter {
                 guard let base = destination.baseAddress else { return }
 
                 func pump(_ source: UnsafePointer<UInt8>?, count: Int) {
-                    pointer.src_ptr = source
-                    pointer.src_size = count
+                    pointer.pointee.src_ptr = source
+                    pointer.pointee.src_size = count
                     repeat {
-                        pointer.dst_ptr = base
-                        pointer.dst_size = destination.count
+                        pointer.pointee.dst_ptr = base
+                        pointer.pointee.dst_size = destination.count
                         let result = compression_stream_process(pointer, flags)
-                        let produced = destination.count - pointer.dst_size
+                        let produced = destination.count - pointer.pointee.dst_size
                         if produced > 0 {
                             out.append(contentsOf: UnsafeBufferPointer(start: base, count: produced))
                         }
@@ -584,8 +584,8 @@ enum ZipWriter {
                         if result == COMPRESSION_STATUS_END { return }
                         // A full output buffer with nothing consumed means the stream is
                         // waiting for input; the caller will give it more.
-                        if pointer.dst_size == 0 { continue }
-                    } while pointer.src_size > 0
+                        if pointer.pointee.dst_size == 0 { continue }
+                    } while pointer.pointee.src_size > 0
                 }
 
                 if let data, !data.isEmpty {
@@ -627,17 +627,17 @@ enum ZipWriter {
             var produced = 0
             try input.withUnsafeBufferPointer { source in
                 guard let base = source.baseAddress else { return }
-                pointer.src_ptr = base
-                pointer.src_size = source.count
+                pointer.pointee.src_ptr = base
+                pointer.pointee.src_size = source.count
                 while produced < size {
                     let written: Int = out.withUnsafeMutableBufferPointer { destination in
-                        pointer.dst_ptr = destination.baseAddress!.advanced(by: produced)
-                        pointer.dst_size = size - produced
+                        pointer.pointee.dst_ptr = destination.baseAddress!.advanced(by: produced)
+                        pointer.pointee.dst_size = size - produced
                         let result = compression_stream_process(pointer, Int32(COMPRESSION_STREAM_FINALIZE.rawValue))
                         if result == COMPRESSION_STATUS_ERROR {
                             return -1
                         }
-                        return (size - produced) - pointer.dst_size
+                        return (size - produced) - pointer.pointee.dst_size
                     }
                     if written < 0 {
                         throw Error.writeFailed("an archive entry", "its deflate stream is damaged")
