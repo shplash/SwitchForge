@@ -403,7 +403,7 @@ if grep -q 'repeating: 0, count: headerLength' App/Sources/Backend/IPA/ZipWriter
 else
   bad "the header is not reserved before the data is streamed"
 fi
-if grep -q 'func verify(at url: URL' App/Sources/Backend/IPA/IPAPackager.swift; then
+if grep -q 'static func verify(' App/Sources/Backend/IPA/IPAPackager.swift; then
   ok "a written IPA is read back before it is reported"
 else
   bad "nothing reads a written IPA back"
