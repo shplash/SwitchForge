@@ -5,15 +5,18 @@ import Foundation
 ///
 /// **Why this exists.** The image audit on `flash/romfs-compatibility` established that
 /// the `DMROMFS1` image this project writes satisfies every guard in the host's loader,
-/// and also that the host would still refuse it — for the wrong reason. `dm/ios/Sources/
+/// and also that the host would still not use it — for the wrong reason. `dm/ios/Sources/
 /// main.m` reads:
 ///
-///     romfs_id_check(<bundle>/romfs.id, <Documents>/romfs.img, &want, &got)
+///     romfs_id_check(<bundle>/romfs.id, <image>, &want, &got)
 ///
 /// and `dm/host/romfs_identity.h` says what that does:
 ///
-/// - `Documents/romfs.img` is the image it mounts, and `Documents/romfs` a folder in its
-///   place. SwitchForge wrote `GameData/RomFS.img`, which the host never looks at.
+/// - The image is found by `romfs_locate`: `Documents/romfs.img` **in any letter case**
+///   (`romfs_document_images` uses `caseInsensitiveCompare:`), or `Documents/romfs` as a
+///   folder in its place, or a bundled `<App>/romfs.img` (the default `DM_COPY_ROMFS=YES`
+///   build). SwitchForge wrote `GameData/RomFS.img`, in a **subfolder**, which none of
+///   those look at.
 /// - `<App>/romfs.id` is the identity it compares against, one ASCII line:
 ///   `DMROMFSID1 title=<t> version=<v> build=<b> size=<bytes> index=<16 hex>`, where
 ///   `size` and `index` decide the match and the other three only name the image in

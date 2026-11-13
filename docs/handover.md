@@ -258,6 +258,25 @@ game's own files). A stage can be all of the first three and still useless.
 | Write `romfs.id` for the host | in source, unit-tested, CI-tested | the identity `romfs_id_same` compares, hashed as `romfs_identity.h` does |
 | Package the IPA | in source, unit-tested, CI-tested | `Payload/<App>.app`, read back and checked; the game's data refused. **Never packaged a converted game**; signing is the sideloader's step |
 
+### What the real builds proved, and what they did not
+
+**Build 70, on *The King is Watching* `[0100F2B023A26000][v0].nsp`** — device and dump:
+NCA decryption; ExeFS extraction (870 data blocks, six files, all read back); the IVFC
+header's `MaxLayers` read as 7 (the master hash plus six hashed levels); all six levels
+and 33,114 blocks verified; 37 RomFS files extracted and read back; a 541,403,418-byte
+`DMROMFS1` image written, read back and verified. This is the evidence behind the
+`dump-tested` marks above.
+
+**Core Keeper, two NSPs (base game and update)** — dump, and a failure worth stating
+exactly. Both package headers parsed; eight NCA headers decrypted; **ExeFS extraction
+succeeded with 1,271 verified data blocks**; **RomFS extraction failed** because neither
+attempted title-key derivation reproduced the IVFC master hash.
+
+That failure is an unresolved **multi-package key-selection** problem. It is not evidence
+that the base game's ExeFS extraction is broken — that succeeded in the same run — and it
+is not evidence that update merging works. The update was detected and its headers read;
+nothing was merged.
+
 ## The gate, and why nothing else matters first
 
 Whether an app can append its own code to a signed, already-linked executable and

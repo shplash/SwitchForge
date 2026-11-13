@@ -6,11 +6,12 @@ import Foundation
 /// `Payload/<App>.app`. Inside that folder the host in nxnative finds things by name, and
 /// the names are taken from its own source (`dm/ios/Sources/main.m`), not from a README:
 ///
-///     <App>/<App>          the executable, which has to keep its executable mode
-///     <App>/Info.plist     iOS reads CFBundleExecutable, which has to name that binary
-///     <App>/romfs.id       the identity the host compares its game-data image against
-///     <App>/dm/            the host's own tables
-///     <App>/msl/b-<c>.img  the shader libraries, one image per chain version
+///     <App>/<App>              the executable, which has to keep its executable mode
+///     <App>/Info.plist         iOS reads CFBundleExecutable, which has to name that binary
+///     <App>/romfs.id           the identity the host compares its game-data image against
+///     <App>/dm/shader_map.tsv  the shader table the host loads (DM_NVN_SHMAP)
+///     <App>/dm/                the host's own tables
+///     <App>/msl/b-<V>.img      the shader libraries, one image per chain version
 ///
 /// **What is never in it.** The game's data — and the reason is this project's, not the
 /// host's. The host *does* accept a bundled `<App>/romfs.img` (that is nxnative's default
