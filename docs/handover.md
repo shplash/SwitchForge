@@ -542,6 +542,17 @@ From `docs/reference/packing.md` and `dm/tools` at upstream `0c07813`:
 - **`codesign` strict validation.** An appended segment that leaves `__LINKEDIT` not
   last makes the main executable fail strict validation, even though `otool` reads
   the file happily. The writer now checks the layout itself.
+- **A passing signature check says nothing about whether the image loads.** `codesign`
+  and dyld check different things. A build that `codesign --verify --deep --strict`
+  accepted was refused on a phone at `dlopen` with `segment '__LINKEDIT' file offset out
+  of order`, because dyld also requires the load commands to list the segments in
+  ascending file-offset and address order. Before trusting a rewritten executable,
+  check that rule — `MachO.validate` now does, and the packaging step checks the signed
+  artifact's `otool -l` output independently.
+- **When a shared format is involved, read the consumer's source for its error
+  strings.** The `__LINKEDIT` refusal was diagnosed in minutes by finding the message in
+  dyld's `mach_o/UnsafeHeader.cpp` and reading the condition — including the fact that it
+  names the *earlier* segment, which is what pointed at the real mistake.
 - **The CI concurrency group can be held by an orphaned run** that no runner will
   ever receive a cancel for, and every later push then queues behind it without
   registering a check. The escape hatch is bumping the group suffix in
