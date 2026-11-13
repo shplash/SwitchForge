@@ -89,7 +89,44 @@ are as they were.
 against the three sources above, and device-evidenced only in the sense that a device
 reported the value 7. Not yet device-tested or real-dump-tested as passing.
 
-## The fix that is in the tree but not proven
+## The RomFS image, and whether nxnative can mount it
+
+The image stage is the one stage whose output can be checked against another
+project's reader, and it now is. Full report:
+[romfs-image-compatibility.md](romfs-image-compatibility.md).
+
+- **The bytes are compatible.** Every guard in nxnative's `romfs_image_open`
+  (`dm/host/romfs_image.h`) is satisfied by what `GameDataArchive.write` produces:
+  magic, the 32-byte header and its three little-endian `u64`s, 24-byte packed
+  entries (`u64 a, b; u32 name; u16 nlen; u8 type, flags`), the name pool after the
+  entries, the index last, breadth-first numbering with each directory's child run
+  contiguous and sorted by name bytes, `a == next_child`, file ranges inside
+  `[32, ioff)`, names under `0x300` bytes with no `/`, no NUL, not `.` or `..`, and
+  `flags` zero. No format change was needed, so **the image build 70 produced is
+  mountable by that loader.**
+- **What is still missing is packaging, not bytes.** nxnative reads
+  `Documents/romfs.img` and compares it against a `romfs.id` inside the app bundle
+  (`dm/host/romfs_identity.h`, written by `romfs_image.py --identity` with `title=`,
+  `version=`, `build=`). SwitchForge writes `GameData/RomFS.img` with `archive.json`
+  beside it and keeps the identity line only inside that JSON. A vendored host would
+  therefore answer `ROMFS_ID_MISSING` or `ROMFS_ID_NONE` — the wrong reason. Copying
+  the image to `Documents/romfs.img` and emitting `romfs.id` is a packaging task.
+- **Deliberate divergences**, none of which stops a mount: a damaged file
+  (`IMG_ENT_DAMAGED`) is refused here because this writer only images verified bytes;
+  an empty RomFS is refused rather than written as a root-only image; empty
+  directories are dropped, because the tree is built from the extraction's file list.
+- **A real risk**: two names differing only in case are legal in the format and
+  written correctly from a manifest, but the writer reads its bytes from a
+  case-insensitive volume, so such a pair collides during *extraction*. It fails
+  loudly rather than producing a wrong image. Upstream solves it with `.dm-case-N`
+  host names and an xattr; there is no equivalent here yet.
+- **The proof is a transcription**, `App/Tests/HostImageCompatibilityTests.swift`:
+  the host's checks re-implemented in Swift, sharing no code with this project's
+  reader, run over the writer's output, plus sixteen mutations it must refuse. It
+  has **not been run** — no Xcode on the writing device — so it is a claim about what
+  the tests assert until a CI run is green.
+
+## The CTR fix, proven on one device
 
 The reported failure was real and specific:
 

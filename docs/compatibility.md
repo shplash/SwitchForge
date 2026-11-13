@@ -28,8 +28,8 @@ A stage is never called "works" on the strength of its source existing.
 | Check keys against a package | **In source, unit-tested** | — | yes | no |
 | Decrypt ExeFS (Program NCA section 0) | **In source, unit-tested**; **real-dump-tested** | hactool `nca.c` | yes | **yes** — one dump, one device (see below) |
 | Decrypt RomFS (Program NCA section 1) | **In source, unit-tested**. Its first real-dump run stopped at the IVFC header (layer count 7, fixed, not yet re-run) | hactool `nca.c`, `ivfc.h`, `romfs.c`; switchbrew `IntegrityMetaInfo`; hacPack `nca.c` | no | no |
-| Write the game-data image (`DMROMFS1`) | **In source, unit-tested** | upstream `dm/tools/romfs_image.py` | no | n/a |
-| Read a game-data image at run time | **In source, unit-tested** (the reader only) | upstream `romfs_image.py` | no | n/a |
+| Write the game-data image (`DMROMFS1`) | **In source, unit-tested**, and its output is checked against a transcription of nxnative's own loader | upstream `dm/tools/romfs_image.py`, `dm/host/romfs_image.h` | no | n/a |
+| Read a game-data image at run time | **In source, unit-tested** (the reader only) | upstream `romfs_image.py`, `romfs_image.h` | no | n/a |
 | Merge a game update (BKTR) | Not built | — | — | — |
 | Read an XCI game card image | Not built | — | — | — |
 | Rewrite modules | Not built | — | — | — |
@@ -40,6 +40,27 @@ A stage is never called "works" on the strength of its source existing.
 | `getsectiondata` finds an appended section | Built, on a separate test IPA | upstream `loader.c` | **no — needs one sideloaded run** | n/a |
 | Generate the app executable | Designed, not built | upstream `loader.c`, `gen_embed.py` | — | — |
 | Package and sign the IPA | Not built | — | — | — |
+
+### The game-data image in detail
+
+The image stage is the one stage whose output is checked against another project's
+reader rather than only this project's own.
+
+- **In source.** `GameDataArchive.swift` writes the image, reads it back, hashes it,
+  and keeps `archive.json` beside it.
+- **Unit-tested.** `App/Tests/GameDataArchiveTests.swift` covers the format, the
+  manifest, cancellation, atomic publication and a dozen damaged-index cases.
+- **Reference-checked, and cross-checked.** `App/Tests/HostImageCompatibilityTests.swift`
+  carries a transcription of nxnative's `romfs_image_open` — every guard, in the C's
+  order — and runs it over the writer's output. That is the only test here that could
+  catch a rule both this writer and this reader got wrong in the same way, which is
+  exactly what the NCA counter bug was. See
+  [romfs-image-compatibility.md](romfs-image-compatibility.md).
+- **Not device-tested against a host.** A real run produced an image (build 70,
+  541,403,418 bytes, 42 entries) and re-read it, which proves the writer is
+  self-consistent; nothing has yet mounted one. nxnative reads `Documents/romfs.img`
+  and checks it against a `romfs.id` in the app bundle, and this project writes
+  neither name yet, so the gap left is packaging rather than bytes.
 
 ### ExeFS on a real dump
 

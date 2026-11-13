@@ -49,6 +49,7 @@ for f in App/Sources/SwitchForgeApp.swift \
          App/Tests/MachOTests.swift \
          App/Tests/MachOWriterTests.swift \
          App/Tests/GameDataArchiveTests.swift \
+         App/Tests/HostImageCompatibilityTests.swift \
          App/Tests/DiagnosticsTests.swift \
          App/Tests/ExeFSExtractorTests.swift \
          App/Tests/Fixtures/SyntheticPackage.swift \
@@ -57,6 +58,7 @@ for f in App/Sources/SwitchForgeApp.swift \
          Scripts/macho-poc/main.swift \
          App/Sources/Views/RootView.swift \
          App/Sources/Views/DiagnosticsView.swift \
+         docs/romfs-image-compatibility.md \
          project.yml README.md LICENSE THIRD_PARTY_NOTICES.md; do
   [ -f "$f" ] && ok "$f" || bad "$f is missing"
 done
@@ -215,6 +217,29 @@ if grep -q 'App/Sources/Backend/Archive' project.yml; then
   ok "the test target compiles the archive sources"
 else
   bad "App/Sources/Backend/Archive is not in project.yml, so CI would not compile the archive tests"
+fi
+
+echo
+echo "The image must be checked against the host's own reader, not only ours"
+# The writer and nxnative's reader were both built from the same one-page
+# description of DMROMFS1, so a round trip through this project's own reader would
+# pass even if both had the same rule wrong. That is exactly how the NCA counter bug
+# shipped. The compatibility tests transcribe the host's checks and run them over
+# the writer's output, which is the only test here that could catch a shared mistake.
+if grep -q 'romfs_image_open\|romfs_image.h' App/Tests/HostImageCompatibilityTests.swift; then
+  ok "the host's loader is named in the compatibility tests"
+else
+  bad "nothing in the tests refers to the host's romfs_image_open"
+fi
+if grep -q 'struct HostImage' App/Tests/HostImageCompatibilityTests.swift; then
+  ok "the host's checks are transcribed for the writer's output"
+else
+  bad "there is no transcription of the host's loader, so only our own reader is tested"
+fi
+if grep -q 'maxNameLength = 0x300' App/Sources/Backend/Archive/GameDataArchive.swift; then
+  ok "the writer's name limit is the host's 0x300"
+else
+  bad "the writer's name limit has drifted from the host's 0x300"
 fi
 
 echo

@@ -3,7 +3,12 @@ name: Build SwitchForge IPA
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    # `main` publishes the IPA; a working branch runs the same job so its tests are
+    # proved before it is merged. Both share the concurrency group below, so a branch
+    # push replaces a main run rather than racing it for the draft release.
+    branches:
+      - main
+      - flash/romfs-compatibility
     paths-ignore:
       - '**.md'
       - 'LICENSE'
@@ -293,6 +298,11 @@ jobs:
         # and the build produced where the user can reach it, so a research question
         # being open no longer costs them the build they wanted. The final attach step
         # still uploads the machotest IPA when the experiment succeeds.
+        #
+        # Only a `main` run publishes. A working branch runs the same job to prove its
+        # tests, and must not replace the IPA a person is about to install with one
+        # built from unmerged code.
+        if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -407,6 +417,8 @@ jobs:
           shasum -a 256 SwitchForge-machotest.ipa
 
       - name: Attach the IPA to the private build draft
+        # Same rule as the earlier attach: only `main` publishes.
+        if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
