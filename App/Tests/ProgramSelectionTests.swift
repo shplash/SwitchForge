@@ -45,6 +45,10 @@ final class ProgramSelectionTests: XCTestCase {
         // 0x400 is neither the base, the update, nor add-on content.
         XCTAssertEqual(ProgramTitle.kind(of: 0x0100_1510_0B51_4400), .unknown)
         XCTAssertEqual(ProgramTitle.kind(of: 0x0100_1510_0B51_4C00), .unknown)
+        // A system module's ID is not a base game either: `0100000000000001` has variant
+        // 0x001, and treating an unrecognised variant as a base would let a container that
+        // is not a game be extracted as one.
+        XCTAssertEqual(ProgramTitle.kind(of: 0x0100_0000_0000_0001), .unknown)
     }
 
     /// An update and each add-on content title map back to the same base game, which is
@@ -119,10 +123,15 @@ final class ProgramSelectionTests: XCTestCase {
 
     /// Two *different* games is a question only the user can answer, so it is refused
     /// rather than guessed between.
+    ///
+    /// Both IDs are real base games — `010015100B514000` is Super Mario Bros. Wonder and
+    /// `0100A6301214E000` is Fire Emblem Engage, from upstream's game notes. The second has
+    /// to be a genuine base: `0100000000000001` is a system module with variant `0x001`,
+    /// which `ProgramTitle` reports as unknown, and two bases would then not be present.
     func testTwoDifferentBaseGamesAreRefusedRatherThanPickedBetween() {
         let decision = ProgramSelector.decide([
             candidate("one.nsp", 0x0100_1510_0B51_4000),
-            candidate("two.nsp", 0x0100_0000_0000_0001)
+            candidate("two.nsp", 0x0100_A630_1214_E000)
         ])
 
         guard case .ambiguous(let bases) = decision else {
@@ -130,7 +139,7 @@ final class ProgramSelectionTests: XCTestCase {
         }
         XCTAssertEqual(bases.count, 2)
         XCTAssertEqual(Set(bases.map { $0.programID }),
-                       [0x0100_1510_0B51_4000, 0x0100_0000_0000_0001])
+                       [0x0100_1510_0B51_4000, 0x0100_A630_1214_E000])
     }
 
     /// The Core Keeper shape: update packages and nothing else. It must be reported as
@@ -184,7 +193,7 @@ final class ProgramSelectionTests: XCTestCase {
 
         let ambiguous = ProgramSelector.blockedReason(for: .ambiguous([
             candidate("one.nsp", 0x0100_1510_0B51_4000),
-            candidate("two.nsp", 0x0100_0000_0000_0001)
+            candidate("two.nsp", 0x0100_A630_1214_E000)
         ]))
         XCTAssertTrue(ambiguous.contains("one.nsp"), ambiguous)
         XCTAssertTrue(ambiguous.contains("two.nsp"), ambiguous)

@@ -169,12 +169,20 @@ final class ExeFSExtractorTests: XCTestCase {
         let member = try XCTUnwrap(scan.programNCA)
         let header = try XCTUnwrap(member.header)
 
-        // Asked once per file: false for the first, true from then on.
-        var asked = 0
+        let staging = output.deletingLastPathComponent()
+            .appendingPathComponent(output.lastPathComponent + ".partial", isDirectory: true)
+
+        // The stop is asked for once before anything is read, and again before each file,
+        // so counting the calls would cancel before the first write and test nothing. The
+        // question the test is about is "a stop that arrives mid-write", so the answer is
+        // keyed on what is actually on disk: no file staged yet means keep going.
         XCTAssertThrowsError(try ExeFSExtractor.extract(
             package: url, scan: scan, member: member, header: header,
             keys: keys, output: output,
-            isCancelled: { asked += 1; return asked > 1 }
+            isCancelled: {
+                let staged = (try? FileManager.default.contentsOfDirectory(atPath: staging.path)) ?? []
+                return !staged.isEmpty
+            }
         )) { error in
             guard case ExeFSExtractor.Error.cancelled(let done, let total) = error else {
                 return XCTFail("expected cancelled, got \(error)")
@@ -183,8 +191,6 @@ final class ExeFSExtractorTests: XCTestCase {
             XCTAssertEqual(total, files.count)
         }
 
-        let staging = output.deletingLastPathComponent()
-            .appendingPathComponent(output.lastPathComponent + ".partial", isDirectory: true)
         XCTAssertFalse(
             FileManager.default.fileExists(atPath: staging.path),
             "a stopped extraction must not leave a staging folder behind"
