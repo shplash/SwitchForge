@@ -6,10 +6,14 @@ on:
     # `main` publishes the IPA; a working branch runs the same job so its tests are
     # proved before it is merged. Both share the concurrency group below, so a branch
     # push replaces a main run rather than racing it for the draft release.
+    #
+    # A branch that is not listed here runs nothing at all, which is how a change can
+    # reach a pull request having never been compiled. Add the branch before pushing.
     branches:
       - main
       - flash/romfs-compatibility
       - flash/stages-7-10
+      - fix/package-selection-and-cancellation
     paths-ignore:
       - '**.md'
       - 'LICENSE'
