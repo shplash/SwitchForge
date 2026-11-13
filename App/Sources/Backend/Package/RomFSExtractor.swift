@@ -304,7 +304,9 @@ enum RomFSExtractor {
                 steps.append(Step(title: "Section decrypted", detail: "with \(candidate.label)"))
                 steps.append(Step(
                     title: "IVFC master hash verified",
-                    detail: "the section's first hash table matches the master hash in its FS header"
+                    detail: "the section's first hash table matches the master hash in its FS header; "
+                        + "header declares \(ivfc.layerCount) layers (master hash + \(ivfc.levels.count) levels), "
+                        + "RomFS data is level \(IVFC.dataLevelIndex) at 0x\(String(ivfc.romfsOffset, radix: 16))"
                 ))
 
                 // Proven. Now walk the whole chain before touching the disk.

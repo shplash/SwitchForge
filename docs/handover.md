@@ -26,41 +26,68 @@ Everything else follows from that:
 
 - Repository `SwitchForge`, remote `origin`
   (`https://github.com/shplash/SwitchForge`), branch `main`.
-- `85f3c84` (the CTR fix) and `0e2e90a` (these notes) are on `origin/main`. **CI for
-  `0e2e90a` FAILED** (job `131674004132`, run `43360933993`, `Run the unit tests`,
-  exit 65): 207 tests, 3 failures, all in `NCADecryptorTests` and all caused by the
-  fix having changed the CTR counter rule without updating the tests that still
-  encoded the old one — `testStandardCTRSectionDecryptsAndVerifies` and
-  `testRightsIDNCADecryptsOnlyThroughTheTicket` called `decryptSection` without the
-  NCA base (so the counter was wrong), and `testEachLinkOfTheChainMatchesTheFixtureForCTR`
-  built its expected counter from the package offset. This is a test defect, not a
-  product defect: the production path in `ExeFSExtractor`/`RomFSExtractor` already
-  passed the base.
-- The follow-up commit makes `ncaBaseOffset` a **required** argument everywhere (no
-  default), rejects a section that starts before its NCA, checks the counter
-  arithmetic for overflow, corrects the stale "absolute offset" comments and docs, and
-  adds `App/Tests/CTRCounterTests.swift` with ground truth independent of the code
-  under test. Its CI result is the thing to read next; it has not been read yet.
-- **No IPA exists for the current tree.** The most recent attached IPA predates
-  `85f3c84`, so it still contains the CTR bug. Anyone testing today is testing the
-  bug.
+- `85f3c84` (the CTR fix), `0e2e90a` (these notes) and `ec3c0bc` (required NCA base,
+  independent CTR tests) are on `origin/main`. `0e2e90a`'s CI failed on three stale
+  tests (job `131674004132`); `ec3c0bc` fixed them.
+- **Real-device, real-dump evidence (app 0.1.0 build 69, iPhone16,1, iOS 27.0.1,
+  `The King is Watching [0100F2B023A26000][v0].nsp`, Program NCA at package offset
+  `0xB90`, master key revision 15):** the CTR fix works. Section 0 decrypts with the
+  ticket's title key via `titlekek_15` and the NCA-relative counter, the master
+  SHA-256 matches, all 870 ExeFS data blocks match, six files (57 MB) are written
+  and every one passes read-back. **Do not revisit that path.**
+- **Next real-device failure, fixed in the commit after `ec3c0bc` but not yet seen
+  working:** stage 4 stopped in `IVFC.parse` with "declares 7 level(s)". The field
+  at IVFC `+0x0C` is `MaxLayers` (switchbrew), the number of *layers*: the master
+  hash plus six hashed levels, 1 + 6 = 7. There are still exactly six level records
+  (`0x10` + 6 × `0x18` = `0xA0`, then a `0x20` salt, then the master hash at `0xC0`).
+  The parser demanded 6 and so rejected every real RomFS. It now requires 7 and
+  keeps six records. See "The IVFC layer count" below. **That change has unit tests
+  and reference checks only: no CI result and no device run yet.**
+- **No IPA exists for the IVFC fix.** Build 69 contains the working CTR path and the
+  old IVFC check, so it will fail at stage 4 exactly as reported.
 - No pull requests, no branches other than `main`.
 
 ## The next action, in order
 
-1. Read the CI result for the follow-up commit (`github_checks`). Do not assume it
+1. Read the CI result for the IVFC commit (`github_checks`). Do not assume it
    passed. If it fails, read the log, fix the cause, push again.
-3. Only after it is green: attach nothing, change nothing, and ask the user to rerun
-   `The King is Watching [0100F2B023A26000][v0].nsp` on the phone with the new IPA.
-4. Read the diagnostics log from that run before drawing any conclusion. Expected, if
-   the fix is right, in the log for section 0:
-   - `offset in the NCA 0x4000`, `NCA starts at 0xb90`, `file offset 0x4590`;
-   - a candidate labelled `the ticket's title key (via titlekek_0f, the NCA's
-     revision)` accepted with AES-CTR;
-   - the master hash matching, then every ExeFS file verifying on read-back.
-5. If section 0 still fails, the next thing to doubt is not the counter but the
-   title key derivation for master key revision 15 — and the log now says which
-   revision produced the key, which is the fact needed to tell those apart.
+2. Only after it is green and an IPA is attached: ask the user to rerun the same NSP.
+   Expected in the diagnostics log for the RomFS section:
+   - `IVFC header` with `MaxLayers 7`, the six level records (offset, size, log2
+     block size) and no key material;
+   - `IVFC master hash verified` naming 7 layers, 6 levels and the RomFS data level;
+   - `IVFC levels verified`: 6 level(s) and the block count;
+   - `RomFS metadata parsed`: a file count.
+   If any of these is missing, the stage did not succeed, whatever else it printed.
+3. If RomFS then fails, read which level and which block the log names; do not touch
+   the CTR path.
+
+## The IVFC layer count
+
+The field at IVFC `+0x0C` is **`MaxLayers`**, a count of layers, and it is `7` for an
+NCA RomFS: the master hash (kept in the header, at `0xC0`) plus the six hashed levels
+(the six `0x18`-byte records at `0x10`). So seven does not mean seven records:
+
+- switchbrew, NCA § IntegrityMetaInfo / InfoLevelHash: `MaxLayers` at `+0xC`, then
+  `Levels` for `0x90` bytes (6 × `0x18`), then `SignatureSalt` at `0xA0`.
+- hactool `ivfc.h`: `level_headers[IVFC_MAX_LEVEL]` with `IVFC_MAX_LEVEL = 6`, then
+  `_0xA0[0x20]`, then `master_hash[0x20]`. `nca_process_ivfc_section` loops
+  `IVFC_MAX_LEVEL` times and never reads the field. The RomFS is level
+  `IVFC_MAX_LEVEL - 1`, i.e. index 5.
+- hacPack `nca.c`: writes `ivfc_header.num_levels = 0x7` while filling
+  `level_headers[0...5]` (block size `0x0E`, i.e. `0x4000`).
+
+A seventh record would begin at `0xA0`, inside the salt, so the array stays six long.
+`IVFC.parse` now accepts exactly 7, still refuses everything else (6 included, which
+was the old wrong expectation), and keeps the master hash size, magic, block-size and
+geometry checks. The `IVFC header` line in the diagnostics log records the id, the
+master hash size, `MaxLayers` and all six records. Nothing about `IVFC.verify`
+changed: the zero-padded final block, the level-by-level chain and the bounds checks
+are as they were.
+
+**Status:** in source, unit-tested (`IVFCHeaderTests`, `RomFSTests`), reference-checked
+against the three sources above, and device-evidenced only in the sense that a device
+reported the value 7. Not yet device-tested or real-dump-tested as passing.
 
 ## The fix that is in the tree but not proven
 

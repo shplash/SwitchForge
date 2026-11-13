@@ -82,7 +82,8 @@ final class RomFSTests: XCTestCase {
 
         let ivfc = try IVFC.parse(fsHeader: fsHeader)
         XCTAssertEqual(ivfc.masterHash.count, 0x20)
-        XCTAssertEqual(ivfc.numLevels, UInt32(IVFC.maxLevels))
+        XCTAssertEqual(ivfc.layerCount, 7, "MaxLayers counts the master hash plus six levels")
+        XCTAssertEqual(ivfc.levels.count, 6, "and there are still six level records")
         XCTAssertEqual(ivfc.romfsOffset, built.romfsOffset)
         for i in 0..<IVFC.maxLevels {
             XCTAssertEqual(ivfc.levels[i].hashDataSize, built.levelSizes[i], "level \(i) size")
@@ -117,16 +118,17 @@ final class RomFSTests: XCTestCase {
         }
     }
 
-    /// hactool walks `IVFC_MAX_LEVEL` levels and ignores the declared count. A
-    /// header that declares another count describes a layout this reader has not
-    /// been checked against, so it is refused rather than guessed at.
-    func testADeclaredLevelCountOtherThanSixIsRefused() throws {
+    /// hactool walks `IVFC_MAX_LEVEL` records and ignores the field at 0x0C. This
+    /// reader checks it as a layer count (7), so a header that declares another
+    /// count describes a layout it has not been checked against and is refused.
+    /// `IVFCHeaderTests` covers the full set of values.
+    func testADeclaredLayerCountOtherThanSevenIsRefused() throws {
         var header = SyntheticRomFS.build().ivfcHeader
         SyntheticPackage.put(&header, 0x0C, SyntheticPackage.u32(5))
 
         XCTAssertThrowsError(try IVFC.parse(header)) { error in
-            guard case IVFC.Error.unsupportedLevelCount(let count) = error else {
-                return XCTFail("expected unsupportedLevelCount, got \(error)")
+            guard case IVFC.Error.unsupportedLayerCount(let count) = error else {
+                return XCTFail("expected unsupportedLayerCount, got \(error)")
             }
             XCTAssertEqual(count, 5)
         }

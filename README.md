@@ -53,10 +53,9 @@ with Nintendo or Apple.
 
 ## Status
 
-None of the stages below has been run against a real game dump: no dump and no
-`prod.keys` were available while they were written. What follows is what the code
-does, and where it cannot prove a result it reports the obstacle instead of
-success.
+One stage has been run against a real game dump: ExeFS extraction, for one title (see
+below). The others were written without a dump and report an obstacle instead of
+success where they cannot prove a result.
 
 This project distinguishes six different things that "works" can mean, because
 they are routinely confused:
@@ -70,15 +69,16 @@ they are routinely confused:
 | **Device-tested** | A person ran it on a physical iPhone |
 | **Real-dump-tested** | It ran against an actual game dump and its output was checked |
 
-Only the first four are true of anything here today. No stage is device-tested or
-real-dump-tested.
+Only the first four are true of most stages here. Section 0 (ExeFS) of one title,
+*The King is Watching*, has been extracted and verified on a physical iPhone from a
+real dump; nothing else is device-tested against a real dump yet.
 
 | Stage | In source | Compiles | Unit-tested | Reference-checked | Device | Real dump |
 |---|---|---|---|---|---|---|
 | Read package headers | yes | yes | yes | — | yes | no |
 | Check `prod.keys` against the package | yes | yes | yes | — | yes | no |
-| Extract ExeFS | yes | yes | yes | hactool `nca.c` | yes | no |
-| Extract RomFS | yes | yes | yes | hactool `nca.c`, `ivfc.h`, `romfs.c` | no | no |
+| Extract ExeFS | yes | yes | yes | hactool `nca.c` | yes | **yes**, one title |
+| Extract RomFS | yes | yes | yes | hactool `nca.c`, `ivfc.h`, `romfs.c`; switchbrew; hacPack | no | no (stopped at the IVFC header once; fixed, not re-run) |
 | Write the game-data image | yes | yes | yes | upstream's `DMROMFS1` format | no | n/a |
 | Compile Metal on the device | yes | yes | no | — | yes | n/a |
 | Rewrite a Mach-O (append sections) | yes | yes | yes | Apple `loader.h`, `otool` in CI | no | n/a |

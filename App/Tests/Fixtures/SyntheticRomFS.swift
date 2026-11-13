@@ -116,7 +116,10 @@ enum SyntheticRomFS {
         SyntheticPackage.put(&ivfc, 0x00, Array("IVFC".utf8))
         SyntheticPackage.put(&ivfc, 0x04, SyntheticPackage.u32(0x0002_0000))
         SyntheticPackage.put(&ivfc, 0x08, SyntheticPackage.u32(0x20))
-        SyntheticPackage.put(&ivfc, 0x0C, SyntheticPackage.u32(UInt32(IVFC.maxLevels)))
+        // MaxLayers: the master-hash layer plus six levels = 7, as hacPack writes it
+        // (`num_levels = 0x7`) and a real header carries. A literal, not a constant
+        // from the parser: this file must not agree with the parser by construction.
+        SyntheticPackage.put(&ivfc, 0x0C, SyntheticPackage.u32(7))
         for i in 0..<IVFC.maxLevels {
             let base = 0x10 + i * 0x18
             SyntheticPackage.put(&ivfc, base, SyntheticPackage.u64(offsets[i]))

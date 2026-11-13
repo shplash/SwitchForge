@@ -26,8 +26,8 @@ A stage is never called "works" on the strength of its source existing.
 | Read package headers (NSP, XCI, NSZ, XCZ, NUP) | **In source, unit-tested** | — | yes | no |
 | Summarise `prod.keys` | **In source, unit-tested** | — | yes | no |
 | Check keys against a package | **In source, unit-tested** | — | yes | no |
-| Decrypt ExeFS (Program NCA section 0) | **In source, unit-tested** | hactool `nca.c` | yes | no |
-| Decrypt RomFS (Program NCA section 1) | **In source, unit-tested** | hactool `nca.c`, `ivfc.h`, `romfs.c` | no | no |
+| Decrypt ExeFS (Program NCA section 0) | **In source, unit-tested**; **real-dump-tested** | hactool `nca.c` | yes | **yes** — one dump, one device (see below) |
+| Decrypt RomFS (Program NCA section 1) | **In source, unit-tested**. Its first real-dump run stopped at the IVFC header (layer count 7, fixed, not yet re-run) | hactool `nca.c`, `ivfc.h`, `romfs.c`; switchbrew `IntegrityMetaInfo`; hacPack `nca.c` | no | no |
 | Write the game-data image (`DMROMFS1`) | **In source, unit-tested** | upstream `dm/tools/romfs_image.py` | no | n/a |
 | Read a game-data image at run time | **In source, unit-tested** (the reader only) | upstream `romfs_image.py` | no | n/a |
 | Merge a game update (BKTR) | Not built | — | — | — |
@@ -40,6 +40,16 @@ A stage is never called "works" on the strength of its source existing.
 | `getsectiondata` finds an appended section | Built, on a separate test IPA | upstream `loader.c` | **no — needs one sideloaded run** | n/a |
 | Generate the app executable | Designed, not built | upstream `loader.c`, `gen_embed.py` | — | — |
 | Package and sign the IPA | Not built | — | — | — |
+
+### ExeFS on a real dump
+
+One real run exists, and only one: app 0.1.0 (69), iPhone16,1, iOS 27.0.1,
+*The King is Watching* `[0100F2B023A26000][v0].nsp`, Program NCA at package offset
+`0xB90`, master key revision 15, rights ID present. Section 0 decrypted with the
+ticket's title key (`titlekek_15`) under AES-CTR with the NCA-relative counter; the
+section's master SHA-256 matched; all 870 ExeFS data blocks matched their hashes; six
+files (57 MB) were written and each passed read-back. That is real-dump evidence for
+one title on one device. It says nothing about other titles, XCI, NSZ or updates.
 
 ### RomFS in detail
 
@@ -67,7 +77,8 @@ RomFS extraction is the newest stage, so its state is spelled out:
   |---|---|---|
   | The FS-specific superblock starts at `+0x8` of the FS header | `nca_fs_header_t`: `_0x0`, `_0x1`, `partition_type`, `fs_type`, `crypt_type`, `_0x5[3]`, then the union | confirmed: 1+1+1+1+1+3 = 8 |
   | `partition_type == 0` and `fs_type == 3` mean a RomFS section | `PARTITION_ROMFS = 0`, `FS_TYPE_ROMFS = 3` | confirmed |
-  | The IVFC header is `0xE0` bytes, master hash at `0xC0`, six level headers at `0x10` of `0x18` | `ivfc_hdr_t` | confirmed |
+  | The IVFC header is `0xE0` bytes, master hash at `0xC0`, six level headers at `0x10` of `0x18` | `ivfc_hdr_t` (`level_headers[IVFC_MAX_LEVEL = 6]`, `_0xA0[0x20]`, `master_hash[0x20]`); switchbrew `IntegrityMetaInfo` (`Levels` is `0x90` = 6 × `0x18`, `SignatureSalt` at `0x94` of the info block = `0xA0`) | confirmed |
+  | The field at `+0x0C` is `MaxLayers`, the count of **layers** (master hash + six levels = 7), not the number of level records | switchbrew `InfoLevelHash.MaxLayers`; hacPack writes `num_levels = 0x7` and fills `level_headers[0...5]`; hactool ignores the field. Observed `7` on a real device | confirmed; the first implementation required 6 and rejected a real game's RomFS |
   | The level "block size" is a log2 shift | `ivfc_level_hdr_t.block_size`, used as `1 << block_size` | confirmed |
   | `romfs_hdr_t` is `0x50` bytes with those ten `u64` fields in that order | `romfs_hdr_t` | confirmed |
   | A directory entry is `0x18` bytes, name at `+0x18` | `romfs_direntry_t` | confirmed |

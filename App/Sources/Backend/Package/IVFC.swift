@@ -17,24 +17,47 @@ import CryptoKit
 /// accepts a damaged one. Both are implemented separately and named after the
 /// hactool argument so the distinction cannot drift.
 ///
-/// Layout, from hactool's `ivfc.h` (0xE0 bytes):
+/// Layout, from hactool's `ivfc.h` (`ivfc_hdr_t`, 0xE0 bytes) and switchbrew's
+/// `IntegrityMetaInfo` / `InfoLevelHash`:
 ///
 ///     0x00  u32  magic "IVFC"
-///     0x04  u32  id
+///     0x04  u32  id (version)
 ///     0x08  u32  master hash size
-///     0x0C  u32  number of levels
-///     0x10  6 × level header (0x18 bytes each):
-///              u64 logical offset, u64 hash data size, u32 block size, u32 reserved
-///     0xA0  0x20 reserved
+///     0x0C  u32  MaxLayers: the number of LAYERS, which is 7 for an NCA RomFS
+///     0x10  6 × level record (0x18 bytes each, 0x90 in all):
+///              u64 logical offset, u64 hash data size, u32 block size (log2), u32 reserved
+///     0xA0  0x20 signature salt (hactool: reserved)
 ///     0xC0  0x20 master hash
 ///
-/// The level header's "block size" is a **log2 shift**, not a byte count: hactool
+/// **The field at 0x0C counts layers, not level records.** The layers are the
+/// master hash (which lives in the header and is not a record) plus the six hashed
+/// levels (which are the six records). 1 + 6 = 7. That is why a real header says 7
+/// while carrying six records, and why the record array is still 6 long:
+///
+/// - hactool's `IVFC_MAX_LEVEL` is 6 and it ignores the field entirely;
+/// - switchbrew gives `Levels` as 0x90 bytes, which is 6 × 0x18, and names 0x0C
+///   `MaxLayers`;
+/// - hacPack writes `num_levels = 0x7` while building exactly
+///   `level_headers[0...5]`.
+///
+/// A seventh record would start at 0xA0, inside the salt, so 7 cannot mean seven
+/// records. An earlier version of this file called the field "number of levels",
+/// required it to be 6, and so rejected every real RomFS (observed on a device,
+/// The King is Watching: "declares 7 level(s)").
+///
+/// The level record's "block size" is a **log2 shift**, not a byte count: hactool
 /// computes `1 << block_size`. A reader that treats it as a size asks for a
 /// 20-byte block on real content.
 struct IVFC {
 
     static let headerSize = 0xE0
+    /// The number of level records, hactool's `IVFC_MAX_LEVEL`.
     static let maxLevels = 6
+    /// What the field at 0x0C holds for an NCA RomFS: the master-hash layer plus the
+    /// six levels. Any other value describes a layout this reader has not been
+    /// checked against (Nintendo's format allows fewer layers, which save data
+    /// uses), and is refused rather than guessed at.
+    static let expectedLayerCount = maxLevels + 1
     /// The master hash is a SHA-256, and switchbrew's `IntegrityMetaInfo` puts its
     /// length in the header. Anything else is a variant this reader does not know.
     static let masterHashSize: UInt32 = 0x20
@@ -56,7 +79,7 @@ struct IVFC {
     enum Error: LocalizedError {
         case notIVFC(found: String)
         case tooShort
-        case unsupportedLevelCount(UInt32)
+        case unsupportedLayerCount(UInt32)
         case badMasterHashSize(UInt32)
         case badLevel(Int, String)
         case hashTableTooSmall(level: Int, need: Int, have: UInt64)
@@ -71,10 +94,11 @@ struct IVFC {
                     + "wrapped RomFS this reader opens."
             case .tooShort:
                 return "The section is smaller than an IVFC header (0x\(String(IVFC.headerSize, radix: 16)) bytes)."
-            case .unsupportedLevelCount(let count):
-                return "This IVFC header declares \(count) level(s). An NCA RomFS always declares "
-                    + "\(IVFC.maxLevels), and this reader does not guess at how another count would be laid out, "
-                    + "so nothing was read."
+            case .unsupportedLayerCount(let count):
+                return "This IVFC header declares \(count) layer(s) (its MaxLayers field, which counts the "
+                    + "master-hash layer plus the hashed levels). An NCA RomFS declares \(IVFC.expectedLayerCount): the "
+                    + "master hash and \(IVFC.maxLevels) levels. This reader does not guess at how another "
+                    + "count would be laid out, so nothing was read."
             case .badMasterHashSize(let size):
                 return "This IVFC header says its master hash is \(size) bytes; an NCA RomFS master hash is "
                     + "SHA-256, so it is \(IVFC.masterHashSize)."
@@ -96,7 +120,13 @@ struct IVFC {
         }
     }
 
-    var numLevels: UInt32
+    /// The header's id (version) field at 0x04. Recorded, not enforced: hacPack writes
+    /// 0x20000 and the references do not say another value is invalid.
+    var id: UInt32
+    /// The field at 0x0C, **layers** including the master-hash layer. Always
+    /// `IVFC.layerCount` once parsed. It is not the length of `levels`.
+    var layerCount: UInt32
+    /// The six level records, `IVFC.maxLevels` of them.
     var levels: [Level]
     var masterHash: [UInt8]
 
@@ -136,21 +166,39 @@ struct IVFC {
             ))
         }
 
-        // hactool ignores the declared level count and always walks
-        // IVFC_MAX_LEVEL levels. This reader validates it instead: a header that
-        // says something else describes a layout this code has not been checked
-        // against, and reading six levels of it anyway would be a guess.
-        let declaredLevels = PFS0.readU32(bytes, 0x0C)
-        guard declaredLevels == UInt32(maxLevels) else {
-            throw Error.unsupportedLevelCount(declaredLevels)
-        }
+        // hactool ignores this field and always walks IVFC_MAX_LEVEL records. This
+        // reader validates it instead, as a LAYER count: master hash + six levels =
+        // 7. A header that says something else describes a layout this code has not
+        // been checked against, and reading six records of it anyway would be a
+        // guess. (6 is refused too: it was the old, wrong expectation, and nothing
+        // in the references says an NCA RomFS ever carries it.)
+        let declaredLayers = PFS0.readU32(bytes, 0x0C)
         let declaredHashSize = PFS0.readU32(bytes, 0x08)
+        let id = PFS0.readU32(bytes, 0x04)
+        Diagnostics.debug(.ivfc, "IVFC header", [
+            "id 0x\(String(id, radix: 16))",
+            "master hash size \(declaredHashSize)",
+            "MaxLayers \(declaredLayers) (expected \(expectedLayerCount): the master hash + \(maxLevels) levels)",
+            "level records: "
+                + levels.enumerated().map { index, level in
+                    "[\(index)] offset 0x\(String(level.logicalOffset, radix: 16)) "
+                        + "size 0x\(String(level.hashDataSize, radix: 16)) log2 block \(level.blockSizeLog2)"
+                }.joined(separator: "; ")
+        ])
+        guard declaredLayers == UInt32(expectedLayerCount) else {
+            Diagnostics.error(.ivfc, "Unsupported IVFC layer count", [
+                "MaxLayers \(declaredLayers), expected \(expectedLayerCount)"
+            ])
+            throw Error.unsupportedLayerCount(declaredLayers)
+        }
         guard declaredHashSize == masterHashSize else {
+            Diagnostics.error(.ivfc, "Unsupported IVFC master hash size", ["\(declaredHashSize) bytes"])
             throw Error.badMasterHashSize(declaredHashSize)
         }
 
         return IVFC(
-            numLevels: declaredLevels,
+            id: id,
+            layerCount: declaredLayers,
             levels: levels,
             masterHash: Array(bytes[0xC0..<0xE0])
         )

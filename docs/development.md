@@ -106,7 +106,7 @@ What is covered:
   what the fixture put in, the reported steps are checked for order, and every
   refusal is checked to leave the output folder empty.
 - `RomFSTests` — the IVFC chain against a synthetic image that carries a real one:
-  the header at its real FS-header offset, the log2 block size, a declared level
+  the header at its real FS-header offset, the log2 block size, a declared layer
   count or master hash size that is not the NCA's, every level verified, a damaged
   block named by level and offset, the zero-padded final block, and the refusals a
   damaged image earns. Plus the RomFS walk — nested directories, an empty
@@ -114,6 +114,13 @@ What is covered:
   reader across data-unit boundaries, a partial final unit, a CTR counter taken
   from the offset within the NCA, and an XTS tweak counted from the section rather
   than from the file.
+- `IVFCHeaderTests` — the IVFC header assembled byte by byte from the documented
+  layout, with literals and no constants from the parser: the observed
+  `MaxLayers = 7` with six records, every other layer count refused (including 6),
+  the master hash at `0xC0` and the salt not mistaken for a record, wrong magic,
+  wrong master hash size, truncation, out-of-range block-size shifts, and the
+  verifier against a corrupted master hash, intermediate level and final RomFS
+  block, plus level geometry that is out of range or overflows.
 - `CTRCounterTests` — the AES-CTR path against ground truth that does not come from
   the code under test: NIST SP 800-38A F.5.1 for `AESCTR`, a transcription of
   hactool's `nca_update_ctr` from raw header bytes for the counter, and ciphertext

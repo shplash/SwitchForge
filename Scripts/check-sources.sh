@@ -41,6 +41,7 @@ for f in App/Sources/SwitchForgeApp.swift \
          App/Tests/NCADecryptorTests.swift \
          App/Tests/AESXTSKnownAnswerTests.swift \
          App/Tests/CTRCounterTests.swift \
+         App/Tests/IVFCHeaderTests.swift \
          App/Tests/PFS0Tests.swift \
          App/Tests/PackageIntegrityTests.swift \
          App/Tests/RomFSTests.swift \
