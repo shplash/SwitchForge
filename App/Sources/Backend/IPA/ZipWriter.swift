@@ -381,30 +381,58 @@ enum ZipWriter {
     }
 
     static func read(at url: URL) throws -> [EntryInfo] {
-        let data: Data
-        do { data = try Data(contentsOf: url) }
+        let handle: FileHandle
+        do { handle = try FileHandle(forReadingFrom: url) }
         catch { throw Error.writeFailed(url.lastPathComponent, error.localizedDescription) }
-        let bytes = [UInt8](data)
-        guard bytes.count >= 22 else { throw Error.writeFailed(url.lastPathComponent, "it is too short to be an archive") }
+        defer { try? handle.close() }
+        let total: UInt64
+        do { total = try handle.seekToEnd() }
+        catch { throw Error.writeFailed(url.lastPathComponent, error.localizedDescription) }
+        guard total >= 22 else {
+            throw Error.writeFailed(url.lastPathComponent, "it is too short to be an archive")
+        }
+
+        // Only the tail is read to find the end record, because an archive is read on a
+        // phone: an IPA of a few hundred megabytes must not be loaded to list what is in
+        // it. A comment may follow the record, so the window is the record's own size plus
+        // the longest comment a zip32 archive can carry.
+        let tailLength = Int(min(total, UInt64(22 + Int(max16))))
+        do { try handle.seek(toOffset: total - UInt64(tailLength)) }
+        catch { throw Error.writeFailed(url.lastPathComponent, error.localizedDescription) }
+        let tail = [UInt8](try handle.read(upToCount: tailLength) ?? Data())
+        guard tail.count == tailLength else {
+            throw Error.writeFailed(url.lastPathComponent, "its end could not be read")
+        }
 
         // The end record is found from the back, since a comment may follow it.
         var endAt = -1
-        var cursor = bytes.count - 22
+        var cursor = tail.count - 22
         while cursor >= 0 {
-            if u32(bytes, cursor) == 0x06054b50 { endAt = cursor; break }
+            if u32(tail, cursor) == 0x06054b50 { endAt = cursor; break }
             cursor -= 1
         }
         guard endAt >= 0 else {
             throw Error.writeFailed(url.lastPathComponent, "it has no end-of-directory record")
         }
-        let count = Int(u16(bytes, endAt + 10))
-        let directoryOffset = Int(u32(bytes, endAt + 16))
-        guard directoryOffset >= 0, directoryOffset <= bytes.count else {
-            throw Error.writeFailed(url.lastPathComponent, "its directory starts outside the file")
+        let count = Int(u16(tail, endAt + 10))
+        let directorySize = UInt64(u32(tail, endAt + 12))
+        let directoryOffset = UInt64(u32(tail, endAt + 16))
+        guard directoryOffset <= total, directorySize <= total - directoryOffset,
+              directorySize <= UInt64(Int.max) else {
+            throw Error.writeFailed(url.lastPathComponent, "its directory is not inside the file")
+        }
+
+        // Then the central directory alone, which is the only other part this reader needs.
+        do { try handle.seek(toOffset: directoryOffset) }
+        catch { throw Error.writeFailed(url.lastPathComponent, error.localizedDescription) }
+        let bytes = [UInt8](try handle.read(upToCount: Int(directorySize)) ?? Data())
+        guard bytes.count == Int(directorySize) else {
+            throw Error.writeFailed(url.lastPathComponent, "its directory could not be read whole")
         }
 
         var out: [EntryInfo] = []
-        var at = directoryOffset
+        out.reserveCapacity(count)
+        var at = 0
         for _ in 0..<count {
             guard at + 46 <= bytes.count, u32(bytes, at) == 0x02014b50 else {
                 throw Error.writeFailed(url.lastPathComponent, "a directory record is not where it should be")
@@ -420,7 +448,7 @@ enum ZipWriter {
             let localOffset = UInt64(u32(bytes, at + 42))
             let nameStart = at + 46
             guard nameStart + nameLength <= bytes.count else {
-                throw Error.writeFailed(url.lastPathComponent, "an entry's name runs past the file")
+                throw Error.writeFailed(url.lastPathComponent, "an entry's name runs past the directory")
             }
             let name = String(decoding: bytes[nameStart..<(nameStart + nameLength)], as: UTF8.self)
             out.append(EntryInfo(
@@ -439,23 +467,32 @@ enum ZipWriter {
     }
 
     /// One entry's bytes, inflated when it was deflated.
+    ///
+    /// Only that entry is read: the local header to find where its data starts, then its
+    /// compressed bytes. A file of a hundred megabytes costs a hundred megabytes, not the
+    /// whole archive, which matters on a phone.
     static func contents(of entry: EntryInfo, in url: URL) throws -> [UInt8] {
-        let data: Data
-        do { data = try Data(contentsOf: url) }
+        guard entry.compressedSize <= UInt64(Int.max), entry.uncompressedSize <= UInt64(Int.max) else {
+            throw Error.writeFailed(entry.name, "it is larger than this reader can address")
+        }
+        let handle: FileHandle
+        do { handle = try FileHandle(forReadingFrom: url) }
         catch { throw Error.writeFailed(url.lastPathComponent, error.localizedDescription) }
-        let bytes = [UInt8](data)
-        let at = Int(entry.localOffset)
-        guard at + 30 <= bytes.count, u32(bytes, at) == 0x04034b50 else {
+        defer { try? handle.close() }
+
+        do { try handle.seek(toOffset: entry.localOffset) }
+        catch { throw Error.writeFailed(entry.name, error.localizedDescription) }
+        let head = [UInt8](try handle.read(upToCount: 30) ?? Data())
+        guard head.count == 30, u32(head, 0) == 0x04034b50 else {
             throw Error.writeFailed(url.lastPathComponent, "an entry's header is not where its directory says")
         }
-        let nameLength = Int(u16(bytes, at + 26))
-        let extraLength = Int(u16(bytes, at + 28))
-        let start = at + 30 + nameLength + extraLength
-        let end = start + Int(entry.compressedSize)
-        guard start <= bytes.count, end <= bytes.count else {
-            throw Error.writeFailed(url.lastPathComponent, "an entry's bytes run past the file")
+        let skip = UInt64(u16(head, 26)) + UInt64(u16(head, 28))
+        do { try handle.seek(toOffset: entry.localOffset + 30 + skip) }
+        catch { throw Error.writeFailed(entry.name, error.localizedDescription) }
+        let raw = [UInt8](try handle.read(upToCount: Int(entry.compressedSize)) ?? Data())
+        guard raw.count == Int(entry.compressedSize) else {
+            throw Error.writeFailed(entry.name, "its bytes run past the end of the file")
         }
-        let raw = Array(bytes[start..<end])
         guard entry.method == Method.deflated.rawValue else { return raw }
         return try Inflater.inflate(raw, expecting: Int(entry.uncompressedSize))
     }
