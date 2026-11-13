@@ -380,20 +380,60 @@ jobs:
 
           # The signature the signing step just made must be a valid one for the
           # rewritten pages, which is the thing a sideloader has to be able to do.
+          #
+          # Two checks, and the difference between them is the diagnostic. `--strict`
+          # adds the checks Apple applies to a main executable; a plain verify that
+          # passes while strict fails says the signature itself is sound and the
+          # objection is to the Mach-O's layout. Printing both, plus the full segment
+          # table and the signature's own numbers, is what turns a refusal into a
+          # measurement instead of a guess.
+          echo "===== plain verification of the rewritten bundle ====="
+          /usr/bin/codesign --verify --deep --verbose=4 "$APP" 2>&1 || true
+
           echo "===== strict verification of the rewritten bundle ====="
           if ! /usr/bin/codesign --verify --deep --strict --verbose=4 "$APP" 2>&1; then
             echo
             echo "ERROR: the rewritten bundle signs but does not pass strict validation."
-            echo "The signer puts its signature at the end of the file and extends"
-            echo "__LINKEDIT to cover it, so anything with content after that segment ends"
-            echo "up inside its file range. The table below is the evidence."
+            echo
+            echo "----- every segment, every field -----"
             xcrun otool -l "$APP/SwitchForge" | awk '
-              /^ *segname / { n = $2 }
-              /^ *vmaddr /  { a = $2 }
-              /^ *vmsize /  { v = $2 }
-              /^ *fileoff / { o = $2 }
-              /^ *filesize /{ printf "%-16s vm %s+%s  file %s+%s\n", n, a, v, o, $2; n = "" }
+              /^ *cmd LC_SEGMENT_64/ { inseg = 1; print "---- LC_SEGMENT_64 ----" }
+              inseg && /^ *segname /  { print "segname  " $2 }
+              inseg && /^ *vmaddr /   { print "vmaddr   " $2 }
+              inseg && /^ *vmsize /   { print "vmsize   " $2 }
+              inseg && /^ *fileoff /  { print "fileoff  " $2 }
+              inseg && /^ *filesize / { print "filesize " $2 }
+              inseg && /^ *maxprot /  { print "maxprot  " $2 }
+              inseg && /^ *initprot / { print "initprot " $2 }
+              inseg && /^ *nsects /   { print "nsects   " $2; inseg = 0 }
             '
+            echo
+            echo "----- the code signature, as the file records it -----"
+            xcrun otool -l "$APP/SwitchForge" | awk '
+              /cmd LC_CODE_SIGNATURE/ { sig = 1 }
+              sig && /^ *dataoff / { print "LC_CODE_SIGNATURE dataoff  " $2 }
+              sig && /^ *datasize /{ print "LC_CODE_SIGNATURE datasize " $2; sig = 0 }
+            '
+            echo "file size: $(stat -f%z "$APP/SwitchForge") bytes"
+            echo
+            echo "----- the signature blob's own header -----"
+            # super_blob: magic, length, count, then each blob's magic+length.
+            # code_directory (0xfade0c02): magic, length, version, flags, hashOffset,
+            # identOffset, nSpecialSlots, nCodeSlots, codeLimit, hashSize, hashType, ...
+            SIGOFF=$(xcrun otool -l "$APP/SwitchForge" | awk '
+              /cmd LC_CODE_SIGNATURE/ { s = 1 }
+              s && /^ *dataoff / { print $2; exit }
+            ')
+            if [ -n "${SIGOFF:-}" ]; then
+              xxd -s "$SIGOFF" -l 64 -g 4 "$APP/SwitchForge"
+              # codeLimit is the 12th u32 of the CodeDirectory (offset 0x20 in it),
+              # which sits at blob+0x14 when the super_blob holds one blob.
+              echo "codeLimit (bytes the signature covers) and hashType:"
+              xxd -s $((SIGOFF + 0x14 + 0x20)) -l 16 -g 4 "$APP/SwitchForge"
+            fi
+            echo
+            echo "----- signing identity -----"
+            /usr/bin/codesign --display --verbose=4 "$APP" 2>&1 | sed -n '1,20p' || true
             exit 1
           fi
           echo "the rewritten bundle re-signs and verifies"

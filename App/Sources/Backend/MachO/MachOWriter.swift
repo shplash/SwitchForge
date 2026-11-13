@@ -76,18 +76,27 @@ enum MachOWriter {
     /// The room left between the last appended segment's virtual end and
     /// `__LINKEDIT`'s new address.
     ///
-    /// **This was 1 MiB and had to go.** The reasoning was that the signer grows
-    /// `__LINKEDIT`'s virtual size when it appends its signature, so a segment that grew
-    /// into an appended one would be a memory overlap. The reasoning was right and the
-    /// gap was the wrong answer: a Mach-O whose segments are not contiguous fails
-    /// `codesign --verify --deep --strict` with `main executable failed strict
-    /// validation`, which CI measured on the real executable. A linker emits segments
-    /// packed end to end, and the signer's growth is covered by the appended segments'
-    /// own virtual size being what it is — the new segments are placed *below*
-    /// `__LINKEDIT`, and `__LINKEDIT` grows upward from where it already is.
+    /// **This was 1 MiB, and that is what the signer objected to — not gaps in
+    /// general.** Three CI runs pin the rule down, and only this reading fits all three:
     ///
-    /// Kept as a named constant rather than deleted so the reason is recorded: anything
-    /// above one page here reintroduces the strict-validation failure.
+    /// | Run | `__LINKEDIT`'s address | strict verify |
+    /// |---|---|---|
+    /// | before the ordering fix | the linker's own, directly after `__DATA` | **passes** |
+    /// | ordering fixed, 1 MiB gap kept | 1 MiB above the appended segments | **fails** |
+    /// | ordering fixed, no gap (this) | directly after the appended segments | ? |
+    ///
+    /// The first run had gaps too — the appended segments sat a megabyte clear of
+    /// everything — and it passed. So a gap between segments is **not** by itself
+    /// invalid, and this constant is not about gaps in general. What differs between
+    /// the passing run and the failing one is `__LINKEDIT`'s own address: the passing
+    /// file kept it exactly where the linker put it, immediately after the segment
+    /// before it, and the failing file detached it. A linker always places `__LINKEDIT`
+    /// contiguously, and that is the invariant this restores.
+    ///
+    /// The last row is unproven until CI reports on it; the diagnostics in the workflow
+    /// print the plain and strict verification separately, every segment's fields and
+    /// the signature's own `codeLimit`, so the next failure — if there is one — is a
+    /// measurement rather than another guess.
     static let vmGapBeforeLinkedit: UInt64 = 0
 
     /// Where a new section ended up.

@@ -305,13 +305,29 @@ and the offsets into them still find them. The unit tests cover the last two wit
 fixture whose `__LINKEDIT` carries a symbol table before the signature, because the
 plain fixture's `__LINKEDIT` holds only the signature and would let a broken move pass.
 
-The new segments' virtual addresses take `__LINKEDIT`'s old place and it moves above
-them, so every virtual range stays contiguous — the layout a linker produces. An earlier
-version left a 1 MiB gap there instead (`vmGapAfterLinkedit`), reasoning that the signer
-grows that segment's virtual size when it adds its blob; the reasoning was right and the
-gap was the wrong answer, because `codesign --verify --deep --strict` refuses a main
-executable whose segments are not contiguous (`main executable failed strict
-validation`), which CI measured on the real executable.
+The new segments' virtual addresses take `__LINKEDIT`'s old place and it moves up to
+follow them, page aligned with no gap. An earlier version left a 1 MiB gap there
+(`vmGapAfterLinkedit`), reasoning that the signer grows that segment's virtual size when
+it adds its blob.
+
+**A gap between segments is not by itself invalid — that claim was too broad.** Three CI
+runs pin down what the signer actually objects to:
+
+| Run | `__LINKEDIT`'s address | strict verify |
+|---|---|---|
+| before the ordering fix | the linker's own, directly after `__DATA` | **passes** |
+| ordering fixed, 1 MiB gap kept | 1 MiB above the appended segments | **fails** |
+| ordering fixed, no gap | directly after the appended segments | unproven |
+
+The first run had gaps — the appended segments sat a megabyte clear of everything — and
+it passed, so gaps in general are fine. What separates the passing file from the failing
+one is `__LINKEDIT`'s own placement: the passing file kept it exactly where the linker
+put it, immediately after the segment before it; the failing file detached it. A linker
+always places `__LINKEDIT` contiguously, and the writer now restores that.
+
+The workflow prints the plain and the strict verification separately, every segment's
+fields, and the signature's own `codeLimit`, so a further refusal is measured rather than
+guessed at.
 
 One consequence of this failure is already fixed: the packaging step used to sit
 before the upload, so a failing experiment meant no IPA was published at all. The app

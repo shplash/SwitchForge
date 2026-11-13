@@ -298,23 +298,37 @@ final class MachOWriterTests: XCTestCase {
         XCTAssertNoThrow(try MachO.validate(second.image, fileLength: UInt64(second.bytes.count)))
     }
 
-    /// **The regression for the second signer failure.** With the order fixed, CI signed
-    /// the result and `codesign --verify --deep --strict` still refused it with
-    /// `main executable failed strict validation`, because the appended segments sat a
-    /// megabyte clear of `__LINKEDIT` in memory instead of continuing from where it had
-    /// been. A linker emits segments packed end to end, and the signer expects that.
-    func testTheVirtualRangesAreContiguous() throws {
+    /// **The regression for the second signer failure, stated no more strongly than the
+    /// evidence supports.**
+    ///
+    /// `__LINKEDIT` must directly follow the segment before it in memory, as a linker
+    /// places it. Three CI runs say so: the run before the ordering fix kept the
+    /// linker's own address and `codesign --verify --deep --strict` passed; the run that
+    /// moved it a megabyte clear of the appended segments failed; this layout puts it
+    /// back against them.
+    ///
+    /// This does **not** claim that a gap between any two segments is invalid — the
+    /// passing run had gaps of its own — which is why only `__LINKEDIT` is asserted
+    /// contiguous here.
+    func testLinkeditDirectlyFollowsTheSegmentBeforeIt() throws {
         let result = try appendTo(SyntheticMachO.build())
         let ordered = result.image.segments.sorted { $0.vmAddress < $1.vmAddress }
 
-        for (a, b) in zip(ordered, ordered.dropFirst()) where a.vmSize > 0 {
-            XCTAssertEqual(
-                b.vmAddress, a.vmEnd,
-                "\(b.name) starts at 0x\(String(b.vmAddress, radix: 16)) and \(a.name) ends at "
-                    + "0x\(String(a.vmEnd, radix: 16)); a linker leaves no gap and codesign refuses one"
-            )
+        guard let index = ordered.firstIndex(where: { $0.name == "__LINKEDIT" }), index > 0 else {
+            return XCTFail("__LINKEDIT should be present and not first")
         }
-        // And nothing overlaps, which the gap was originally there to prevent.
+        let previous = ordered[index - 1]
+        let linkedit = ordered[index]
+        XCTAssertEqual(
+            linkedit.vmAddress, previous.vmEnd,
+            "__LINKEDIT starts at 0x\(String(linkedit.vmAddress, radix: 16)) and \(previous.name) ends at "
+                + "0x\(String(previous.vmEnd, radix: 16)); a linker places it directly after, and the signer "
+                + "refused the layout that detached it"
+        )
+        // And it is still the last thing in memory, so the signer's growth goes upward.
+        XCTAssertEqual(ordered.last?.name, "__LINKEDIT", "__LINKEDIT must be the highest address")
+
+        // Nothing overlaps, which is what the gap was originally there to prevent.
         for (a, b) in zip(ordered, ordered.dropFirst()) {
             XCTAssertLessThanOrEqual(a.vmEnd, b.vmAddress, "\(a.name) and \(b.name) overlap")
         }
