@@ -19,6 +19,8 @@ for f in App/Sources/SwitchForgeApp.swift \
          App/Sources/Model/Storage.swift \
          App/Sources/Backend/BuildPipeline.swift \
          App/Sources/Backend/Diagnostics.swift \
+         App/Sources/Backend/CancellationToken.swift \
+         App/Sources/Backend/PipelineRunner.swift \
          App/Sources/Backend/MetalCompiler.swift \
          App/Sources/Backend/PackageInspector.swift \
          App/Sources/Backend/KeyFileInspector.swift \
@@ -30,6 +32,7 @@ for f in App/Sources/SwitchForgeApp.swift \
          App/Sources/Backend/Package/NCADecryptor.swift \
          App/Sources/Backend/Package/PackageScanner.swift \
          App/Sources/Backend/Package/ExeFSExtractor.swift \
+         App/Sources/Backend/Package/ProgramTitle.swift \
          App/Sources/Backend/Package/SectionReader.swift \
          App/Sources/Backend/Package/IVFC.swift \
          App/Sources/Backend/Package/RomFS.swift \
@@ -61,6 +64,10 @@ for f in App/Sources/SwitchForgeApp.swift \
          App/Tests/ShaderLibraryTests.swift \
          App/Tests/RomFSIdentityTests.swift \
          App/Tests/IPAPackagingTests.swift \
+         App/Tests/ProgramSelectionTests.swift \
+         App/Tests/CancellationTokenTests.swift \
+         App/Tests/TicketSignatureTests.swift \
+         App/Tests/PipelineRunnerTests.swift \
          App/Tests/Fixtures/SyntheticPackage.swift \
          App/Tests/Fixtures/SyntheticRomFS.swift \
          App/Tests/Fixtures/SyntheticMachO.swift \
@@ -472,6 +479,123 @@ if grep -rn 'outputPath = ' App/Sources/Model/AppModel.swift >/dev/null; then
   bad "something assigns outputPath; nothing writes an IPA yet"
 else
   ok "no stage claims an output file"
+fi
+
+echo
+echo "Which Program NCA is extracted must be decided from its title, not a file name"
+# The extractor used to walk the game's folder in file-name order and take the first
+# container holding any Program NCA. An update's package sorts beside the base game's
+# and holds a Program NCA of its own, so the update could be selected — and an update's
+# RomFS is a patch section, not a filesystem, so reading it as one fails its integrity
+# check for a reason that has nothing to do with the key. That is the shape of the Core
+# Keeper RomFS failure: ExeFS succeeded in the same run, RomFS did not.
+if grep -q 'static func decide' App/Sources/Backend/Package/ProgramTitle.swift; then
+  ok "the selection rule exists as a function of the parsed headers"
+else
+  bad "ProgramSelector.decide is missing, so nothing decides which Program NCA to use"
+fi
+if grep -q 'ProgramSelector.decide' App/Sources/Backend/BuildPipeline.swift; then
+  ok "both extract stages decide through ProgramSelector"
+else
+  bad "BuildPipeline does not call ProgramSelector.decide"
+fi
+if grep -q 'func programCandidates' App/Sources/Backend/BuildPipeline.swift; then
+  ok "every container's Program NCAs are gathered before a decision"
+else
+  bad "nothing gathers the candidates, so the first one found would still win"
+fi
+# The old shape, verbatim: take the first scan that has a Program NCA and break.
+if grep -n 'if let member = scan.programNCA' App/Sources/Backend/BuildPipeline.swift >/dev/null; then
+  bad "an extract stage still takes the first Program NCA it finds"
+else
+  ok "no stage takes the first Program NCA it finds"
+fi
+# A variant mask narrower than the add-on content offset makes every DLC look like its
+# base game, which is how an add-on content package would be accepted as the game.
+if grep -q 'static let variantMask: UInt64 = 0x1FFF' App/Sources/Backend/Package/ProgramTitle.swift; then
+  ok "the title variant mask covers the add-on content bit"
+else
+  bad "ProgramTitle's variant mask does not cover 0x1000, so DLC would read as the base game"
+fi
+if grep -q 'case updateOnly' App/Sources/Backend/Package/ProgramTitle.swift; then
+  ok "an update-only folder is a distinct outcome, not a generic refusal"
+else
+  bad "there is no updateOnly outcome, so an update-only folder cannot be reported as one"
+fi
+
+echo
+echo "Cancelling a build must reach the work, and must not clear a newer build"
+# A stage runs its extraction in Task.detached, which does not inherit the parent's
+# cancellation: Task.isCancelled there is always false and Task.cancel() on the parent
+# stops nothing. So the signal has to be an object the work asks.
+if grep -q 'final class CancellationToken' App/Sources/Backend/CancellationToken.swift; then
+  ok "the cancellation signal is an object the work can ask"
+else
+  bad "CancellationToken is missing, so cancellation cannot reach a detached extraction"
+fi
+if grep -q 'isCancelled: { token.isCancelled }' App/Sources/Backend/BuildPipeline.swift; then
+  ok "both extractors are handed the token"
+else
+  bad "an extractor is not handed the token, so stopping it would not reach the work"
+fi
+if grep -q 'case cancelled' App/Sources/Backend/Package/ExeFSExtractor.swift; then
+  ok "ExeFS extraction reports a stop as a stop, not a failure"
+else
+  bad "ExeFSExtractor has no cancelled outcome"
+fi
+# The race: cancelBuild cleared runningTask at once, so isBuilding went false and a new
+# build could start while the old one still wrote files — and an older build finishing
+# could then clear a newer build's reference. Clearing must be the build's own job,
+# guarded by its job ID, and cancelBuild must not do it.
+cancel_build=$(sed -n '/func cancelBuild()/,/^    }$/p' App/Sources/Model/AppModel.swift)
+if printf '%s' "$cancel_build" | grep -q 'runningTask = nil'; then
+  bad "cancelBuild clears runningTask, so the app reports itself idle while work is still running"
+else
+  ok "cancelBuild does not clear runningTask"
+fi
+if printf '%s' "$cancel_build" | grep -q 'activeToken?.cancel'; then
+  ok "cancelBuild sets the token the work actually asks"
+else
+  bad "cancelBuild does not set the token, so the extraction would never see the stop"
+fi
+if grep -q 'activeJobID == jobID' App/Sources/Model/AppModel.swift; then
+  ok "only the build that owns the reference may clear it"
+else
+  bad "nothing stops an older build from clearing a newer build's reference"
+fi
+if grep -q 'PipelineRunner.run' App/Sources/Model/AppModel.swift; then
+  ok "the stage loop is the one the tests drive"
+else
+  bad "AppModel does not use PipelineRunner, so the tested loop is not the one that runs"
+fi
+# Naming a file in this script proves it exists, not that CI compiles it. These two are
+# outside the folders the test target already lists, so they have to be listed by name.
+for f in App/Sources/Backend/CancellationToken.swift App/Sources/Backend/PipelineRunner.swift; do
+  if grep -q "$f" project.yml; then
+    ok "$f is in the test target"
+  else
+    bad "$f is not in project.yml, so CI would not compile it for the tests"
+  fi
+done
+
+echo
+echo "A ticket's signature table must match switchbrew"
+# The table was wrong for five of the seven signature types. The rights-ID match covered
+# for it, which is why it went unnoticed; a test now asserts every type.
+if grep -q 'static func ticketSignatureLength' App/Sources/Backend/Package/NCADecryptor.swift; then
+  ok "the signature length is a function that can be tested"
+else
+  bad "ticketSignatureLength is missing"
+fi
+if grep -q 'case 0x010001, 0x010004: return 0x100' App/Sources/Backend/Package/NCADecryptor.swift; then
+  ok "the RSA-2048 types are 0x100, as switchbrew gives them"
+else
+  bad "the RSA-2048 signature length is not 0x100"
+fi
+if grep -q 'case 0x010002, 0x010005: return 0x3C' App/Sources/Backend/Package/NCADecryptor.swift; then
+  ok "the ECDSA types are 0x3C, as switchbrew gives them"
+else
+  bad "the ECDSA signature length is not 0x3C"
 fi
 
 echo
