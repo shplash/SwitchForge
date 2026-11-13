@@ -283,7 +283,7 @@ What it had to get right, and where each fact came from:
 | The first 0xC00 bytes are AES-XTS with `header_key`, 0x200-byte sectors, and the sector written into bytes 8…15 of the tweak block | switchbrew, NCA § Encryption; hactool `aes.c` (`get_tweak`) | `AESXTS.tweakBlock(sector:)` is the one place that layout is decided, and IEEE 1619 known-answer vectors check it rather than this project's own encryptor |
 | The key area at +0x300 is 0x40 bytes: four 16-byte entries, decrypted with AES-ECB | hactool `nca.c` (`decrypted_keys[4][0x10]`) | An XTS section uses entries 0+1, a CTR section entry 2 |
 | A rights-ID NCA's section key comes from the ticket's title key, decrypted with `titlekek_<rev>` | hactool `nca.c`; switchbrew, Ticket | The ticket is found by matching the 16-byte rights ID, so no signature-length table has to be trusted |
-| A CTR section's counter is the FS header's 8 bytes at +0x140 over the section's absolute offset in 16-byte blocks | hactool `nca_update_ctr` | Passed in explicitly; a wrong counter fails the hash check rather than producing plausible bytes |
+| A CTR section's counter is the FS header's 8 bytes at +0x140 over the block's offset **within the NCA** in 16-byte blocks | hactool `nca_section_fseek` / `nca_update_ctr` | `ncaBaseOffset` is a required argument; a section before its NCA is refused. (This row first said "absolute offset in the file", which is what failed on a device.) |
 | A PartitionFS section carries a SHA-256 master hash over its hash table | switchbrew, NCA § HierarchicalSha256Data; hactool `nca_section_check_external_hash_table` | **This is the proof**: no wrong key, cipher, counter or tweak can reproduce it |
 
 That last row is what keeps the stage honest. The app does not report "extracted"

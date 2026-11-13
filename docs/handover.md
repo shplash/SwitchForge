@@ -26,24 +26,30 @@ Everything else follows from that:
 
 - Repository `SwitchForge`, remote `origin`
   (`https://github.com/shplash/SwitchForge`), branch `main`.
-- **One commit is local and unpushed: `85f3c84`**, the CTR counter fix described
-  below. Everything before it is on `origin/main`.
-- Last CI run whose result was actually read and was green: `a5d9df0`
-  (job `131584643240`, run `43333719501`). `2c79def` after it was documentation only;
-  its run was not read. `85f3c84` has **no CI result at all**, because it is not on
-  GitHub yet.
+- `85f3c84` (the CTR fix) and `0e2e90a` (these notes) are on `origin/main`. **CI for
+  `0e2e90a` FAILED** (job `131674004132`, run `43360933993`, `Run the unit tests`,
+  exit 65): 207 tests, 3 failures, all in `NCADecryptorTests` and all caused by the
+  fix having changed the CTR counter rule without updating the tests that still
+  encoded the old one — `testStandardCTRSectionDecryptsAndVerifies` and
+  `testRightsIDNCADecryptsOnlyThroughTheTicket` called `decryptSection` without the
+  NCA base (so the counter was wrong), and `testEachLinkOfTheChainMatchesTheFixtureForCTR`
+  built its expected counter from the package offset. This is a test defect, not a
+  product defect: the production path in `ExeFSExtractor`/`RomFSExtractor` already
+  passed the base.
+- The follow-up commit makes `ncaBaseOffset` a **required** argument everywhere (no
+  default), rejects a section that starts before its NCA, checks the counter
+  arithmetic for overflow, corrects the stale "absolute offset" comments and docs, and
+  adds `App/Tests/CTRCounterTests.swift` with ground truth independent of the code
+  under test. Its CI result is the thing to read next; it has not been read yet.
 - **No IPA exists for the current tree.** The most recent attached IPA predates
   `85f3c84`, so it still contains the CTR bug. Anyone testing today is testing the
   bug.
-- No pull requests, no branches other than `main`, working tree clean apart from this
-  file.
+- No pull requests, no branches other than `main`.
 
 ## The next action, in order
 
-1. Push `85f3c84` to `origin/main`. It triggers `Build SwitchForge IPA`
-   (`.github/workflows/build.yml`, concurrency group `switchforge-ipa-v5`).
-2. Read the run's result. Do not assume it passed. If it fails, read the log, fix the
-   cause, push again.
+1. Read the CI result for the follow-up commit (`github_checks`). Do not assume it
+   passed. If it fails, read the log, fix the cause, push again.
 3. Only after it is green: attach nothing, change nothing, and ask the user to rerun
    `The King is Watching [0100F2B023A26000][v0].nsp` on the phone with the new IPA.
 4. Read the diagnostics log from that run before drawing any conclusion. Expected, if
@@ -81,9 +87,10 @@ offsets and they become contiguous and end exactly at the NCA's size —
 
 What changed in `85f3c84`:
 
-- `App/Sources/Backend/Package/SectionReader.swift` now carries `counterBaseOffset`
-  (where the counter counts from) beside `sectionOffset` (where to read), and
-  `readCTR` uses `counterBaseOffset + alignedStart`. AES-XTS is untouched: its tweak
+- `App/Sources/Backend/Package/SectionReader.swift` derives `sectionOffsetInNCA` from
+  a required `ncaBaseOffset` (it was `counterBaseOffset`, optional, defaulting to the
+  file offset — the default is gone), and `readCTR` uses it plus `alignedStart`.
+  AES-XTS is untouched: its tweak
   counts `0x200`-byte sectors from the section's own start, which is what hactool
   does.
 - `App/Sources/Backend/Package/NCADecryptor.swift`: `decryptSection` takes

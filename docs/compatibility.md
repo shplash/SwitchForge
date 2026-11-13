@@ -80,7 +80,7 @@ RomFS extraction is the newest stage, so its state is spelled out:
   | A file's bytes are at `romfs_offset + data_offset + entry->offset` | `nca_visit_romfs_file` | confirmed |
   | A directory's files go under its own path, its child under its own path, its sibling under its **parent's** path | `nca_visit_romfs_dir` | confirmed |
   | AES-XTS sectors are numbered from the section's start | `nca_section_fread`; the per-section `sector_num` starts at 0, and NCA0's own FS headers use `(offset - 0x400) >> 9` | confirmed |
-  | AES-CTR's counter low half is the block's **absolute** file offset | `nca_update_ctr(ctr, section_contexts[i].offset)` is called with the section's absolute offset | confirmed |
+  | AES-CTR's counter low half is the block's offset **within the NCA** (not in the section, not in the package) | `nca_section_fseek` calls `nca_update_ctr(ctr, ctx->offset + offset)` with `ctx->offset = media_to_real(media_start_offset)`, an NCA-relative number | confirmed by reading; first implemented the wrong way (package offset), which failed on a device — see handover |
   | The final short block is zero-padded then hashed over the **whole** block | `memset(block, 0, read_size)` before the short read, then `sha256_hash_buffer(..., full_block ? block_size : read_size)` | confirmed |
 
   What that does **not** establish is that a real dump extracts correctly. It

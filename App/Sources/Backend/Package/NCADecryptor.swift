@@ -298,19 +298,21 @@ enum NCADecryptor {
     /// winner is asked for the whole section, so a wrong candidate costs kilobytes
     /// rather than megabytes. Nothing is returned unless the hash matched.
     ///
-    /// `ncaBaseOffset` is where this NCA begins in the file being read. It matters
-    /// for AES-CTR and only for AES-CTR: a CTR section's counter counts from the
-    /// section's place **in the NCA**, so the number the counter needs is
-    /// `section.offset - ncaBaseOffset`. Passing 0 (or omitting it) makes the counter
-    /// wrong for every NCA that is not at the start of its container, which is every
-    /// NCA in an NSP.
+    /// `ncaBaseOffset` is where this NCA begins in the file being read, and it has no
+    /// default. It matters for AES-CTR and only for AES-CTR: a CTR section's counter
+    /// counts from the section's place **in the NCA**, so the number the counter needs
+    /// is `section.offset - ncaBaseOffset`. Passing 0 for an NCA that is not at the
+    /// start of its container (every NCA in an NSP) makes the counter wrong, which is
+    /// exactly how a real package once failed. A caller that really is reading a bare
+    /// `.nca` file says `ncaBaseOffset: 0` out loud. A section that starts before its
+    /// NCA is refused rather than corrected.
     static func decryptSection(
         reader: FileRangeReader,
         section: (index: Int, offset: UInt64, length: UInt64),
         sectionHeader: SectionHeader,
         candidates: [KeyCandidate],
         limit: Int,
-        ncaBaseOffset: UInt64 = 0
+        ncaBaseOffset: UInt64
     ) throws -> DecryptedSection {
         guard section.length > 0 else { throw Error.sectionMissing(section.index) }
         let cap = UInt64(max(limit, 0))
@@ -322,8 +324,16 @@ enum NCADecryptor {
         }
 
         // Where the section starts inside the NCA, which is what a CTR counter counts
-        // from. It is the file offset minus the NCA's own place in the file.
-        let counterBase = section.offset >= ncaBaseOffset ? section.offset - ncaBaseOffset : section.offset
+        // from. It is the file offset minus the NCA's own place in the file, and an NCA
+        // cannot contain a section that starts before it does.
+        guard section.offset >= ncaBaseOffset else {
+            throw Error.unsupported(
+                "Section \(section.index) starts at 0x\(String(section.offset, radix: 16)), before the NCA "
+                    + "that owns it begins at 0x\(String(ncaBaseOffset, radix: 16)); the geometry is wrong, so "
+                    + "nothing was decrypted."
+            )
+        }
+        let counterBase = section.offset - ncaBaseOffset
 
         Diagnostics.debug(.crypto, "Decrypting section \(section.index)", [
             "file offset 0x\(String(section.offset, radix: 16))",
@@ -436,11 +446,14 @@ enum NCADecryptor {
         }
 
         // AES-CTR: the counter's top half is the FS header's own 8 bytes and its
-        // bottom half the block's offset in the NCA in 16-byte blocks.
-        var counter = [UInt8](repeating: 0, count: 16)
-        for i in 0..<8 { counter[i] = UInt8(truncatingIfNeeded: header.ctrValue >> (8 * UInt64(7 - i))) }
-        let block = (counterBase + within) / 16
-        for i in 0..<8 { counter[8 + i] = UInt8(truncatingIfNeeded: block >> (8 * UInt64(7 - i))) }
+        // bottom half the block's offset in the NCA in 16-byte blocks. The sum is
+        // checked: a section whose position plus length wrapped would otherwise be
+        // decrypted with a counter that points somewhere else entirely.
+        let (offsetInNCA, overflow) = counterBase.addingReportingOverflow(within)
+        guard !overflow else {
+            throw SectionReader.Error.badGeometry("the counter offset 0x\(String(counterBase, radix: 16)) + 0x\(String(within, radix: 16)) overflows")
+        }
+        let counter = SectionReader.ctrCounter(value: header.ctrValue, offsetInNCA: offsetInNCA)
         return try AESCTR.decrypt(data, key: key, counter: counter)
     }
 

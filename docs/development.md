@@ -112,8 +112,16 @@ What is covered:
   damaged image earns. Plus the RomFS walk — nested directories, an empty
   directory, an empty file, a traversing name, a directory cycle — and the section
   reader across data-unit boundaries, a partial final unit, a CTR counter taken
-  from the absolute offset, and an XTS tweak counted from the section rather than
-  from the file.
+  from the offset within the NCA, and an XTS tweak counted from the section rather
+  than from the file.
+- `CTRCounterTests` — the AES-CTR path against ground truth that does not come from
+  the code under test: NIST SP 800-38A F.5.1 for `AESCTR`, a transcription of
+  hactool's `nca_update_ctr` from raw header bytes for the counter, and ciphertext
+  made with raw AES-ECB and an XOR. NCAs at offsets 0, `0xB90` and `0x2A5F0`,
+  sections 0 and 1, unaligned and boundary-crossing reads, chunked and random access,
+  a wrong NCA base that must not decrypt, geometry that is refused rather than
+  corrected, and the key-selection split (rights ID → title key under the NCA's
+  titlekek; none → key area).
 - `RomFSExtractorTests` — the whole path from a synthetic NSP to a published
   folder: the manifest and its digest, a second run reporting "already extracted",
   a changed file forcing a rewrite, cancellation publishing nothing, a resumed run

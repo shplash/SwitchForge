@@ -219,7 +219,7 @@ enum SyntheticPackage {
             sectionCiphertext = try AESCTR.decrypt(
                 section,
                 key: sectionKey,
-                counter: ctrCounter(value: ctrValue, absoluteOffset: UInt64(sectionOffset))
+                counter: ctrCounter(value: ctrValue, offsetInNCA: UInt64(sectionOffset))
             )
         }
         if let at = corruptCiphertextByteAt, at >= 0, at < sectionCiphertext.count {
@@ -385,11 +385,13 @@ enum SyntheticPackage {
     }
 
     /// The AES-CTR counter an NCA's section uses: the FS header's 8 bytes over the
-    /// absolute offset in 16-byte blocks, big-endian, as hactool builds it.
-    static func ctrCounter(value: UInt64, absoluteOffset: UInt64) -> [UInt8] {
+    /// block's offset **within the NCA** in 16-byte blocks, big-endian, as hactool
+    /// builds it. The CTR tests in `CTRCounterTests` do not use this helper for their
+    /// ground truth; they carry their own.
+    static func ctrCounter(value: UInt64, offsetInNCA: UInt64) -> [UInt8] {
         var counter = [UInt8](repeating: 0, count: 16)
         for i in 0..<8 { counter[i] = UInt8(truncatingIfNeeded: value >> (8 * UInt64(7 - i))) }
-        let block = absoluteOffset / 16
+        let block = offsetInNCA / 16
         for i in 0..<8 { counter[8 + i] = UInt8(truncatingIfNeeded: block >> (8 * UInt64(7 - i))) }
         return counter
     }

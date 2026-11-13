@@ -43,7 +43,8 @@ final class RomFSTests: XCTestCase {
             sectionLength: UInt64(built.section.count),
             key: key,
             ctrValue: 0x0102_0304_0506_0708,
-            encryptionType: encryptionType
+            encryptionType: encryptionType,
+            ncaBaseOffset: 0   // the section is its own file here
         )
         return (reader, section)
     }
@@ -67,7 +68,7 @@ final class RomFSTests: XCTestCase {
         let reader = try FileRangeReader(url: url)
         let sr = try SectionReader(
             reader: reader, sectionOffset: 0, sectionLength: UInt64(section.count),
-            key: [], ctrValue: 0, encryptionType: 1
+            key: [], ctrValue: 0, encryptionType: 1, ncaBaseOffset: 0
         )
         return (reader, sr)
     }
@@ -180,7 +181,7 @@ final class RomFSTests: XCTestCase {
 
         let wrong = try SectionReader(
             reader: reader, sectionOffset: 0, sectionLength: UInt64(ciphertext.count),
-            key: [UInt8](repeating: 0x22, count: 32), ctrValue: 0, encryptionType: 2
+            key: [UInt8](repeating: 0x22, count: 32), ctrValue: 0, encryptionType: 2, ncaBaseOffset: 0
         )
         let ivfc = try IVFC.parse(built.ivfcHeader)
         XCTAssertThrowsError(try IVFC.verify(section: wrong, header: ivfc, through: 1)) { error in
@@ -501,7 +502,7 @@ final class RomFSTests: XCTestCase {
         defer { reader.close() }
         let section = try SectionReader(
             reader: reader, sectionOffset: 0, sectionLength: UInt64(ciphertext.count),
-            key: key, ctrValue: 0, encryptionType: 2
+            key: key, ctrValue: 0, encryptionType: 2, ncaBaseOffset: 0
         )
 
         for offset in [0, 1, 0x1FF, 0x200, 0x2AB, 0x3FF] as [UInt64] {
@@ -530,7 +531,7 @@ final class RomFSTests: XCTestCase {
         defer { reader.close() }
         let section = try SectionReader(
             reader: reader, sectionOffset: 0, sectionLength: UInt64(ciphertext.count),
-            key: key, ctrValue: 0, encryptionType: 2
+            key: key, ctrValue: 0, encryptionType: 2, ncaBaseOffset: 0
         )
 
         XCTAssertEqual(try section.read(offset: 0x200, length: 0x30), Array(plain[0x200..<0x230]))
@@ -567,7 +568,7 @@ final class RomFSTests: XCTestCase {
         defer { reader.close() }
         let section = try SectionReader(
             reader: reader, sectionOffset: sectionStart, sectionLength: UInt64(ciphertext.count),
-            key: key, ctrValue: 0, encryptionType: 2
+            key: key, ctrValue: 0, encryptionType: 2, ncaBaseOffset: 0
         )
 
         XCTAssertEqual(try section.read(offset: 0, length: 0x200), Array(plain[0..<0x200]))
@@ -583,24 +584,26 @@ final class RomFSTests: XCTestCase {
         )
     }
 
-    /// A CTR section's counter low half is the block's **absolute** offset in the
-    /// file, not its offset in the section. A section placed at 0x300 in the file
-    /// therefore needs a different counter from one at 0, and a reader that used
-    /// the section-relative offset would produce plausible nonsense.
-    func testSectionReaderDecryptsCTRWithAnAbsoluteCounter() throws {
+    /// A CTR section's counter low half is the block's offset **within the NCA**, not
+    /// its offset in the section and not its offset in the file the NCA is stored in.
+    /// Here the NCA begins at 0x100 and the section at 0x300 in the file, so the
+    /// section is 0x200 into the NCA, and a reader that used 0x300 (or 0) would
+    /// produce plausible nonsense. `CTRCounterTests` covers the wider matrix.
+    func testSectionReaderDecryptsCTRWithAnNCARelativeCounter() throws {
         let key = Array(0..<16).map { UInt8(0x50 &+ $0) }
         let ctrValue: UInt64 = 0x1122_3344_5566_7788
+        let ncaBase: UInt64 = 0x100
         let sectionStart: UInt64 = 0x300
         let plain = (0..<0x100).map { UInt8($0 & 0xFF) }
 
-        // Encrypt block by block, each with the counter for its own absolute
-        // position, the way hactool's `nca_update_ctr` builds it.
+        // Encrypt block by block, each with the counter for its own position in the
+        // NCA, the way hactool's `nca_update_ctr` builds it.
         var ciphertext: [UInt8] = []
         var done = 0
         while done < plain.count {
             let count = min(16, plain.count - done)
             let counter = SectionReader.ctrCounter(
-                value: ctrValue, absoluteOffset: sectionStart + UInt64(done)
+                value: ctrValue, offsetInNCA: (sectionStart - ncaBase) + UInt64(done)
             )
             ciphertext.append(contentsOf: try AESCTR.decrypt(
                 Array(plain[done..<(done + count)]), key: key, counter: counter
@@ -614,7 +617,7 @@ final class RomFSTests: XCTestCase {
         defer { reader.close() }
         let section = try SectionReader(
             reader: reader, sectionOffset: sectionStart, sectionLength: UInt64(ciphertext.count),
-            key: key, ctrValue: ctrValue, encryptionType: 3
+            key: key, ctrValue: ctrValue, encryptionType: 3, ncaBaseOffset: ncaBase
         )
 
         for start in [0, 1, 15, 16, 17, 0x40, 0x80] {
@@ -637,7 +640,7 @@ final class RomFSTests: XCTestCase {
         defer { reader.close() }
         let section = try SectionReader(
             reader: reader, sectionOffset: 0, sectionLength: UInt64(ciphertext.count),
-            key: key, ctrValue: 0, encryptionType: 2
+            key: key, ctrValue: 0, encryptionType: 2, ncaBaseOffset: 0
         )
 
         XCTAssertThrowsError(try section.read(offset: 0x3F0, length: 0x20))
@@ -652,7 +655,7 @@ final class RomFSTests: XCTestCase {
         // Type 4 is AES-CTR-EX, the patched update format.
         XCTAssertThrowsError(try SectionReader(
             reader: reader, sectionOffset: 0, sectionLength: 0x400,
-            key: [UInt8](repeating: 0, count: 16), ctrValue: 0, encryptionType: 4
+            key: [UInt8](repeating: 0, count: 16), ctrValue: 0, encryptionType: 4, ncaBaseOffset: 0
         )) { error in
             guard case SectionReader.Error.unsupportedEncryption(let type) = error else {
                 return XCTFail("expected unsupportedEncryption, got \(error)")
@@ -661,11 +664,11 @@ final class RomFSTests: XCTestCase {
         }
     }
 
-    /// The CTR counter's low half is the block's absolute offset in the file, so a
-    /// section read from a different place in the file must use a different counter.
-    func testCTRCounterFollowsTheAbsoluteOffset() {
-        let a = SectionReader.ctrCounter(value: 0x0102_0304_0506_0708, absoluteOffset: 0x0)
-        let b = SectionReader.ctrCounter(value: 0x0102_0304_0506_0708, absoluteOffset: 0x1000)
+    /// The CTR counter's low half is the block's offset in the NCA, so a section at a
+    /// different place in its NCA must use a different counter.
+    func testCTRCounterFollowsTheOffsetInTheNCA() {
+        let a = SectionReader.ctrCounter(value: 0x0102_0304_0506_0708, offsetInNCA: 0x0)
+        let b = SectionReader.ctrCounter(value: 0x0102_0304_0506_0708, offsetInNCA: 0x1000)
         XCTAssertNotEqual(a, b)
         XCTAssertEqual(Array(a[0..<8]), [1, 2, 3, 4, 5, 6, 7, 8])
         // 0x1000 / 16 = 0x100, which is the last byte of the counter's low half.

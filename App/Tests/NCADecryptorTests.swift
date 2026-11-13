@@ -199,7 +199,7 @@ final class NCADecryptorTests: XCTestCase {
     func testCTRIsItsOwnInverseAndDependsOnTheCounter() throws {
         let key = Array(0..<16).map { UInt8(0x30 &+ $0) }
         let plaintext = (0..<0x300).map { UInt8($0 & 0xFF) }
-        let counter = SyntheticPackage.ctrCounter(value: 0x0102_0304_0506_0708, absoluteOffset: 0xC00)
+        let counter = SyntheticPackage.ctrCounter(value: 0x0102_0304_0506_0708, offsetInNCA: 0xC00)
 
         let ciphertext = try AESCTR.decrypt(plaintext, key: key, counter: counter)
         XCTAssertNotEqual(ciphertext, plaintext)
@@ -278,7 +278,7 @@ final class NCADecryptorTests: XCTestCase {
         let section = try XCTUnwrap(header.enabledSections.first { $0.index == 0 })
         let decrypted = try NCADecryptor.decryptSection(
             reader: reader, section: section, sectionHeader: sectionHeader,
-            candidates: candidates, limit: 1 << 24
+            candidates: candidates, limit: 1 << 24, ncaBaseOffset: header.baseOffset
         )
 
         XCTAssertTrue(decrypted.keyLabel.contains("title key"))
@@ -322,7 +322,7 @@ final class NCADecryptorTests: XCTestCase {
         XCTAssertThrowsError(try NCADecryptor.decryptSection(
             reader: reader, section: section, sectionHeader: sectionHeader,
             candidates: [NCADecryptor.KeyCandidate(label: "a wrong key", key: wrongKey)],
-            limit: 1 << 24
+            limit: 1 << 24, ncaBaseOffset: header.baseOffset
         )) { error in
             guard case NCADecryptor.Error.noCandidateVerified = error else {
                 return XCTFail("expected noCandidateVerified, got \(error)")
@@ -353,7 +353,7 @@ final class NCADecryptorTests: XCTestCase {
 
         XCTAssertThrowsError(try NCADecryptor.decryptSection(
             reader: reader, section: section, sectionHeader: sectionHeader,
-            candidates: [], limit: 16
+            candidates: [], limit: 16, ncaBaseOffset: header.baseOffset
         )) { error in
             guard case NCADecryptor.Error.sectionTooLarge = error else {
                 return XCTFail("expected sectionTooLarge, got \(error)")
@@ -500,7 +500,7 @@ final class NCADecryptorTests: XCTestCase {
         )
         let decrypted = try NCADecryptor.decryptSection(
             reader: reader, section: section, sectionHeader: sectionHeader,
-            candidates: candidates, limit: 1 << 24
+            candidates: candidates, limit: 1 << 24, ncaBaseOffset: header.baseOffset
         )
         let verified = try NCADecryptor.verifyPFS0(in: decrypted)
         XCTAssertTrue(verified.container.entries.isEmpty)
@@ -549,8 +549,9 @@ final class NCADecryptorTests: XCTestCase {
     }
 
     /// The same walk for a CTR section. Its counter counts 16-byte blocks from the
-    /// start of the *file*, not of the section, so it is the one arrangement that
-    /// notices if the reader and the fixture disagree about where the NCA begins.
+    /// start of the *NCA*, not of the section and not of the NSP that stores it, so
+    /// it is the one arrangement that notices if the reader and the fixture disagree
+    /// about where the NCA begins.
     func testEachLinkOfTheChainMatchesTheFixtureForCTR() throws {
         let built = try SyntheticPackage.build(files: exeFSFiles, mode: .standardCTR)
         let url = try built.write(to: directory)
@@ -562,11 +563,12 @@ final class NCADecryptorTests: XCTestCase {
 
         // The reader must agree with the fixture on where the section starts.
         XCTAssertEqual(section.offset, built.ncaOffsetInNSP + UInt64(built.sectionOffset), "absolute section offset")
+        XCTAssertNotEqual(built.ncaOffsetInNSP, 0, "the NCA has to sit inside the NSP for this to mean anything")
 
-        // And AES-CTR, keyed with the counter that absolute offset implies, must
+        // And AES-CTR, keyed with the counter the NCA-relative offset implies, must
         // reproduce the fixture's plaintext.
         let counter = SyntheticPackage.ctrCounter(
-            value: built.ctrValue, absoluteOffset: section.offset
+            value: built.ctrValue, offsetInNCA: section.offset - header.baseOffset
         )
         let roundTripped = try AESCTR.decrypt(
             built.sectionCiphertext, key: built.sectionKey, counter: counter
@@ -595,7 +597,7 @@ final class NCADecryptorTests: XCTestCase {
         )
         return try NCADecryptor.decryptSection(
             reader: reader, section: section, sectionHeader: sectionHeader,
-            candidates: candidates, limit: 1 << 24
+            candidates: candidates, limit: 1 << 24, ncaBaseOffset: header.baseOffset
         )
     }
 }

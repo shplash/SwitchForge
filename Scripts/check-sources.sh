@@ -40,6 +40,7 @@ for f in App/Sources/SwitchForgeApp.swift \
          App/Sources/Backend/Archive/GameDataArchive.swift \
          App/Tests/NCADecryptorTests.swift \
          App/Tests/AESXTSKnownAnswerTests.swift \
+         App/Tests/CTRCounterTests.swift \
          App/Tests/PFS0Tests.swift \
          App/Tests/PackageIntegrityTests.swift \
          App/Tests/RomFSTests.swift \
