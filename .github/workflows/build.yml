@@ -6,10 +6,14 @@ on:
     # `main` publishes the IPA; a working branch runs the same job so its tests are
     # proved before it is merged. Both share the concurrency group below, so a branch
     # push replaces a main run rather than racing it for the draft release.
+    #
+    # A branch that is not listed here runs nothing at all, which is how a change can
+    # reach a pull request having never been compiled. Add the branch before pushing.
     branches:
       - main
       - flash/romfs-compatibility
       - flash/stages-7-10
+      - fix/package-selection-and-cancellation
     paths-ignore:
       - '**.md'
       - 'LICENSE'
@@ -413,6 +417,30 @@ jobs:
             echo "ERROR: the machotest IPA has no Payload/SwitchForge.app/SwitchForge."; exit 1; }
           grep -q '^Payload/SwitchForge.app/_CodeSignature/' machotest/contents.txt || {
             echo "ERROR: the machotest IPA is not signed."; exit 1; }
+
+          # The section the writer appended must be in the load commands by the exact
+          # (segment, section) pair `getsectiondata` matches. Printing the segments
+          # above shows the layout to a reader; this asserts the thing the device check
+          # depends on, so a writer that stopped emitting the section fails here rather
+          # than on a phone.
+          xcrun otool -l "$APP/SwitchForge" | awk '
+            /^ *sectname / { s = $2 }
+            /^ *segname /  { g = $2; if (s != "") { print g "," s; s = "" } }
+          ' > machotest/sections.txt
+          grep -qx '__DMPOCT,__dmpocx0' machotest/sections.txt || {
+            echo "ERROR: the rewritten executable has no __DMPOCT,__dmpocx0 section."
+            echo "sections found:"; cat machotest/sections.txt; exit 1; }
+
+          # The executable inside the IPA must be the executable that was rewritten, byte
+          # for byte. A zip that verified but stored a truncated executable would install
+          # and then fail to launch, which reads like the rewrite being refused.
+          STAGED=$(shasum -a 256 "$APP/SwitchForge" | awk '{print $1}')
+          PACKED=$(unzip -p SwitchForge-machotest.ipa Payload/SwitchForge.app/SwitchForge | shasum -a 256 | awk '{print $1}')
+          [ "$STAGED" = "$PACKED" ] || {
+            echo "ERROR: the executable in the IPA is not the one that was rewritten."
+            echo "staged $STAGED"; echo "packed $PACKED"; exit 1; }
+          echo "the IPA carries the rewritten executable unchanged ($STAGED)"
+
           SIZE=$(stat -f%z SwitchForge-machotest.ipa)
           echo "machotest IPA: $SIZE bytes"
           shasum -a 256 SwitchForge-machotest.ipa

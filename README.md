@@ -1,3 +1,91 @@
 # SwitchForge
 
-Work in progress.
+Turn your own Nintendo Switch game dumps into an installable IPA — on the iPhone
+itself. No Mac, no PC, no build server, no cloud conversion.
+
+SwitchForge is a research prototype. It reads a package, checks a key file against it,
+extracts ExeFS and RomFS, and writes the game's data as a separate image. Everything
+after that is blocked and says why. **It does not yet produce an IPA for a game, and it
+will not pretend to.**
+
+## What works, and what does not
+
+| Step | State |
+|---|---|
+| Read a package (NSP, XCI, NSZ, XCZ, NUP) | runs, and ran on a real dump on a phone |
+| Check a `prod.keys` file against a package | runs, names only — never values |
+| Extract ExeFS and RomFS from a Program NCA | runs, and ran on a real dump on a phone |
+| Write the game data as a separate image | runs; no host has mounted one yet |
+| Choose the base game when an update is beside it | in source, unit-tested; not yet run on a dump |
+| Merge an update (BKTR patch RomFS) | not built |
+| Rewrite modules, translate shaders, build an executable | not built |
+| Package an IPA of a converted game | not built |
+
+One title, *The King is Watching*, has been through the first five steps on a physical
+iPhone. Nothing else has. [docs/handover.md](docs/handover.md) records exactly what was
+proven, on what device, and what was not.
+
+## Your dumps and keys stay yours
+
+- You supply your own legally obtained game dumps and your own `prod.keys`.
+- This repository contains **no game content, no keys and no game assets**, and the app
+  never uploads either. The key file is read on the device, and only key *names* are ever
+  recorded in a log.
+- Nothing is decrypted on a server: the app does the work on the phone.
+- The app is not affiliated with Nintendo or Apple. Switch is a trademark of Nintendo.
+
+## Requirements
+
+- iOS or iPadOS 16 or newer, on an arm64 device.
+- Your own game dump (`.nsp`, `.xci`, `.nsz`, `.xcz` or `.nup`) and your own
+  `prod.keys`.
+- A sideloading tool to install the app, such as SideStore, AltStore or LiveContainer.
+
+## Install
+
+Download the IPA from [Releases](https://github.com/shplash/SwitchForge/releases) and
+sideload it. If your sideloader offers **Increased Memory Limit**, turn it on: a large
+game's RomFS will otherwise be killed part-way through.
+
+Then, in the app: import your key file in Settings, import a game, and run a build. The
+build log records every step as it happens, and the diagnostics report is what to attach
+to a bug report.
+
+## Honest limitations
+
+- **No IPA for a game yet.** The steps after the game-data image do not exist.
+- **The executable gate is unproven.** Whether iOS will load an app whose executable was
+  extended after signing decides whether the product can exist. A test app,
+  `SwitchForge-machotest`, is built for exactly that check and **has never been
+  sideloaded**.
+- **One title, one device.** No update, DLC, XCI, NSZ or XCZ has been through the whole
+  extraction half.
+- **Merging an update is not implemented.** An update's RomFS is a patch over the base
+  game, not a filesystem, so it cannot simply be extracted; an update-only folder is
+  reported as exactly that, and the base game is chosen when both are present.
+- **A game holding two files whose names differ only in case cannot be extracted yet.**
+  It is refused rather than silently losing one file.
+- **Nothing is a substitute for a device test.** CI compiles the app and runs the unit
+  tests; only a phone proves the app.
+
+## Documentation
+
+- [docs/readme-full.md](docs/readme-full.md) — the long version: what it is, why it is
+  built this way, and what upstream does.
+- [docs/handover.md](docs/handover.md) — where the repository actually stands, the
+  evidence behind each claim, and the next action in order.
+- [docs/compatibility.md](docs/compatibility.md) — the per-stage honest table.
+- [docs/architecture.md](docs/architecture.md) — how the stages fit together.
+- [docs/roadmap.md](docs/roadmap.md) — the order of work.
+- [docs/executable-generation.md](docs/executable-generation.md) — the gate in full.
+- [docs/troubleshooting.md](docs/troubleshooting.md) — what to look at when a build stops.
+
+## Building
+
+The app is generated from `project.yml` with `xcodegen` and built with Xcode. CI runs
+`Scripts/check-sources.sh`, compiles the app, runs the unit tests on a simulator, and
+attaches the IPA to a draft release.
+
+## Licence
+
+MIT. See [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

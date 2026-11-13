@@ -16,6 +16,14 @@ struct BuildPipeline {
         /// The job being run, so a stage that writes files has one folder of its
         /// own under `Builds`.
         var jobID: UUID
+        /// The build's cancellation signal.
+        ///
+        /// A stage dispatches its real work to `Task.detached`, which does **not**
+        /// inherit the parent's cancellation, so `Task.isCancelled` inside a detached
+        /// extraction is always false and cancelling the parent stops nothing. The
+        /// signal is therefore an object passed down to the work rather than task
+        /// context, and every stage asks it before it starts and at each checkpoint.
+        var cancellation: CancellationToken = CancellationToken()
     }
 
     enum StageOutcome {
@@ -29,6 +37,11 @@ struct BuildPipeline {
     typealias Reporter = (LogLine) -> Void
 
     static func run(stage: BuildStage, context: Context, report: Reporter) async -> StageOutcome {
+        // A stage that starts after the build was cancelled must not begin: the work
+        // it would dispatch runs off the main actor and would outlive the run.
+        if context.cancellation.isCancelled {
+            return .failed("The build was stopped before this stage started.")
+        }
         switch stage.id {
         case "import":
             return await importStage(context: context, report: report)
@@ -377,23 +390,21 @@ struct BuildPipeline {
             return .failed("No files are in this game's folder. Import the game's packages again.")
         }
 
-        // The base game's package is the one holding a Program NCA. An update or a
-        // DLC container is not a failure by itself: the base may be next to it.
-        var found: (url: URL, scan: PackageScan, member: PackageScan.Member)?
-        for file in files {
-            let url = folder.appendingPathComponent(file.relativePath)
-            guard let scan = try? await Task.detached(priority: .userInitiated, operation: {
-                try PackageScanner.scan(url: url, keys: keys)
-            }).value else { continue }
-            if let member = scan.programNCA { found = (url, scan, member); break }
+        // Which Program NCA to use is decided from the parsed headers: the Program ID
+        // says base game, update or add-on content, and only a base game may be
+        // extracted on its own. File-name order decides nothing — an update's package
+        // sorts beside the base game's and holds a Program NCA of its own, so taking the
+        // first one found could select the update.
+        let gathered = await programCandidates(folder: folder, files: files, keys: keys)
+        let decision = ProgramSelector.decide(gathered.candidates)
+        guard case .base(let chosen) = decision else {
+            let reason = blockedReason(for: decision, unreadable: gathered.unreadable)
+            Diagnostics.warn(.package, "No base-game Program NCA to extract", [reason])
+            report(LogLine(level: .warn, text: reason))
+            return .blocked(reason)
         }
-
-        guard let found else {
-            return .blocked(
-                "No package in this game's folder holds a Program NCA, so there is no game code to extract. "
-                    + "Import the base game's package: an update or a DLC on its own has no Program NCA."
-            )
-        }
+        Diagnostics.info(.package, "Base-game Program NCA chosen", [chosen.summary])
+        let found = (url: chosen.container, scan: chosen.scan, member: chosen.member)
         guard let header = found.member.header else {
             return .failed("The Program NCA's header could not be read, so its sections cannot be located.")
         }
@@ -413,6 +424,7 @@ struct BuildPipeline {
         }
 
         do {
+            let token = context.cancellation
             let result = try await Task.detached(priority: .userInitiated) {
                 try ExeFSExtractor.extract(
                     package: found.url,
@@ -420,7 +432,8 @@ struct BuildPipeline {
                     member: found.member,
                     header: header,
                     keys: keys,
-                    output: output
+                    output: output,
+                    isCancelled: { token.isCancelled }
                 )
             }.value
 
@@ -493,41 +506,16 @@ struct BuildPipeline {
             return .failed("No files are in this game's folder. Import the game's packages again.")
         }
 
-        var found: (url: URL, scan: PackageScan, member: PackageScan.Member)?
-        var containersWithoutProgram: [String] = []
-        for file in files {
-            let url = folder.appendingPathComponent(file.relativePath)
-            guard let scan = try? await Task.detached(priority: .userInitiated, operation: {
-                try PackageScanner.scan(url: url, keys: keys)
-            }).value else {
-                Diagnostics.warn(.package, "\(file.relativePath) could not be scanned")
-                continue
-            }
-            Diagnostics.info(.package, "\(file.relativePath): \(scan.ncas.count) NCA(s), "
-                + "program \(scan.programNCA?.name ?? "none")")
-            if let member = scan.programNCA { found = (url, scan, member); break }
-            if !scan.ncas.isEmpty { containersWithoutProgram.append(file.relativePath) }
+        let gathered = await programCandidates(folder: folder, files: files, keys: keys)
+        for line in gathered.log { Diagnostics.info(.package, line) }
+        let decision = ProgramSelector.decide(gathered.candidates)
+        guard case .base(let chosen) = decision else {
+            let reason = blockedReason(for: decision, unreadable: gathered.unreadable)
+            Diagnostics.error(.package, "No base-game Program NCA to extract", [reason])
+            return .blocked(reason)
         }
-
-        guard let found else {
-            // A different reason from "no package": the containers were read and
-            // none held a Program NCA, which is what an update-only folder looks
-            // like.
-            if !containersWithoutProgram.isEmpty {
-                Diagnostics.error(.package, "Containers read but no Program NCA in any",
-                                  containersWithoutProgram)
-                return .blocked(
-                    "The \(containersWithoutProgram.count) package(s) read hold no Program NCA "
-                        + "(\(containersWithoutProgram.joined(separator: ", "))). Import the base game's "
-                        + "package: an update or a DLC on its own carries no game data."
-                )
-            }
-            Diagnostics.error(.package, "No package holds a Program NCA")
-            return .blocked(
-                "No package in this game's folder holds a Program NCA, so there is no game data to extract. "
-                    + "Import the base game's package: an update or a DLC on its own has no Program NCA."
-            )
-        }
+        Diagnostics.info(.package, "Base-game Program NCA chosen", [chosen.summary])
+        let found = (url: chosen.container, scan: chosen.scan, member: chosen.member)
         guard let header = found.member.header else {
             Diagnostics.error(.crypto, "The Program NCA's header could not be read")
             return .failed("The Program NCA's header could not be read, so its sections cannot be located.")
@@ -562,6 +550,7 @@ struct BuildPipeline {
         ))
 
         do {
+            let token = context.cancellation
             let result = try await Task.detached(priority: .userInitiated) {
                 try RomFSExtractor.extract(
                     package: found.url,
@@ -569,7 +558,8 @@ struct BuildPipeline {
                     member: found.member,
                     header: header,
                     keys: keys,
-                    output: output
+                    output: output,
+                    isCancelled: { token.isCancelled }
                 )
             }.value
 
@@ -656,6 +646,65 @@ struct BuildPipeline {
         } catch {
             return .failed("Extraction failed: \(error.localizedDescription)")
         }
+    }
+
+    // MARK: - Choosing a Program NCA
+
+    /// Every container in the game's folder that holds a Program NCA, with the title
+    /// each one reports.
+    ///
+    /// The scan reads headers, not names, and every container is read rather than the
+    /// first that answers: a folder holding a base game and its update has two Program
+    /// NCAs, and which one is usable is a question only their Program IDs can answer.
+    private static func programCandidates(
+        folder: URL,
+        files: [GameFile],
+        keys: KeySet
+    ) async -> (candidates: [ProgramSelector.Candidate], unreadable: [String], log: [String]) {
+        var candidates: [ProgramSelector.Candidate] = []
+        var unreadable: [String] = []
+        var log: [String] = []
+
+        for file in files {
+            let url = folder.appendingPathComponent(file.relativePath)
+            guard let scan = try? await Task.detached(priority: .userInitiated, operation: {
+                try PackageScanner.scan(url: url, keys: keys)
+            }).value else {
+                unreadable.append(file.relativePath)
+                continue
+            }
+            log.append("\(file.relativePath): \(scan.ncas.count) NCA(s), "
+                + "program \(scan.programNCA?.name ?? "none")")
+            // A container can list more than one Program NCA; each is its own candidate,
+            // so a container holding a base and a patch NCA cannot hide either.
+            for member in scan.ncas where member.header?.contentType == .program {
+                guard let programID = member.header?.programId else { continue }
+                candidates.append(ProgramSelector.Candidate(
+                    containerName: file.relativePath,
+                    programID: programID,
+                    kind: ProgramTitle.kind(of: programID),
+                    container: url,
+                    scan: scan,
+                    member: member
+                ))
+            }
+        }
+        return (candidates, unreadable, log)
+    }
+
+    /// What to tell the user when no base game can be extracted, and why.
+    ///
+    /// Each case names a different problem, because they need different actions: an
+    /// update-only folder needs the base game imported, two base games need one of them
+    /// removed, and a folder with nothing recognisable needs a different file.
+    ///
+    /// The wording lives beside the decision that produces it, in
+    /// `ProgramSelector.blockedReason`, so the messages can be tested without a package.
+    static func blockedReason(
+        for decision: ProgramSelector.Decision,
+        unreadable: [String] = []
+    ) -> String {
+        ProgramSelector.blockedReason(for: decision, unreadable: unreadable)
     }
 
     // MARK: - Stages that are not built yet

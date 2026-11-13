@@ -128,6 +128,76 @@ final class ExeFSExtractorTests: XCTestCase {
         }
     }
 
+    // MARK: - Being stopped
+
+    /// A build stopped before this stage began must not spend minutes decrypting a section
+    /// nobody is waiting for. The check is the first thing `extract` does, so no byte of the
+    /// package is read.
+    func testACancelledExtractionReadsNothingAndWritesNothing() throws {
+        let built = try SyntheticPackage.build(files: files, mode: .standardXTS)
+        let url = try built.write(to: directory)
+        let keys = try built.keySet()
+        let scan = try PackageScanner.scan(url: url, keys: keys)
+        let member = try XCTUnwrap(scan.programNCA)
+        let header = try XCTUnwrap(member.header)
+
+        XCTAssertThrowsError(try ExeFSExtractor.extract(
+            package: url, scan: scan, member: member, header: header,
+            keys: keys, output: output, isCancelled: { true }
+        )) { error in
+            guard case ExeFSExtractor.Error.cancelled(let done, let total) = error else {
+                return XCTFail("expected cancelled, got \(error)")
+            }
+            XCTAssertEqual(done, 0)
+            XCTAssertEqual(total, 0)
+            XCTAssertTrue(
+                error.localizedDescription.contains("Nothing was published"),
+                error.localizedDescription
+            )
+        }
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: output.path).isEmpty)
+    }
+
+    /// A stop that arrives while files are being written leaves no staging folder behind.
+    /// A half-written `ExeFS.partial` would look like an extraction someone interrupted, and
+    /// the next run would have to guess whether to trust it.
+    func testAStopWhileWritingRemovesTheStagingFolder() throws {
+        let built = try SyntheticPackage.build(files: files, mode: .standardXTS)
+        let url = try built.write(to: directory)
+        let keys = try built.keySet()
+        let scan = try PackageScanner.scan(url: url, keys: keys)
+        let member = try XCTUnwrap(scan.programNCA)
+        let header = try XCTUnwrap(member.header)
+
+        let staging = output.deletingLastPathComponent()
+            .appendingPathComponent(output.lastPathComponent + ".partial", isDirectory: true)
+
+        // The stop is asked for once before anything is read, and again before each file,
+        // so counting the calls would cancel before the first write and test nothing. The
+        // question the test is about is "a stop that arrives mid-write", so the answer is
+        // keyed on what is actually on disk: no file staged yet means keep going.
+        XCTAssertThrowsError(try ExeFSExtractor.extract(
+            package: url, scan: scan, member: member, header: header,
+            keys: keys, output: output,
+            isCancelled: {
+                let staged = (try? FileManager.default.contentsOfDirectory(atPath: staging.path)) ?? []
+                return !staged.isEmpty
+            }
+        )) { error in
+            guard case ExeFSExtractor.Error.cancelled(let done, let total) = error else {
+                return XCTFail("expected cancelled, got \(error)")
+            }
+            XCTAssertEqual(done, 1, "one file was written before the stop was seen")
+            XCTAssertEqual(total, files.count)
+        }
+
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: staging.path),
+            "a stopped extraction must not leave a staging folder behind"
+        )
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: output.path).isEmpty)
+    }
+
     // MARK: - Helpers
 
     private func extract(_ built: SyntheticPackage.Built) throws -> ExeFSExtractor.Result {

@@ -45,6 +45,9 @@ enum ExeFSExtractor {
         case unsupportedFormat(String)
         case writeFailed(String, String)
         case readBackMismatch(String)
+        /// The build was stopped. Nothing is published, and the staging folder is
+        /// removed rather than left behind as a folder that looks half-extracted.
+        case cancelled(Int, Int)
 
         var errorDescription: String? {
             switch self {
@@ -55,6 +58,8 @@ enum ExeFSExtractor {
             case .readBackMismatch(let name):
                 return "\(name) was written but reading it back did not reproduce the verified bytes, so the "
                     + "file on disk is not the file that was checked. Nothing is reported as extracted."
+            case .cancelled(let done, let total):
+                return "Extraction was stopped after \(done) of \(total) file(s). Nothing was published."
             }
         }
     }
@@ -67,9 +72,14 @@ enum ExeFSExtractor {
         member: PackageScan.Member,
         header: NCAHeader,
         keys: KeySet,
-        output: URL
+        output: URL,
+        isCancelled: () -> Bool = { false }
     ) throws -> Result {
         var steps: [Step] = []
+
+        // Asked before the first read: a build stopped while this stage was queued must
+        // not spend minutes decrypting a section nobody is waiting for.
+        if isCancelled() { throw Error.cancelled(0, 0) }
 
         let reader = try FileRangeReader(url: package)
         defer { reader.close() }
@@ -179,6 +189,12 @@ enum ExeFSExtractor {
         var written: [File] = []
         var total = 0
         for entry in verified.container.entries {
+            // Between files, which is where a stop is cheap: nothing has been published,
+            // and the staging folder is removed rather than left as a half extraction.
+            if isCancelled() {
+                try? manager.removeItem(at: staging)
+                throw Error.cancelled(written.count, verified.container.entries.count)
+            }
             // The name comes out of the container and becomes a file name, so it is
             // reduced to its last path component and never joined blindly.
             let name = (entry.name as NSString).lastPathComponent

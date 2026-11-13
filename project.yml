@@ -88,6 +88,17 @@ targets:
     sources:
       - path: App/Tests
       - path: App/Sources/Backend/Package
+      # The cancellation signal and the stage loop are plain Foundation. `Package` above
+      # already brings `ProgramTitle`, which is where a Program NCA's kind is decided and
+      # where the message for each refusal lives, so the selection rule and its wording
+      # are tested without a package.
+      #
+      # `PipelineRunner` is named explicitly: it sits beside `BuildPipeline`, which needs
+      # SwiftUI and the rest of the app and so cannot be compiled here. The loop was split
+      # out for exactly this reason — the order, the stop rule and the cancellation
+      # checkpoints can be tested on their own.
+      - path: App/Sources/Backend/CancellationToken.swift
+      - path: App/Sources/Backend/PipelineRunner.swift
       # The Mach-O reader and validator are plain Swift over bytes, so the tests
       # that prove them are logic tests too.
       - path: App/Sources/Backend/MachO

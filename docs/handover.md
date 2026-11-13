@@ -26,9 +26,8 @@ Everything else follows from that:
 
 - Repository `SwitchForge`, remote `origin`
   (`https://github.com/shplash/SwitchForge`), branch `main`. The
-  `flash/romfs-compatibility` branch (the image compatibility audit) is merged into
-  it.
-- CI is green on `main` and was green on the branch before the merge.
+  `flash/romfs-compatibility` and `flash/stages-7-10` branches are both merged into it.
+- CI is green on `main` and was green on each branch before its merge.
 
 **Real-device, real-dump evidence — app 0.1.0 build 70, iPhone16,1, iOS 27.0.1,
 `The King is Watching [0100F2B023A26000][v0].nsp`, Program NCA at package offset
@@ -139,10 +138,10 @@ reader itself has not been run on it. Full report:
   an empty RomFS is refused rather than written as a root-only image; empty
   directories are dropped, because the tree is built from the extraction's file list.
 - **A real risk**: two names differing only in case are legal in the format and
-  written correctly from a manifest, but the writer reads its bytes from a
-  case-insensitive volume, so such a pair collides during *extraction*. It fails
-  loudly rather than producing a wrong image. Upstream solves it with `.dm-case-N`
-  host names and an xattr; there is no equivalent here yet.
+  written correctly from a manifest, but such a pair collides during *extraction* if the
+  destination volume is case-insensitive. The extractor refuses the pair rather than
+  losing one file, and the comment there records why. Upstream solves it with
+  `.dm-case-N` host names and an xattr; there is no equivalent here yet.
 - **The proof is a transcription, and only a transcription**,
   `App/Tests/HostImageCompatibilityTests.swift`: the host's checks re-implemented in
   Swift, sharing no code with this project's reader, run over the writer's output,
@@ -203,6 +202,106 @@ and read back. The independent CTR tests added in `ec3c0bc` (against the NIST
 vector, a transcription of `nca_update_ctr`, and ciphertext built with raw AES-ECB)
 compile and pass in CI.
 
+## Stopping a build, and what used to be wrong
+
+A build's real work runs in `Task.detached`, so it does not run on the main actor. A
+detached task **does not inherit its parent's cancellation**: `Task.isCancelled` inside
+the extraction is always false, and `Task.cancel()` on the parent stops nothing.
+
+What that meant in practice:
+
+- `cancelBuild()` cancelled the task, set `runningTask` to `nil` and marked the build
+  cancelled — all immediately. The detached extraction carried on reading the disc and
+  writing files while the screen said the build had stopped.
+- Because the reference was cleared at once, `isBuilding` went false and a **new build
+  could start** while the old one was still writing into its own folder.
+- An older build finishing later could then clear the **newer** build's `runningTask`,
+  leaving the app thinking it was idle while that build was still running.
+
+What it does now:
+
+- `CancellationToken` (`App/Sources/Backend/CancellationToken.swift`) is an object the
+  work itself asks — a lock-protected flag, safe to set on the main actor and poll from a
+  background thread. It is passed into `BuildPipeline.Context` and down into both
+  extractors, which check it before their first read and at each file.
+- `cancelBuild()` sets the token and cancels the task, and **does not clear
+  `runningTask`**. The build's own completion clears it, guarded by
+  `activeJobID == jobID`, so a build can only ever clear its own reference.
+- The stage loop stops between stages, and a stage that starts after a stop does not
+  begin at all.
+- A stopped extraction **publishes nothing**. ExeFS removes its staging folder; RomFS
+  keeps its checkpoint so a later run can resume, and writes no manifest, so an
+  incomplete folder can never be read as a finished one.
+- The status and the closing log line are written by `finish`, the one place that knows
+  the build has really ended.
+
+**Evidence:** in source, unit-tested (`CancellationTokenTests`, `PipelineRunnerTests`,
+`ExeFSExtractorTests`, `RomFSExtractorTests`), CI-tested. **Not device-tested**: nobody
+has pressed Stop on a phone and watched the work stop.
+
+## What the tests cover now, and what they still do not
+
+Before this, nothing tested the stage loop, package selection, the ticket table or
+cancellation: the only way to exercise them was a real build on a device. That is how a
+selection bug and a cancellation bug both reached a phone.
+
+| Area | Test file | Kind |
+|---|---|---|
+| Which Program NCA is chosen, and the message for each refusal | `ProgramSelectionTests` | pure logic, no files |
+| Stage order, stop rule, cancellation checkpoints | `PipelineRunnerTests` | pure logic, no files |
+| The cancellation signal itself | `CancellationTokenTests` | pure logic, with a concurrency test |
+| Ticket signature lengths and data offsets, all seven types | `TicketSignatureTests` | synthetic tickets |
+| A stopped extraction publishes nothing | `ExeFSExtractorTests`, `RomFSExtractorTests` | synthetic package |
+
+To make the loop testable without a mock architecture, the loop itself moved out of
+`AppModel.execute` into `PipelineRunner.run`, which takes the stage bodies as a closure.
+The app passes `BuildPipeline.run`; the tests pass closures that record what happened.
+**The same loop runs in both.** No stage body was changed for the tests.
+
+Still untested, and not claimed: `AppModel`'s own state machine, `PackageInspector`,
+`KeyFileInspector` and `MetalCompiler`. `AppModel` is `@MainActor` and entangled with
+SwiftUI, `Storage` and the diagnostics writer; testing it would mean standing up the
+whole app, which the project's test bundle deliberately does not do.
+
+## A ticket's signature table, corrected
+
+`NCADecryptor`'s table of ticket signature lengths was **wrong for five of the seven
+signature types**: `0x010001`/`0x010004` were `0x200` instead of `0x100`,
+`0x010002`/`0x010005` were `0x100` instead of `0x3C`, `0x010003` was `0x100` instead of
+`0x200`, and `0x010006` was `0x3C` instead of `0x14`.
+
+It went unnoticed because the table never decided anything: the lookup tries several
+offsets and lets a 128-bit rights-ID match decide, so a wrong entry cost a wasted read
+and the right one was still in the fallback list. That is exactly why it should not be
+left wrong — it would fail outright if the fallback ever lost the right value, and it is
+the kind of error that makes the next reader distrust the whole file.
+
+The table now matches switchbrew's Ticket page exactly, including the two ECDSA types'
+extra `0x40` of padding, which puts their data at `0x80` rather than the `0x40` an
+"align only" rule would give. `ticketSignatureLength` and `ticketDataOffset` are internal
+so the tests can assert every type; the fallback list is kept, so a ticket whose type
+field this project has never seen is still found by its rights ID. Title-key derivation
+is untouched.
+
+**Evidence:** in source, unit-tested (`TicketSignatureTests`), reference-checked against
+switchbrew. The Core Keeper run parsed its tickets under the old table, so this change
+does not alter any result already reported.
+
+## Two findings that did not hold up
+
+Recorded because they were asserted and then checked:
+
+- **`PackageScanner.swift:122` was reported as a force-unwrap crash. It is guarded.**
+  `ncas` is `members.filter { $0.header != nil }`, so the `header!` in `summary` cannot be
+  nil. No change was made.
+- **Case-only filename collisions were said to break extraction on iOS.** Overstated: a
+  RomFS is case-sensitive, and whether the destination volume is case-insensitive depends
+  on how it was formatted — APFS can be either. The refusal in `RomFSExtractor` is kept
+  because writing both names would silently lose one file on a case-insensitive volume,
+  and the API this project uses cannot reliably decide which kind of volume it has. Only
+  the comment was wrong; it now says this is a deliberate, conservative choice and records
+  that a game holding such a pair cannot be extracted yet.
+
 ## What "done" is allowed to mean
 
 Six categories, kept apart everywhere in this project because they get confused
@@ -238,12 +337,13 @@ game's own files). A stage can be all of the first three and still useless.
 |---|---|---|
 | Read package headers (NSP, XCI, NSZ, XCZ, NUP) | in source, unit-tested, CI-tested, **dump-tested** | one title, one device |
 | Summarise `prod.keys`, check keys against a package | in source, unit-tested, CI-tested, **dump-tested** | names only, never values |
+| Choose the base-game Program NCA | in source, unit-tested, CI-tested | `ProgramSelector`; **not yet run on a dump** — the Core Keeper re-run is the test |
 | Decrypt ExeFS (Program NCA section 0) | in source, unit-tested, CI-tested, **device- and dump-tested** | build 70: 870 blocks, six files, all read back |
 | Decrypt RomFS (Program NCA section 1) | in source, unit-tested, CI-tested, **device- and dump-tested** | build 70: six IVFC levels, 33,114 blocks, 37 files, all read back |
 | Write the game-data image (`DMROMFS1`) | in source, unit-tested, CI-tested, **device- and dump-run** | build 70: 541,403,418 bytes, 42 entries, read back. Host mounting still unproven |
 | Read a game-data image at run time | in source, unit-tested, CI-tested (the reader only) | the host's filesystem layer is missing |
 | Mount the image in a host | not built | no host vendored. `romfs.id` can now be written (`RomFSIdentity`) and the host's real paths are named (`HostBundle`), but **nothing yet moves the image to `Documents/romfs.img`** — see [stages-7-10.md](stages-7-10.md) §6.1 |
-| Merge a game update (BKTR) | not built | must be a virtual filesystem over two sections, not a rewrite. **Core Keeper's update NSP was read, not merged** — its RomFS extraction failed on key selection |
+| Merge a game update (BKTR) | not built | must be a virtual filesystem over two sections, not a rewrite. **Core Keeper's update NSP was read, not merged**, and its RomFS failure is diagnosed as update selection — see "What the real builds proved" |
 | Read an XCI game card image | not built | |
 | Rewrite modules (stage 6) | another agent's; not touched here | |
 | **Split** shaders out of the binaries (7a) | **not built** | upstream's per-engine scanners, 3,540 lines |
@@ -272,7 +372,38 @@ exactly. Both package headers parsed; eight NCA headers decrypted; **ExeFS extra
 succeeded with 1,271 verified data blocks**; **RomFS extraction failed** because neither
 attempted title-key derivation reproduced the IVFC master hash.
 
-That failure is an unresolved **multi-package key-selection** problem. It is not evidence
+**The cause, as far as it has been established.** A folder holding a base game and its
+update holds two Program NCAs. The extract stage used to walk the folder in file-name
+order and take the first container holding *any* Program NCA, so an update's package —
+which sorts beside the base game's and carries a Program NCA of its own — could be the
+one chosen. An update's RomFS is a **patch (BKTR) section**, a description of differences
+from the base game rather than a filesystem, so reading it as one fails its integrity
+check for a reason that has nothing to do with the key. That is a plausible explanation
+for ExeFS succeeding while RomFS failed in the same run.
+
+**What is confirmed and what is not.** Confirmed from the source: the selection was made
+by file-name order and by nothing else, and no stage distinguished a base game from an
+update. Not confirmed: that *this* run picked the update. The dump has **not been re-run**
+against the fix, so the Core Keeper failure is **diagnosed, not resolved**. Re-running it
+is the test that would settle it.
+
+**What changed.** Selection is now made from the parsed headers alone
+(`App/Sources/Backend/Package/ProgramTitle.swift`): the low 13 bits of a Program ID say
+base game (`0x000`), update (`0x800`) or add-on content (`0x1000 + n`), every container's
+Program NCAs are gathered before anything is decided, and the order is fixed so two runs
+agree. An update-only folder is reported as update-only, two different base games are
+refused rather than guessed between, and no path silently falls back to "the first one
+found". **Merging an update over the base game is not implemented**; an update-only
+folder says so.
+
+**BKTR detection is not implemented, deliberately.** The NCA FS header carries no marker
+saying a RomFS section is a patch section: BKTR is a *filesystem type* inside the RomFS
+data, which would have to be read and decrypted before it could be recognised. Rather
+than guess at a field, update NCAs are prevented from being selected at all. A distinct
+"this is a BKTR patch" outcome would need the section decrypted first, and is the next
+step after the base-game path is proven on a dump.
+
+That failure is an unresolved **multi-package selection** problem. It is not evidence
 that the base game's ExeFS extraction is broken — that succeeded in the same run — and it
 is not evidence that update merging works. The update was detected and its headers read;
 nothing was merged.
@@ -293,8 +424,8 @@ gap the new segments occupy and patching every load command that points into it;
 What is not proven: that iOS loads such an executable and that
 `getsectiondata("__DMPOCT", "__dmpocx0")` returns those bytes on the device.
 `SwitchForge-machotest.ipa` exists for exactly that run, and Settings › Executable
-performs the check. **Nobody has sideloaded it.** Until someone does, the gate is
-open.
+performs the check. **Nobody has sideloaded it.** Until someone does, the gate stays
+closed.
 
 The structural problem, recorded in full in
 [executable-generation.md](executable-generation.md): upstream's `loader.c` looks up
@@ -372,7 +503,12 @@ From `docs/reference/packing.md` and `dm/tools` at upstream `0c07813`:
 
 - `App/Sources/Backend/Package/` — the format work: `PackageScanner`, `PFS0`,
   `NCAHeader`, `KeySet`, `NCADecryptor`, `SectionReader`, `AESCTR`, `AESXTS`,
-  `IVFC`, `RomFS`, `ExeFSExtractor`, `RomFSExtractor`.
+  `IVFC`, `RomFS`, `ExeFSExtractor`, `RomFSExtractor`, `ProgramTitle` (which Program NCA
+  a build may use, and the message for each refusal).
+- `App/Sources/Backend/CancellationToken.swift` — the stop signal the detached work
+  actually asks.
+- `App/Sources/Backend/PipelineRunner.swift` — the stage loop: order, the stop rule and
+  the cancellation checkpoints, with the stage bodies passed in.
 - `App/Sources/Backend/Archive/GameDataArchive.swift` — the `DMROMFS1` writer and
   reader.
 - `App/Sources/Backend/MachO/` — `MachO` (parse and validate), `MachOWriter` (append
@@ -410,6 +546,13 @@ here rather than deleted, so nobody re-derives them from a fragment:
   Superseded: it is the rule the real extraction completed under.
 - **"The CTR fix is unverified."** Superseded: proven on the device at build 69.
 - **"No IPA exists for the IVFC fix."** Superseded: build 70 was sideloaded and run.
+- **"Core Keeper's RomFS failure is a key-selection problem."** Narrowed: it is a
+  **package**-selection problem — the extract stage could choose the update's Program NCA
+  — and it is diagnosed from the source, not re-run. See "What the real builds proved".
+- **"Cancelling a build stops it."** Superseded: it did not reach the detached work. See
+  "Stopping a build, and what used to be wrong".
+- **"`PackageScanner.swift:122` can crash on a force-unwrap."** Incorrect: `ncas` is
+  filtered to entries whose header decrypted, so it cannot be nil there.
 
 What has *not* been superseded, and must not be read as if it had: no host has
 mounted the image, `getsectiondata` has never been exercised on a device, no game
@@ -424,8 +567,43 @@ exists at all.
   sideloaded, so the executable gate is untested.
 - **Any stage after the image.** No module rewriting, no shader extraction or
   translation, no game executable, no IPA for a game.
+- **A re-run of Core Keeper against the selection fix.** The cause is diagnosed from the
+  source; the dump has not been put through the fixed build.
 - **Any title other than *The King is Watching*, and no update, DLC, XCI, NSZ or
   XCZ.** One dump, one device, one run.
+
+## The iPhone test the executable gate needs
+
+The gate is one question: will iOS load an app whose executable was extended after
+signing, and will `getsectiondata("__DMPOCT", "__dmpocx0")` return the bytes written
+there? CI already proves the file is structurally valid — `otool` and
+`codesign --verify --deep --strict` both accept it. Only a device can prove it loads.
+
+Everything needed is built by CI, so no Mac is involved:
+
+1. **The artifact.** On the `builds` draft release, the asset named
+   `SwitchForge-machotest-<version>-<build>.ipa`. Not the main app IPA: that one has no
+   appended segment. The machotest build's bundle id is
+   `com.shplash.switchforge.machotest`, so it installs beside the normal app.
+2. **Sideload it** with SideStore, AltStore or LiveContainer, as usual. Turn on
+   **Increased Memory Limit** if the sideloader offers it.
+3. **Where to look.** Open the app, go to **Settings**, find the **Executable** section,
+   and tap **Check the executable's sections**. That runs the check and reports what it
+   found.
+4. **What proves success.** The report says the section `__DMPOCT,__dmpocx0` is present
+   and that `getsectiondata` returned bytes matching `53 57 46 4F 52 47 45` ("SWFORGE"),
+   in the file and in the loaded image. That is the gate open.
+5. **If it fails,** the screen says which part failed. Share the diagnostics report from
+   that screen — it records the Mach-O header fields the lookup used and the error, and
+   contains no key material and no game data.
+
+**What it means either way.** Success proves an app can carry its own appended code, so
+the product is possible. Failure is equally useful: it says the game's code has to live
+in a reserved region inside `__TEXT` at template-build time instead, which changes the
+template and nothing else in the pipeline.
+
+**Status: not run.** Nobody has sideloaded it. Until someone reports back, the gate is
+closed and nothing in this file should be read as saying otherwise.
 
 ## Rules for whoever continues
 
