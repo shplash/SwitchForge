@@ -430,11 +430,19 @@ enum RomFSExtractor {
     /// Two entries resolving to the same path would silently overwrite each other,
     /// and the manifest would then describe a file the user does not have.
     ///
-    /// The same is true of two paths that differ only in case. A RomFS is
-    /// case-sensitive, but iOS keeps this folder on a case-insensitive volume, so
-    /// `A.txt` and `a.txt` are one file there. Catching it here says what is wrong;
-    /// the alternative is writing both, then failing the read-back with a hash
-    /// mismatch that names neither cause.
+    /// **Case-only collisions are refused, and that is a deliberate, conservative choice
+    /// rather than a claim about iOS.** A RomFS is case-sensitive: `A.txt` and `a.txt` are
+    /// two files. Whether the extraction's destination volume is case-sensitive depends on
+    /// how the volume was formatted — APFS can be either — and Apple's guidance is for an
+    /// app to assume case-sensitive names, not that every device is case-insensitive. So
+    /// the honest position is: this cannot be decided reliably at run time from the APIs
+    /// this project uses, and writing both names would silently lose one file on a
+    /// case-insensitive volume and produce a read-back failure that names neither cause.
+    /// Refusing says what is wrong and loses nothing.
+    ///
+    /// The consequence is that a game holding two files whose names differ only in case
+    /// cannot be extracted here yet. That is a real limitation, recorded as one; it is not
+    /// a silent overwrite.
     private static func checkForDuplicates(_ entries: [RomFS.Entry]) throws {
         var seen = Set<String>()
         var folded: [String: String] = [:]
