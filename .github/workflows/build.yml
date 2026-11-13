@@ -14,6 +14,7 @@ on:
       - flash/romfs-compatibility
       - flash/stages-7-10
       - fix/package-selection-and-cancellation
+      - fix/macho-segment-order
     paths-ignore:
       - '**.md'
       - 'LICENSE'
@@ -379,10 +380,9 @@ jobs:
           if ! /usr/bin/codesign --verify --deep --strict --verbose=4 "$APP" 2>&1; then
             echo
             echo "ERROR: the rewritten bundle signs but does not pass strict validation."
-            echo "The appended segments sit after __LINKEDIT in the file. codesign grows"
-            echo "__LINKEDIT to cover the end of the file, which now holds them, so their"
-            echo "file and virtual ranges end up inside it. The table below is the evidence:"
-            echo "compare each appended segment's vm and file range with __LINKEDIT's."
+            echo "The signer puts its signature at the end of the file and extends"
+            echo "__LINKEDIT to cover it, so anything with content after that segment ends"
+            echo "up inside its file range. The table below is the evidence."
             xcrun otool -l "$APP/SwitchForge" | awk '
               /^ *segname / { n = $2 }
               /^ *vmaddr /  { a = $2 }
@@ -396,12 +396,11 @@ jobs:
 
           /usr/bin/codesign --display --verbose=2 "$APP" 2>&1 | sed -n '1,12p'
 
-          # What signing did to __LINKEDIT. `codesign` puts its blob at the end of
-          # the file and extends that segment to cover it, and the end of the file
-          # now includes the appended segments. If it also grows the segment's
-          # virtual size, the two ranges overlap, which is the one thing that could
-          # stop dyld loading this. The numbers are printed so the device run is
-          # read against a measurement rather than a guess.
+          # What signing did to __LINKEDIT. `codesign` puts its blob at the end of the
+          # file and extends that segment to cover it. The numbers are printed so the
+          # device run is read against a measurement rather than a guess — and so the
+          # segment order below can be checked on the file that is actually installed,
+          # not only on the one the writer produced.
           xcrun otool -l "$APP/SwitchForge" > machotest/signed-load-commands.txt
           echo "===== segments in the signed executable ====="
           awk '
@@ -409,6 +408,52 @@ jobs:
             /^ *vmaddr /  { a = $2 }
             /^ *vmsize /  { printf "%-16s vm %s size %s\n", n, a, $2; n = "" }
           ' machotest/signed-load-commands.txt
+
+          # dyld's own ordering rule, checked on the signed result with numbers otool
+          # printed rather than with this project's parser.
+          #
+          # `dyld3::UnsafeHeader::validSemanticsSegments` walks the segment commands in
+          # order and refuses a segment whose `fileoff` is below the previous one's, and
+          # the same for `vmaddr`. The build this step replaces put the new content in a
+          # gap before __LINKEDIT and then appended the new segment commands at the end,
+          # so __LINKEDIT came first at the higher offset and dyld refused the bundle on
+          # a phone with "segment '__LINKEDIT' file offset out of order". `codesign`
+          # accepted that file, so nothing before this check could see it.
+          #
+          # The file offset is decimal and compared as a number; otool pads vmaddr to 16
+          # hex digits, so comparing those as text is the same as comparing them as
+          # numbers.
+          xcrun otool -l "$APP/SwitchForge" | awk '
+            /^ *segname / { n = $2 }
+            /^ *vmaddr /  { a = $2 }
+            /^ *fileoff / { o = $2 }
+            /^ *filesize /{ printf "%s %s %s %s\n", n, o, a, $2; n = "" }
+          ' > machotest/segment-ranges.txt
+          echo "===== segment order, as dyld reads it ====="
+          cat machotest/segment-ranges.txt
+          awk '
+            NR == 1 { pf = $2; pv = $3; pn = $1; next }
+            {
+              if ($4 != 0 && ($2 + 0) < (pf + 0)) {
+                printf "ERROR: %s at file offset %s is listed after %s at %s.\n", $1, $2, pn, pf
+                printf "dyld reports: segment %s file offset out of order\n", pn
+                bad = 1
+              }
+              if ($3 < pv) {
+                printf "ERROR: %s at address %s is listed after %s at %s.\n", $1, $3, pn, pv
+                printf "dyld reports: segment %s vm address out of order\n", $1
+                bad = 1
+              }
+              pf = $2; pv = $3; pn = $1
+            }
+            END { exit bad ? 1 : 0 }
+          ' machotest/segment-ranges.txt || {
+            echo
+            echo "ERROR: the load commands do not list the segments in the order dyld"
+            echo "requires, so the chip refuses this executable before any of its code runs."
+            exit 1
+          }
+          echo "the segments are listed in file order and address order, as dyld requires"
 
           ( cd machotest && /usr/bin/zip -qry ../SwitchForge-machotest.ipa Payload )
           /usr/bin/unzip -t SwitchForge-machotest.ipa

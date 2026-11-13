@@ -288,6 +288,43 @@ else
 fi
 
 echo
+echo "The Mach-O validator must enforce the order dyld requires"
+# `dyld3::UnsafeHeader::validSemanticsSegments` walks the segment commands in order and
+# refuses one whose `fileoff` is below the segment listed before it, and the same for
+# `vmaddr`. Nothing in this project checked that, and the writer broke it: the new
+# segments' bytes went into a gap before __LINKEDIT while their commands were appended
+# after it. codesign accepted the file; a phone refused it with "segment '__LINKEDIT'
+# file offset out of order". Overlap checks alone do not catch it — a gap between the
+# ranges is legal, being out of order is not.
+if grep -q 'func checkSegmentOrder' App/Sources/Backend/MachO/MachO.swift; then
+  ok "the segment order is checked"
+else
+  bad "nothing checks that the load commands list segments in file and address order"
+fi
+if grep -q 'segmentFileOrderOutOfOrder' App/Sources/Backend/MachO/MachO.swift; then
+  ok "an out-of-order file offset is a refusal, not a warning"
+else
+  bad "an out-of-order file offset is not detected"
+fi
+if grep -q 'segmentAddressOrderOutOfOrder' App/Sources/Backend/MachO/MachO.swift; then
+  ok "an out-of-order address is refused too, so moving one does not trade for the other"
+else
+  bad "an out-of-order vmaddr is not detected"
+fi
+# The writer's own fix: __LINKEDIT's command is held back and written last, after the
+# new segments' commands, so the list matches the file.
+if grep -q 'linkeditRecord' App/Sources/Backend/MachO/MachOWriter.swift; then
+  ok "the writer holds __LINKEDIT's command back and writes it last"
+else
+  bad "the writer appends the new segment commands after __LINKEDIT's, which dyld refuses"
+fi
+if grep -q 'writeU64(&record, 0x18, linkeditAddress)' App/Sources/Backend/MachO/MachOWriter.swift; then
+  ok "__LINKEDIT's address moves with its bytes"
+else
+  bad "the writer moves __LINKEDIT's file offset without moving its address"
+fi
+
+echo
 echo "The detailed log must exist, stream, and never carry a key"
 # A build that fails on someone else's phone has no debugger behind it. The log is
 # the only witness, so it has to be real: written as events happen (not at the end,

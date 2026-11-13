@@ -459,4 +459,90 @@ final class MachOTests: XCTestCase {
         XCTAssertEqual(seventeen.utf8.count, 17)
         XCTAssertGreaterThan(seventeen.utf8.count, MachO.maxNameBytes)
     }
+
+    // MARK: - The order dyld requires
+
+    /// An image whose segments are given in the order the load commands would list
+    /// them. Nothing here is read as a file: `validate` works on the parsed image, so a
+    /// rule about order can be stated without building one.
+    private func imageListing(_ segments: [MachO.Segment]) -> MachO.Image {
+        MachO.Image(
+            cpuType: MachO.cpuTypeARM64,
+            cpuSubtype: 0,
+            fileType: MachO.fileTypeExecute,
+            ncmds: 0,
+            sizeofcmds: 0,
+            flags: 0,
+            commands: [],
+            segments: segments,
+            codeSignature: nil
+        )
+    }
+
+    private func segment(
+        _ name: String, vm: UInt64, vmSize: UInt64, file: UInt64, fileSize: UInt64
+    ) -> MachO.Segment {
+        MachO.Segment(
+            name: name, vmAddress: vm, vmSize: vmSize, fileOffset: file, fileSize: fileSize,
+            maxProtection: 5, initialProtection: 5, flags: 0, sections: []
+        )
+    }
+
+    /// **The rule a device run caught the writer breaking.** dyld's
+    /// `validSemanticsSegments` refuses a segment whose `fileoff` is below the one
+    /// listed before it, and names the **earlier** segment — which is why the error
+    /// read `segment '__LINKEDIT' file offset out of order` when the segment that was
+    /// really in the wrong place was the one after it.
+    ///
+    /// The ranges here do not overlap, so the overlap check passes this image: only the
+    /// order check can catch it.
+    func testASegmentListedAfterAnotherMayNotSitBelowItInTheFile() {
+        let bad = imageListing([
+            segment("__TEXT", vm: 0x1_0000_0000, vmSize: 0x4000, file: 0x0000, fileSize: 0x4000),
+            // Listed second, but its bytes come after the next segment's.
+            segment("__LINKEDIT", vm: 0x1_0000_4000, vmSize: 0x4000, file: 0x8000, fileSize: 0x4000),
+            segment("__DMPOCT", vm: 0x1_0000_8000, vmSize: 0x4000, file: 0x4000, fileSize: 0x4000)
+        ])
+
+        XCTAssertThrowsError(try MachO.validate(bad, fileLength: 0x1_0000)) { error in
+            guard case MachO.Error.segmentFileOrderOutOfOrder(let a, let aOffset, let b, let bOffset) = error else {
+                return XCTFail("expected segmentFileOrderOutOfOrder, got \(error)")
+            }
+            // Named the way dyld names it: the earlier segment.
+            XCTAssertEqual(a, "__LINKEDIT")
+            XCTAssertEqual(aOffset, 0x8000)
+            XCTAssertEqual(b, "__DMPOCT")
+            XCTAssertEqual(bOffset, 0x4000)
+        }
+    }
+
+    /// The same loop checks addresses, and dyld names the **later** segment there. A
+    /// writer that moves a segment in the file without moving its address trades one
+    /// refusal for the other, so both are checked.
+    func testASegmentListedAfterAnotherMayNotSitBelowItInMemory() {
+        let bad = imageListing([
+            segment("__TEXT", vm: 0x1_0000_0000, vmSize: 0x4000, file: 0x0000, fileSize: 0x4000),
+            segment("__DMPOCT", vm: 0x1_0000_8000, vmSize: 0x4000, file: 0x4000, fileSize: 0x4000),
+            segment("__LINKEDIT", vm: 0x1_0000_4000, vmSize: 0x4000, file: 0x8000, fileSize: 0x4000)
+        ])
+
+        XCTAssertThrowsError(try MachO.validate(bad, fileLength: 0x1_0000)) { error in
+            guard case MachO.Error.segmentAddressOrderOutOfOrder(let a, let aAddress, let b, let bAddress) = error
+            else { return XCTFail("expected segmentAddressOrderOutOfOrder, got \(error)") }
+            XCTAssertEqual(a, "__DMPOCT")
+            XCTAssertEqual(aAddress, 0x1_0000_8000)
+            XCTAssertEqual(b, "__LINKEDIT")
+            XCTAssertEqual(bAddress, 0x1_0000_4000)
+        }
+    }
+
+    /// The order the fixture itself uses is the one dyld accepts, so the rule is not
+    /// being satisfied by an accident of the check.
+    func testAWellOrderedImagePassesTheOrderCheck() throws {
+        let built = SyntheticMachO.build()
+        let image = try parse(built)
+        XCTAssertNoThrow(try MachO.validate(image, fileLength: built.fileLength))
+        let offsets = image.segments.map { $0.fileOffset }
+        XCTAssertEqual(offsets, offsets.sorted(), "the fixture must list its segments in file order")
+    }
 }
