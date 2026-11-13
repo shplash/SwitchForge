@@ -6,9 +6,12 @@ import Foundation
 /// purpose, because every rule it breaks is a rule that only shows up when dyld
 /// loads the result:
 ///
-/// - **Nothing existing moves.** New content goes after the last byte of the file
-///   and the new commands go into space that was already reserved, so every file
-///   offset, every `__LINKEDIT`-relative offset and every symbol stays valid.
+/// - **`__LINKEDIT` stays last in the file.** The signer appends its signature at the
+///   end of the file and extends `__LINKEDIT` to cover it, so content placed after
+///   `__LINKEDIT` would end up inside that segment's file range and a strict
+///   verification rejects the result. The new content therefore goes into a gap
+///   opened just before `__LINKEDIT`, whose bytes move up by that gap and whose
+///   internal offsets are all patched. Nothing else in the file moves.
 /// - **The stale signature goes.** `LC_CODE_SIGNATURE` is removed and the file is
 ///   truncated where the blob started, because a signature describes the pages it
 ///   was made for and those pages are about to change. The sideloader signs the
@@ -63,6 +66,12 @@ enum MachOWriter {
     /// otherwise only discover on the phone.
     static let signatureReserve: UInt64 = 0x10
 
+    /// The room left between `__LINKEDIT`'s virtual range and the first appended
+    /// segment. The signer grows `__LINKEDIT`'s virtual size when it appends its
+    /// signature, and a segment that grew into an appended one would be a memory
+    /// overlap. One megabyte is far more than a signature blob needs.
+    static let vmGapAfterLinkedit: UInt64 = 0x10_0000
+
     /// Where a new section ended up.
     struct Placed {
         var segment: String
@@ -91,6 +100,8 @@ enum MachOWriter {
         case nameTooLong(String)
         case arithmeticOverflow
         case placementMismatch(String)
+        case contentAfterLinkedit(segment: String, linkeditStart: UInt64, segmentStart: UInt64)
+        case linkeditOutsideFile(offset: UInt64, fileLength: UInt64)
 
         var errorDescription: String? {
             switch self {
@@ -115,6 +126,13 @@ enum MachOWriter {
                     + "this can be laid out in."
             case .placementMismatch(let name):
                 return "After writing, the section \(name) is not where it was meant to go."
+            case .contentAfterLinkedit(let segment, let linkeditStart, let segmentStart):
+                return "\(segment) starts at file offset \(segmentStart), after __LINKEDIT at "
+                    + "\(linkeditStart). The signer extends __LINKEDIT to the end of the file, so "
+                    + "content after it would be inside its range."
+            case .linkeditOutsideFile(let offset, let fileLength):
+                return "__LINKEDIT starts at file offset \(offset) and the file is \(fileLength) bytes, "
+                    + "so there is no segment to move out of the way."
             }
         }
     }
@@ -212,11 +230,26 @@ enum MachOWriter {
             )
         }
 
-        // 3. Lay the new content out: after the last byte of the file in the file,
-        //    after the highest segment in memory.
-        var cursor = try roundUp(trimLength, MachO.gameSectionAlignment)
+        // 3. Lay the new content out: in a gap opened just before __LINKEDIT in the
+        //    file, and above every existing segment in memory.
+        //
+        //    __LINKEDIT has to stay the last thing in the file. The signer puts its
+        //    signature at the end of the file and extends __LINKEDIT to cover it, so
+        //    content placed after __LINKEDIT ends up inside that segment's file range
+        //    and a strict verification rejects the result. Its bytes therefore move up
+        //    by the gap, and every load-command offset into them is patched below.
+        let linkedit = image.segments.first { $0.name == "__LINKEDIT" }
+        let insertAt = linkedit?.fileOffset ?? trimLength
+        guard insertAt <= trimLength else {
+            throw Failure.linkeditOutsideFile(offset: insertAt, fileLength: trimLength)
+        }
+        // Everything from __LINKEDIT's start to the end of the trimmed file is its own
+        // data. It keeps its bytes; only where they live changes.
+        let tail = Array(trimmed[Int(insertAt)..<Int(trimLength)])
+
+        var cursor = insertAt
         var vmCursor = try roundUp(
-            image.segments.map { $0.vmAddress + $0.vmSize }.max() ?? 0,
+            (image.segments.map { $0.vmEnd }.max() ?? 0) + vmGapAfterLinkedit,
             MachO.gameSectionAlignment
         )
 
@@ -265,15 +298,18 @@ enum MachOWriter {
             ))
             vmCursor += size
         }
-        let fileEnd = cursor
-        let contentOffset = laid.first?.sections.first?.fileOffset ?? trimLength
+        // The move has to leave __LINKEDIT page aligned, so the gap is rounded up.
+        let gap = try roundUp(cursor - insertAt, MachO.pageAlignment)
+        let shift = linkedit == nil ? 0 : gap
+        let fileEnd = insertAt + gap + UInt64(tail.count)
+        let contentOffset = laid.first?.sections.first?.fileOffset ?? insertAt
 
-        // 4. Write the file: the old bytes, zeroes out to the new content, then the
-        //    sections' own bytes at their places.
-        var output = trimmed
-        if output.count < Int(fileEnd) {
-            output.append(contentsOf: [UInt8](repeating: 0, count: Int(fileEnd) - output.count))
-        }
+        // 4. Write the file: everything before __LINKEDIT, the gap the new segments
+        //    occupy, then __LINKEDIT's own bytes where they now live.
+        var output = Array(trimmed[0..<Int(insertAt)])
+        output.append(contentsOf: [UInt8](repeating: 0, count: Int(gap)))
+        output.append(contentsOf: tail)
+        guard UInt64(output.count) == fileEnd else { throw Failure.arithmeticOverflow }
         for segment in laid {
             for section in segment.sections where !section.plan.bytes.isEmpty {
                 let start = Int(section.fileOffset)
@@ -289,13 +325,16 @@ enum MachOWriter {
             if command.command == MachO.codeSignatureCommand { continue }
             var record = Array(bytes[command.offset..<(command.offset + Int(command.size))])
             if command.command == MachO.segmentCommand,
-               let shrunk = linkeditFileSize,
                name(in: record, at: 0x08) == "__LINKEDIT" {
-                // Only the file size shrinks. The virtual size is left alone so the
-                // address range stays reserved and nothing new can be placed inside
-                // it; a segment whose vmsize exceeds its filesize is ordinary, and is
-                // how __bss already works.
-                writeU64(&record, 0x30, shrunk)
+                // The file size shrinks to what is left after the stale signature came
+                // off, and the offset moves past the gap the new segments occupy. The
+                // virtual size is left alone so the address range stays reserved and
+                // nothing new can be placed inside it; a segment whose vmsize exceeds
+                // its filesize is ordinary, and is how __bss already works.
+                if let shrunk = linkeditFileSize { writeU64(&record, 0x30, shrunk) }
+                writeU64(&record, 0x28, insertAt + gap)
+            } else if shift > 0 {
+                try shiftLinkeditOffsets(&record, command: command.command, by: shift)
             }
             commands.append(contentsOf: record)
         }
@@ -353,6 +392,21 @@ enum MachOWriter {
         try MachO.validate(result, fileLength: UInt64(output.count))
         try MachO.checkCodeSignatureInsideFile(result, fileLength: UInt64(output.count))
 
+        // The property the signer depends on, checked rather than assumed: nothing
+        // with file content starts after __LINKEDIT, so the signature it appends is
+        // the only thing at the end of the file.
+        if let linkedit = result.segments.first(where: { $0.name == "__LINKEDIT" }) {
+            for segment in result.segments where segment.fileSize > 0 {
+                guard segment.fileOffset <= linkedit.fileOffset else {
+                    throw Failure.contentAfterLinkedit(
+                        segment: segment.name,
+                        linkeditStart: linkedit.fileOffset,
+                        segmentStart: segment.fileOffset
+                    )
+                }
+            }
+        }
+
         var placed: [Placed] = []
         for segment in laid {
             for section in segment.sections {
@@ -382,6 +436,50 @@ enum MachOWriter {
     }
 
     // MARK: - Arithmetic
+
+    /// Adds `delta` to every load-command field that is a file offset into
+    /// `__LINKEDIT`, which is how the segment's contents keep pointing at themselves
+    /// after it moves.
+    ///
+    /// Each of these fields is an absolute file offset, so a missed one gives a binary
+    /// that signs cleanly and then fails at run time — which is why the whole list is
+    /// written out rather than a subset that happens to cover the fixture. A field of
+    /// zero means "absent" and is left alone.
+    private static func shiftLinkeditOffsets(
+        _ record: inout [UInt8],
+        command: UInt32,
+        by delta: UInt64
+    ) throws {
+        guard delta > 0 else { return }
+        let fields: [Int]
+        switch command {
+        case MachO.symtabCommand:
+            // symoff, stroff
+            fields = [0x08, 0x10]
+        case MachO.dysymtabCommand:
+            // tocoff, modtaboff, extrefsymoff, indirectsymoff, extreloff, locreloff
+            fields = [0x20, 0x28, 0x30, 0x38, 0x40, 0x48]
+        case MachO.dyldInfoCommand, MachO.dyldInfoOnlyCommand:
+            // rebase_off, bind_off, weak_bind_off, lazy_bind_off, export_off
+            fields = [0x08, 0x10, 0x18, 0x20, 0x28]
+        case MachO.segmentSplitInfoCommand, MachO.functionStartsCommand,
+             MachO.dataInCodeCommand, MachO.twoLevelHintsCommand,
+             MachO.dylibCodeSignDrsCommand, MachO.linkerOptimizationHintCommand,
+             MachO.dyldExportsTrieCommand, MachO.dyldChainedFixupsCommand,
+             MachO.atomInfoCommand:
+            // linkedit_data_command: dataoff
+            fields = [0x08]
+        default:
+            fields = []
+        }
+        for field in fields where field + 4 <= record.count {
+            let value = MachO.readU32(record, field)
+            guard value != 0 else { continue }
+            let moved = UInt64(value) + delta
+            guard moved <= UInt64(UInt32.max) else { throw Failure.arithmeticOverflow }
+            writeU32(&record, field, UInt32(moved))
+        }
+    }
 
     /// Rounds up to a multiple of `alignment`, refusing to wrap.
     static func roundUp(_ value: UInt64, _ alignment: UInt64) throws -> UInt64 {

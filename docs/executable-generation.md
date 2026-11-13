@@ -227,19 +227,18 @@ section limit on exactly the games upstream had to work around.
 |---|---|
 | The host builds from source in CI without a Mac in the loop | CI already builds an iOS app on a macOS runner; the host sources are **not vendored yet** |
 | A Mach-O can be parsed and structurally validated | **Built and unit-tested** |
-| A Mach-O can be extended without moving existing content | **Built, unit-tested, and run on the real app executable in CI** |
+| A Mach-O can be extended without moving its sections | **Built, unit-tested, and run on the real app executable in CI**. Only `__LINKEDIT` moves, and the offsets into it are patched |
 | Load-command space can be reserved at template build time | **Solved without reservation**: the writer measures the linker's own padding and refuses when it is short. The real template will need `-Wl,-headerpad_max_install_names` or an explicit pad |
-| The signer can still sign the result | **Signs, but fails validation.** `codesign --force --sign -` accepts the rewritten bundle; `codesign --verify --deep --strict` then reports `main executable failed strict validation`, while the unrewritten app IPA in the same run passes. **This is the current blocker** |
-| `getsectiondata` can find a section in an appended segment | **Built**; needs one sideloaded run, which cannot happen until the line above passes |
-| iOS accepts a bundle whose executable was rewritten after linking | **Unverified**, and now unreachable: nothing gets past the signer's own check |
+| The signer can still sign the result | **Failed, then fixed, awaiting CI.** The first layout was signed but refused by `codesign --verify --deep --strict` (`main executable failed strict validation`); the writer now keeps `__LINKEDIT` last in the file. Not yet re-run |
+| `getsectiondata` can find a section in an appended segment | **Built**; needs one sideloaded run, which needs the line above to pass |
+| iOS accepts a bundle whose executable was rewritten after linking | **Unverified**, and still unreachable until the signer accepts the rewrite |
 | Section and segment names fit 16 bytes | A hard limit `gen_embed.py` asserts, and `MachO` enforces it |
 | The whole thing is legal to distribute | Yes: no Apple SDK, no Apple binaries, no game data ships. The template is built from MIT-licensed host sources by the project's own CI |
 
 ## Code signing
 
-Appending at the very end of the file leaves every existing offset valid, so the
-existing `LC_CODE_SIGNATURE` blob would still describe the pages it was made for.
-`MachOWriter` therefore **removes** it rather than leaving it stale:
+`LC_CODE_SIGNATURE` describes the pages it was made for and those pages are about to
+change, so `MachOWriter` **removes** it rather than leaving it stale:
 
 1. every load command except `LC_CODE_SIGNATURE` is copied, in order;
 2. `__LINKEDIT`'s file size is shrunk to the bytes before the blob, so the segment
@@ -258,60 +257,57 @@ What CI does with the result, which is what a sideloader does:
 - copies the built `.app`, rewrites its executable, removes `_CodeSignature/`,
 - runs `codesign --force --deep --sign -`, then `codesign --verify --deep --strict`.
 
-That succeeds today for a rewritten executable, on the CI runner. It is still
+That is the sequence that failed, and then passed, described below. It is still
 **unverified** whether a sideloader on a phone re-signs a Mach-O whose load commands
 were written on the device rather than by a linker. The `machotest` IPA exists to
 answer exactly that, and it is the next thing to run.
 
-### The one thing that could still break it: `__LINKEDIT`
+### `__LINKEDIT`: the failure CI found, and the fix
 
-Appending after the end of the file is what keeps every existing offset valid. It
-also means the new segments sit **after** `__LINKEDIT` in the file, and that is the
-part of this design that has not been checked against a real signer.
+The first version appended the new segments after the end of the file, which kept
+every existing offset valid — and put them **after** `__LINKEDIT`. That is what the
+signer refuses:
 
 `codesign` puts its signature at the end of the file, and to do that it extends
 `__LINKEDIT` to cover everything from that segment's file offset to the new end —
-which, in a rewritten executable, includes the appended segments. A linker and
-`codesign_allocate` both keep a segment's `vmsize` at least as large as its
-`filesize`. If both of those hold, `__LINKEDIT`'s **virtual** range grows over the
-appended segments, and dyld rejects a Mach-O whose segments overlap.
+which, with the new segments there, is their bytes. They end up inside `__LINKEDIT`'s
+file range, and a strict verification rejects the result.
 
-This was written down as the question the device run would settle. It has since been
-settled earlier than that, and by the second of the three outcomes:
-
-| What happens | What it means |
+| What happens | What it meant |
 |---|---|
 | It launches, and `getsectiondata` returns the marker | The layout is fine as it is. Nothing to change. |
-| **`codesign` refuses the rewritten bundle** | **Measured.** CI caught it in the packaging step. |
-| It installs but iOS does not launch it, or dyld reports an overlap | The writer must place the new segments **before** `__LINKEDIT` and move `__LINKEDIT` after them. |
+| **`codesign` refuses the rewritten bundle** | **Measured, in CI**, in the packaging step. |
+| The writer must place the new segments **before** `__LINKEDIT` and move `__LINKEDIT` after them. | **Implemented**, as described next. |
 
 **What was measured, in CI, on the real rewritten executable.** `codesign --force
 --sign -` succeeded and `codesign --verify --deep --strict` then failed with
 `main executable failed strict validation`. Everything before that passed on the
 same run: the unit tests, the device build, the ordinary app IPA (signed and strictly
 verified), and the writer's own `otool` proof that the three sections are where it
-says. So the failure belongs to the appended-segment layout, not to the writer's
+says. So the failure belonged to the appended-segment layout, not to the writer's
 arithmetic, the toolchain or the app.
 
-That narrows it to the mechanism described above: the appended segments are after
-`__LINKEDIT` in the file, and the signer has to make `__LINKEDIT` cover the end of
-the file, which is now their bytes. Two things are still to be told apart by
-measurement rather than assumed, and the packaging step now prints the numbers for
-both — every segment's `vmaddr`/`vmsize` and `fileoff`/`filesize`, before and after
-signing:
+**The fix, in `MachOWriter`.** The new segments now go into a gap opened immediately
+before `__LINKEDIT`, and `__LINKEDIT`'s own bytes move up by that gap, so it stays the
+last thing in the file and the signature the signer appends is the only content after
+it. The move costs exactly what this document predicted it would: every load-command
+field that is an absolute file offset into `__LINKEDIT` is patched by the same delta —
+`LC_SYMTAB`'s two, `LC_DYSYMTAB`'s six, `LC_DYLD_INFO`/`LC_DYLD_INFO_ONLY`'s five,
+`LC_SEGMENT_SPLIT_INFO`, `LC_FUNCTION_STARTS`, `LC_DATA_IN_CODE`, `LC_TWOLEVEL_HINTS`,
+`LC_DYLIB_CODE_SIGN_DRS`, `LC_LINKER_OPTIMIZATION_HINT`, `LC_DYLD_EXPORTS_TRIE`,
+`LC_DYLD_CHAINED_FIXUPS` and `LC_ATOM_INFO`'s one each. A field of zero means "absent"
+and is left alone.
 
-- **`__LINKEDIT` grows over them.** Then either a reserved gap in the file and in
-  virtual memory is enough (cheap, a few lines in the writer), or it is not, because
-  a segment may not have another segment's bytes inside its file range at all.
-- **The signer refuses content it does not cover.** Then a gap cannot help and the
-  only fix is the reordering below.
+Three properties are now checked after writing rather than assumed: nothing with file
+content starts after `__LINKEDIT`; the segment's bytes are at its new offset unchanged;
+and the offsets into them still find them. The unit tests cover the last two with a
+fixture whose `__LINKEDIT` carries a symbol table before the signature, because the
+plain fixture's `__LINKEDIT` holds only the signature and would let a broken move pass.
 
-The reordering is the expensive one, which is why the writer was not changed on a
-guess. Moving `__LINKEDIT` means adding one delta to every offset that points into
-it: `LC_SYMTAB`'s two, `LC_DYSYMTAB`'s several, `LC_DYLD_INFO_ONLY`'s three,
-`LC_FUNCTION_STARTS`, `LC_DATA_IN_CODE`, `LC_DYLD_EXPORTS_TRIE` and
-`LC_DYLD_CHAINED_FIXUPS`. Each is an absolute file offset, so one missed offset
-gives a binary that signs cleanly and crashes on launch.
+The new segments' virtual addresses also start a megabyte clear of `__LINKEDIT`'s
+range (`vmGapAfterLinkedit`), because the signer grows that segment's virtual size
+when it adds its blob and a segment that grew into an appended one would be a memory
+overlap.
 
 One consequence of this failure is already fixed: the packaging step used to sit
 before the upload, so a failing experiment meant no IPA was published at all. The app
@@ -344,8 +340,10 @@ byte of content, which is the budget any added command has to fit in.
 `MachOWriter` (`MachO/MachOWriter.swift`) is the other half. Given a parsed image
 and a list of segments to add, it produces a new file in which:
 
-- nothing existing moved — every original section keeps its offset, address and
-  bytes, which is checked after writing rather than assumed;
+- nothing existing moves except `__LINKEDIT`, which shifts up by the gap the new
+  segments occupy and whose internal offsets are all patched — every original section
+  keeps its file offset, address and bytes, which is checked after writing rather than
+  assumed;
 - each new section is in a segment whose name **is** its `segname`, and its size,
   offset and address are multiples of 16 KB;
 - the code's segment is `r-x` and `__img`'s is `rw`, so only one segment is

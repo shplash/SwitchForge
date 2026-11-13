@@ -156,12 +156,13 @@ What does not work, and why — the build stops at the first of these:
   need a compiler is built: `MachOWriter` appends a segment and its sections to an
   already-linked executable and rewrites the load commands, and CI runs it on the
   real app executable and reads the result back with Apple's `otool`, which agrees
-  the sections are where the writer says. **It does not yet survive the signer.**
-  `codesign` accepts the rewritten bundle and `codesign --verify --deep --strict`
-  then refuses it, while the unrewritten app IPA signed by the same step in the same
-  run passes. So no rewritten executable can be installed yet, and the `machotest`
-  IPA that would answer whether iOS launches one is not produced while this fails.
-  See [docs/executable-generation.md](docs/executable-generation.md). The host
+  the sections are where the writer says. **The first layout did not survive the
+  signer**: `codesign` accepted the rewritten bundle and `codesign --verify --deep
+  --strict` then refused it, because the appended segments sat after `__LINKEDIT` and
+  the signer's signature has to extend that segment to the end of the file. The
+  writer now opens the gap before `__LINKEDIT` and moves it after them, patching every
+  offset into it. That fix has not yet been through CI, so nothing here claims it
+  passes. See [docs/executable-generation.md](docs/executable-generation.md). The host
   itself is not vendored yet.
 - **Packaging and signing the IPA.** Trivial once the executable works; pointless
   before.

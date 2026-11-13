@@ -62,6 +62,51 @@ enum SyntheticMachO {
 
     // MARK: - Building
 
+    /// An executable whose `__LINKEDIT` holds something real before the signature:
+    /// a symbol table at the segment's start and the signature after it.
+    ///
+    /// The plain fixture's `__LINKEDIT` contains only the signature, so trimming the
+    /// signature leaves it empty and a writer could move it without ever proving it
+    /// carried anything. This one has a table to carry across, and an `LC_SYMTAB`
+    /// whose offset has to be patched when the segment moves.
+    static func buildWithSymtab() -> Built {
+        var built = build()
+        var bytes = built.bytes
+
+        let symtabOffset = built.signatureOffset
+        let signatureOffset = symtabOffset + 0x40
+
+        // LC_CODE_SIGNATURE is the last command and there is padding after it, so the
+        // new command takes the signature command's place and the signature command
+        // moves 0x18 bytes up into that padding. Nothing else shifts, and the file
+        // keeps its length.
+        let oldCommands = Int(MachO.readU32(bytes, 0x10))          // ncmds
+        let oldCommandBytes = MachO.readU32(bytes, 0x14)           // sizeofcmds
+        let signatureCommand = 0x20 + Int(oldCommandBytes) - 0x10
+        let moved = Array(bytes[signatureCommand..<(signatureCommand + 0x10)])
+        put(&bytes, signatureCommand, [UInt8](repeating: 0, count: 0x18))
+        put(&bytes, signatureCommand + 0x18, moved)
+
+        put(&bytes, signatureCommand + 0x00, u32(0x2))                   // LC_SYMTAB
+        put(&bytes, signatureCommand + 0x04, u32(0x18))
+        put(&bytes, signatureCommand + 0x08, u32(UInt32(symtabOffset)))   // symoff
+        put(&bytes, signatureCommand + 0x0C, u32(1))                      // nsyms
+        put(&bytes, signatureCommand + 0x10, u32(UInt32(symtabOffset + 0x20)))  // stroff
+        put(&bytes, signatureCommand + 0x14, u32(0x20))                   // strsize
+
+        put(&bytes, 0x10, u32(UInt32(oldCommands + 1)))
+        put(&bytes, 0x14, u32(oldCommandBytes + 0x18))
+        // The signature command now describes the signature's new place.
+        put(&bytes, signatureCommand + 0x18 + 0x08, u32(UInt32(signatureOffset)))
+
+        put(&bytes, Int(symtabOffset), Array("SYMBOLTABLEDATA".utf8))
+        put(&bytes, Int(signatureOffset), [UInt8](repeating: 0xAB, count: 0x100))
+
+        built.bytes = bytes
+        built.signatureOffset = signatureOffset
+        return built
+    }
+
     private struct SectionSpec {
         var name: String
         var segment: String

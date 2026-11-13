@@ -5,8 +5,9 @@ import Foundation
 /// changes a file rather than only reading it.
 ///
 /// These prove the *structure* of an appended Mach-O — that the new sections land
-/// where they are claimed to be, that nothing existing moved, that the stale
-/// signature is gone, and that the result passes every rule `MachO.validate` makes.
+/// where they are claimed to be, that nothing existing moves except `__LINKEDIT`
+/// (which shifts so it stays last in the file), that the stale signature is gone, and
+/// that the result passes every rule `MachO.validate` makes.
 ///
 /// They use synthetic executables, so they cannot prove that iOS loads such a file
 /// or that `getsectiondata` returns bytes a patcher wrote. `Scripts/macho-poc` runs
@@ -174,6 +175,7 @@ final class MachOWriterTests: XCTestCase {
     func testTheStaleCodeSignatureIsRemoved() throws {
         let built = SyntheticMachO.build()
         let result = try appendTo(built)
+        let placedBytes = result.placed.reduce(UInt64(0)) { $0 + $1.size }
 
         XCTAssertTrue(result.removedCodeSignature)
         XCTAssertNil(result.image.codeSignature, "no LC_CODE_SIGNATURE may be left behind")
@@ -183,22 +185,17 @@ final class MachOWriterTests: XCTestCase {
         )
 
         // __LINKEDIT no longer claims the signature's bytes in the file, but its
-        // virtual range stays reserved so nothing new can be placed inside it.
+        // virtual range stays reserved so nothing new can be placed inside it. Its
+        // file offset moves past the appended segments, because the signer extends it
+        // to the end of the file and nothing may sit after it.
         let linkedit = try XCTUnwrap(result.image.segments.first { $0.name == "__LINKEDIT" })
-        XCTAssertEqual(linkedit.fileOffset, built.signatureOffset)
+        XCTAssertEqual(linkedit.fileOffset, built.signatureOffset + placedBytes)
         XCTAssertEqual(linkedit.fileSize, 0, "the fixture's __LINKEDIT holds only the signature")
         XCTAssertEqual(linkedit.vmSize, SyntheticMachO.page, "the address range stays reserved")
 
-        // The signature's own bytes are gone from the file, and the new content
-        // starts exactly where the blob did.
-        //
-        // The result is *longer* than the file that went in, because appending adds
-        // content to it, so "shorter than before" is not the property to check. What
-        // must hold is that the file is exactly the kept prefix plus the placed
-        // sections and nothing else, and that the first bytes where the 0xAB blob
-        // used to be are the first section's content.
+        // The new content starts where the blob did, and the file is the kept prefix
+        // plus the placed sections: nothing of the blob survives.
         XCTAssertEqual(result.contentOffset, built.signatureOffset)
-        let placedBytes = result.placed.reduce(UInt64(0)) { $0 + $1.size }
         XCTAssertEqual(
             UInt64(result.bytes.count), result.contentOffset + placedBytes,
             "the file must be the kept prefix plus the aligned sections, with nothing left of the blob"
@@ -207,6 +204,58 @@ final class MachOWriterTests: XCTestCase {
             Array(result.bytes[Int(built.signatureOffset)..<(Int(built.signatureOffset) + 8)]),
             Array("SWFORGE".utf8) + [0],
             "the bytes where the signature blob was must now be the first section's content"
+        )
+    }
+
+    /// The property the signer depends on. It appends its signature at the end of the
+    /// file and extends `__LINKEDIT` to cover it, so anything with file content after
+    /// `__LINKEDIT` would end up inside that segment's range — which is what strict
+    /// verification rejected on the real executable in CI.
+    func testLinkeditStaysLastInTheFile() throws {
+        let result = try appendTo(SyntheticMachO.build())
+        let linkedit = try XCTUnwrap(result.image.segments.first { $0.name == "__LINKEDIT" })
+
+        for segment in result.image.segments where segment.fileSize > 0 {
+            XCTAssertLessThanOrEqual(
+                segment.fileOffset, linkedit.fileOffset,
+                "\(segment.name) must not start after __LINKEDIT"
+            )
+        }
+        // And the appended segments really are before it, not merely equal.
+        for placed in result.placed {
+            XCTAssertLessThan(placed.fileOffset, linkedit.fileOffset, "\(placed.segment) sits before __LINKEDIT")
+        }
+    }
+
+    /// `__LINKEDIT`'s bytes are carried across the move unchanged, and the load
+    /// commands that point into them move with them. A missed offset here would give a
+    /// binary that signs cleanly and then fails at run time.
+    func testLinkeditContentsAndTheOffsetsIntoThemMoveTogether() throws {
+        let built = SyntheticMachO.buildWithSymtab()
+        let before = try MachO.parse(built.bytes, fileLength: built.fileLength)
+        let oldLinkedit = try XCTUnwrap(before.segments.first { $0.name == "__LINKEDIT" })
+        let oldTable = Array(built.bytes[Int(oldLinkedit.fileOffset)..<Int(built.signatureOffset)])
+
+        let result = try appendTo(built)
+        let linkedit = try XCTUnwrap(result.image.segments.first { $0.name == "__LINKEDIT" })
+        let delta = linkedit.fileOffset - oldLinkedit.fileOffset
+        XCTAssertGreaterThan(delta, 0, "the segment has to have moved")
+
+        // The table's bytes are at the segment's new place, unchanged.
+        XCTAssertEqual(
+            Array(result.bytes[Int(linkedit.fileOffset)..<(Int(linkedit.fileOffset) + oldTable.count)]),
+            oldTable
+        )
+
+        // And the command that pointed at them points at them still.
+        let symtab = try XCTUnwrap(result.image.commands.first { $0.command == MachO.symtabCommand })
+        let symoff = UInt64(MachO.readU32(result.bytes, symtab.offset + 0x08))
+        let stroff = UInt64(MachO.readU32(result.bytes, symtab.offset + 0x10))
+        XCTAssertEqual(symoff, oldLinkedit.fileOffset + delta)
+        XCTAssertEqual(stroff, oldLinkedit.fileOffset + 0x20 + delta)
+        XCTAssertEqual(
+            Array(result.bytes[Int(symoff)..<(Int(symoff) + oldTable.count)]), oldTable,
+            "the symbol table's own offset must still find the table"
         )
     }
 

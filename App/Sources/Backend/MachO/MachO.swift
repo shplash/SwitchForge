@@ -33,9 +33,15 @@ enum MachO {
     static let dysymtabCommand: UInt32 = 0xB
     static let loadDylibCommand: UInt32 = 0xC
     static let uuidCommand: UInt32 = 0x1B
+    static let segmentSplitInfoCommand: UInt32 = 0x1E
+    static let dyldInfoCommand: UInt32 = 0x22
     static let functionStartsCommand: UInt32 = 0x26
     static let dataInCodeCommand: UInt32 = 0x29
+    static let twoLevelHintsCommand: UInt32 = 0x2A
+    static let dylibCodeSignDrsCommand: UInt32 = 0x2B
+    static let linkerOptimizationHintCommand: UInt32 = 0x2E
     static let buildVersionCommand: UInt32 = 0x32
+    static let atomInfoCommand: UInt32 = 0x36
     static let dyldInfoOnlyCommand: UInt32 = 0x8000_0022
     static let mainCommand: UInt32 = 0x8000_0028
     static let dyldExportsTrieCommand: UInt32 = 0x8000_0033

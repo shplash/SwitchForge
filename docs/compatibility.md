@@ -156,8 +156,9 @@ not need a game, and its state is worth spelling out the same way:
   segments to add, and produces a new file: existing commands preserved in order,
   `LC_CODE_SIGNATURE` and the blob it pointed at removed, `__LINKEDIT`'s file size
   shrunk to what is left, the new commands written into the header padding the
-  linker left, and the new content placed after the old file end and after the
-  highest segment in memory.
+  linker left, and the new content placed in a gap opened just before `__LINKEDIT`,
+  which then moves up by that gap so it stays last in the file — the layout the signer
+  requires, with every load-command offset into it patched.
 - **Unit-tested.** `App/Tests/MachOWriterTests.swift` proves placement, the
   16 KB alignment `loader.c` requires, the segment protections, that nothing
   existing moves, that every kept command survives, that the stale signature is
@@ -169,17 +170,15 @@ not need a game, and its state is worth spelling out the same way:
   new segments and all three sections must be listed, the four original segments
   must still be there, `LC_CODE_SIGNATURE` must be gone, and the seven marker bytes
   must be at the offset `otool` reports for `__dmpocx0`.
-- **Signs, but does not pass strict validation — measured in CI, and failing.**
-  Ad-hoc signing the rewritten bundle with `codesign --force --sign -` succeeds, and
-  `codesign --verify --deep --strict` then refuses it with `main executable failed
-  strict validation`. The ordinary app IPA, signed and strictly verified by the same
-  step in the same run, passes — so this is the appended-segment layout and not the
-  toolchain. The appended segments sit after `__LINKEDIT`, and the signer has to make
-  `__LINKEDIT` cover the end of the file, which is now their bytes. Until that is
-  fixed, **no rewritten executable can be installed**: this is the gate, and it is
-  red. [docs/executable-generation.md](executable-generation.md) records the two
-  candidate mechanisms and the numbers the packaging step now prints to tell them
-  apart.
+- **Signs, and the layout that failed is fixed but unproven.** The first layout put
+  the appended segments after `__LINKEDIT`; `codesign` accepted the rewrite and
+  `codesign --verify --deep --strict` then refused it with `main executable failed
+  strict validation`, while the unrewritten app IPA signed by the same step in the
+  same run passed. The writer now opens the gap before `__LINKEDIT` and moves it
+  after the new segments, patching every load-command offset into it. **That fix has
+  not been through CI yet**, so this is a claim about the code, not a result.
+  [docs/executable-generation.md](executable-generation.md) has the measurement and
+  the change.
 - **Not device-tested.** The separate `machotest` IPA carries the same rewritten
   executable, and it is not produced at all while the check above fails. Nothing has
   yet confirmed that iOS launches a rewritten executable or that `getsectiondata`
