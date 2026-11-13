@@ -298,39 +298,27 @@ final class MachOWriterTests: XCTestCase {
         XCTAssertNoThrow(try MachO.validate(second.image, fileLength: UInt64(second.bytes.count)))
     }
 
-    /// **The regression for the second signer failure, stated no more strongly than the
-    /// evidence supports.**
+    /// `__LINKEDIT` stays last and the layout is well formed.
     ///
-    /// `__LINKEDIT` must directly follow the segment before it in memory, as a linker
-    /// places it. Three CI runs say so: the run before the ordering fix kept the
-    /// linker's own address and `codesign --verify --deep --strict` passed; the run that
-    /// moved it a megabyte clear of the appended segments failed; this layout puts it
-    /// back against them.
-    ///
-    /// This does **not** claim that a gap between any two segments is invalid — the
-    /// passing run had gaps of its own — which is why only `__LINKEDIT` is asserted
-    /// contiguous here.
-    func testLinkeditDirectlyFollowsTheSegmentBeforeIt() throws {
+    /// **This deliberately asserts no more than that.** Two explanations for the signer's
+    /// refusal have been disproved by CI — a virtual-memory gap, and then the absence of
+    /// one — and a test that encoded either of them would have had to be rewritten each
+    /// time and would have taught nothing. What is asserted here is what the writer
+    /// genuinely guarantees: no overlap, `__LINKEDIT` last, and every range inside the
+    /// file it declares.
+    func testTheVirtualRangesDoNotOverlapAndLinkeditIsLast() throws {
         let result = try appendTo(SyntheticMachO.build())
         let ordered = result.image.segments.sorted { $0.vmAddress < $1.vmAddress }
 
-        guard let index = ordered.firstIndex(where: { $0.name == "__LINKEDIT" }), index > 0 else {
-            return XCTFail("__LINKEDIT should be present and not first")
+        for (a, b) in zip(ordered, ordered.dropFirst()) {
+            XCTAssertLessThanOrEqual(a.vmEnd, b.vmAddress, "\(a.name) and \(b.name) overlap in memory")
         }
-        let previous = ordered[index - 1]
-        let linkedit = ordered[index]
-        XCTAssertEqual(
-            linkedit.vmAddress, previous.vmEnd,
-            "__LINKEDIT starts at 0x\(String(linkedit.vmAddress, radix: 16)) and \(previous.name) ends at "
-                + "0x\(String(previous.vmEnd, radix: 16)); a linker places it directly after, and the signer "
-                + "refused the layout that detached it"
-        )
-        // And it is still the last thing in memory, so the signer's growth goes upward.
         XCTAssertEqual(ordered.last?.name, "__LINKEDIT", "__LINKEDIT must be the highest address")
 
-        // Nothing overlaps, which is what the gap was originally there to prevent.
-        for (a, b) in zip(ordered, ordered.dropFirst()) {
-            XCTAssertLessThanOrEqual(a.vmEnd, b.vmAddress, "\(a.name) and \(b.name) overlap")
+        // And the appended segments really are below it, not merely somewhere.
+        let linkedit = try XCTUnwrap(ordered.last)
+        for placed in result.placed {
+            XCTAssertLessThan(placed.address, linkedit.vmAddress, "\(placed.segment) sits below __LINKEDIT")
         }
     }
 

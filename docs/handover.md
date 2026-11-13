@@ -468,6 +468,38 @@ rest on this project's own code.
 **Evidence level:** in source, unit-tested, reference-checked against Apple's dyld
 source. **Not device-tested**: no build carrying this fix has been sideloaded.
 
+### The signer's refusal: two explanations disproved
+
+Keeping `__LINKEDIT` last in the file made `codesign` happy. The ordering fix made dyld
+happy. `codesign --verify --deep --strict` then refused the rewritten bundle, and **two
+explanations for that have now been disproved by measurement**:
+
+| Layout | dyld | `codesign --strict` |
+|---|---|---|
+| appended after `__LINKEDIT`, 1 MiB VM gap | refused: file offset out of order | passed |
+| commands listed before it, 1 MiB VM gap | accepted | **refused** |
+| commands listed before it, no VM gap at all | accepted | **refused** |
+
+The third run has every virtual range contiguous — `__TEXT`, `__DATA_CONST`, `__DATA`,
+the appended segments and `__LINKEDIT`, no gaps — which disproves the idea that packed
+ranges are what the signer wants. **A gap between segments is not the cause.**
+
+**What is established:** the load commands must list the segments in the same order as
+their file offsets and their addresses. That fix works, and it is enforced in
+`MachO.validate` and checked on the signed artifact in CI.
+
+**What is not:** why the signer rejects the rewritten executable. The candidates are the
+appended segments lying outside what the linker laid out, their protections or flags, or
+the ad-hoc signature over rewritten pages itself. None is proven, and the writer no
+longer claims one. The packaging step prints the plain and strict verifications
+separately, every segment field, the signature's `codeLimit` and the identity, so the
+next attempt starts from a measurement.
+
+**Consequence for the device test:** a `machotest` IPA cannot be produced while strict
+validation fails, because the packaging step refuses to publish one it cannot verify. The
+gate is therefore blocked on the signer, not on the phone, and no build is ready for the
+user to sideload.
+
 What is not proven: that iOS loads such an executable and that
 `getsectiondata("__DMPOCT", "__dmpocx0")` returns those bytes on the device.
 `SwitchForge-machotest.ipa` exists for exactly that run, and Settings › Executable

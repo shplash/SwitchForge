@@ -76,27 +76,34 @@ enum MachOWriter {
     /// The room left between the last appended segment's virtual end and
     /// `__LINKEDIT`'s new address.
     ///
-    /// **This was 1 MiB, and that is what the signer objected to — not gaps in
-    /// general.** Three CI runs pin the rule down, and only this reading fits all three:
+    /// **Two explanations have been tried and both are now disproved. Do not add a
+    /// third from reasoning alone — measure.**
     ///
-    /// | Run | `__LINKEDIT`'s address | strict verify |
-    /// |---|---|---|
-    /// | before the ordering fix | the linker's own, directly after `__DATA` | **passes** |
-    /// | ordering fixed, 1 MiB gap kept | 1 MiB above the appended segments | **fails** |
-    /// | ordering fixed, no gap (this) | directly after the appended segments | ? |
+    /// Four CI runs, on the real executable:
     ///
-    /// The first run had gaps too — the appended segments sat a megabyte clear of
-    /// everything — and it passed. So a gap between segments is **not** by itself
-    /// invalid, and this constant is not about gaps in general. What differs between
-    /// the passing run and the failing one is `__LINKEDIT`'s own address: the passing
-    /// file kept it exactly where the linker put it, immediately after the segment
-    /// before it, and the failing file detached it. A linker always places `__LINKEDIT`
-    /// contiguously, and that is the invariant this restores.
+    /// | Layout | `__LINKEDIT`'s address | dyld | `codesign --strict` |
+    /// |---|---|---|---|
+    /// | appended after `__LINKEDIT`, 1 MiB VM gap | the linker's own | **refused** | passed |
+    /// | new commands before it, 1 MiB VM gap | 1 MiB above the segments | accepted | **refused** |
+    /// | new commands before it, no VM gap | against the segments | accepted | **refused** |
     ///
-    /// The last row is unproven until CI reports on it; the diagnostics in the workflow
-    /// print the plain and strict verification separately, every segment's fields and
-    /// the signature's own `codeLimit`, so the next failure — if there is one — is a
-    /// measurement rather than another guess.
+    /// The first hypothesis was that a gap in virtual memory is what the signer objects
+    /// to. The third run disproves it: with no gap at all — every range packed exactly
+    /// as a linker emits them, `__TEXT`, `__DATA_CONST`, `__DATA`, the two appended
+    /// segments and `__LINKEDIT` all contiguous — strict validation still fails with
+    /// `main executable failed strict validation`.
+    ///
+    /// So the writer's layout is *not* what the signer is refusing, or not all of it.
+    /// The remaining candidates, none of which is proven: the appended segments carry no
+    /// code signature of their own and sit outside what the linker laid out; the
+    /// segment protections or flags differ from what the signer expects of a main
+    /// executable's segments; or the ad-hoc signature over the rewritten pages is
+    /// itself the problem rather than their arrangement.
+    ///
+    /// The packaging step now prints, on failure, the plain verification separately
+    /// from the strict one, every segment field, `LC_CODE_SIGNATURE`'s offset and size,
+    /// the signature blob's header and `codeLimit`, and the identity at verbose 4. The
+    /// next step is to read that output, not to move a constant again.
     static let vmGapBeforeLinkedit: UInt64 = 0
 
     /// Where a new section ended up.
