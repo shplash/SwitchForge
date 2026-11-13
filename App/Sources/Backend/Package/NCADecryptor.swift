@@ -198,22 +198,64 @@ enum NCADecryptor {
         throw Error.noTicket("no ticket in this package carries rights ID \(rightsID)")
     }
 
+    /// The signature a ticket's type names, as switchbrew's Ticket page gives it.
+    ///
+    /// The previous table here was wrong for five of the seven types: it treated
+    /// `0x010001` and `0x010004` as 0x200 when they are 0x100, `0x010002` and `0x010005`
+    /// as 0x100 when they are 0x3C, `0x010003` as 0x100 when it is 0x200, and `0x010006`
+    /// as 0x3C when it is 0x14. The rights-ID match below is what actually decides, and
+    /// the fallback list covered for the mistake — which is exactly why it went unnoticed
+    /// — but a table that is wrong costs a read per wrong offset and would fail outright
+    /// if the fallback list ever lost the right value.
+    ///
+    /// | Type | Method | Signature |
+    /// |---|---|---|
+    /// | 0x010000 | RSA-4096 PKCS#1 v1.5, SHA-1 | 0x200 |
+    /// | 0x010001 | RSA-2048 PKCS#1 v1.5, SHA-1 | 0x100 |
+    /// | 0x010002 | ECDSA, SHA-1 | 0x3C |
+    /// | 0x010003 | RSA-4096 PKCS#1 v1.5, SHA-256 | 0x200 |
+    /// | 0x010004 | RSA-2048 PKCS#1 v1.5, SHA-256 | 0x100 |
+    /// | 0x010005 | ECDSA, SHA-256 | 0x3C |
+    /// | 0x010006 | HMAC-SHA1-160 | 0x14 |
+    static func ticketSignatureLength(_ signatureType: UInt32) -> Int? {
+        switch signatureType {
+        case 0x010000, 0x010003: return 0x200    // RSA-4096
+        case 0x010001, 0x010004: return 0x100    // RSA-2048
+        case 0x010002, 0x010005: return 0x3C     // ECDSA
+        case 0x010006: return 0x14               // HMAC-SHA1-160
+        default: return nil
+        }
+    }
+
+    /// Where a ticket's data starts, given its signature type.
+    ///
+    /// The data follows the signature, aligned to 0x40 bytes (switchbrew, Ticket §
+    /// Signature data). For ECDSA the signature plus its type field is exactly 0x40, so
+    /// aligning changes nothing — but switchbrew gives those two types a 0x40 padding
+    /// block of their own, which puts their data at 0x80. That case is handled
+    /// explicitly rather than assumed away, because getting it wrong reads the issuer
+    /// where the rights ID should be and finds nothing.
+    ///
+    /// Returns nil for a type this project does not know, so the caller can fall back
+    /// instead of trusting a guessed length.
+    static func ticketDataOffset(signatureType: UInt32) -> Int? {
+        guard let signatureLength = ticketSignatureLength(signatureType) else { return nil }
+        let aligned = (0x4 + signatureLength + 0x3F) & ~0x3F
+        // ECDSA: 0x4 + 0x3C is already 0x40, and the format still pads a further 0x40.
+        if signatureLength == 0x3C { return aligned + 0x40 }
+        return aligned
+    }
+
     /// Where a ticket's data can start, given its signature type.
     ///
-    /// The signature lengths come from switchbrew (Ticket); the data follows it,
-    /// aligned to 0x40. The other offsets are offered too because the rights ID
-    /// match decides, not this table.
+    /// The type's own offset comes first; the others are offered because the rights-ID
+    /// match decides, not this table. Keeping the fallbacks means a ticket whose type
+    /// field this project has never seen is still found when its rights ID matches —
+    /// the lookup never depends on the table being right.
     private static func ticketDataOffsets(signatureType: UInt32) -> [Int] {
-        let signatureLength: Int
-        switch signatureType {
-        case 0x010000, 0x010001, 0x010004, 0x010005: signatureLength = 0x200   // RSA-2048-PSS
-        case 0x010002, 0x010003: signatureLength = 0x100                        // RSA-1024-PSS
-        case 0x010006: signatureLength = 0x3C                                   // ECDSA-224
-        default: signatureLength = 0x200
-        }
-        let aligned = (0x4 + signatureLength + 0x3F) & ~0x3F
-        var offsets = [aligned]
-        for other in [0x40, 0x80, 0x140, 0x200, 0x240, 0x400] where other != aligned {
+        var offsets: [Int] = []
+        if let exact = ticketDataOffset(signatureType: signatureType) { offsets.append(exact) }
+        for other in [0x40, 0x80, 0x100, 0x140, 0x200, 0x240, 0x400] where !offsets.contains(other) {
             offsets.append(other)
         }
         return offsets
