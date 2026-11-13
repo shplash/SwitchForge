@@ -250,6 +250,58 @@ final class RomFSExtractorTests: XCTestCase {
         )
     }
 
+    /// **A stop during IVFC verification, kept separate from the resume test.**
+    ///
+    /// The full walk hashes the whole section a block at a time, which on a real game is
+    /// minutes, so it is the phase where a stop most needs to be seen. This asserts the
+    /// three things that phase must do, and nothing about files:
+    ///
+    /// - it throws `cancelled` rather than reporting a wrong key or damaged content;
+    /// - it reports `(0, 0)`, meaning "stopped before any file was written", because that
+    ///   is the truth at this point;
+    /// - it publishes nothing and leaves no manifest.
+    ///
+    /// The stop is raised once the section has been identified but before the file list
+    /// exists, which is only reachable inside verification: nothing has been staged, so a
+    /// test that watched the staging folder could never fire here. That is why this test
+    /// counts verification's own questions instead, and why it does not share its
+    /// fixture or its assertions with the resume test below.
+    func testAStopDuringIVFCVerificationPublishesNothingAndSaysSo() throws {
+        let prepared = try prepare()
+
+        // The fixture's RomFS section verifies in a few blocks; every question asked
+        // after the first belongs to the block loop, because the pre-read check and the
+        // per-file checks are the only other places that ask, and no file is written
+        // before the walk completes.
+        var asked = 0
+        XCTAssertThrowsError(try run(prepared, isCancelled: {
+            asked += 1
+            return asked > 1
+        })) { error in
+            guard case RomFSExtractor.Error.cancelled(let done, let total) = error else {
+                return XCTFail("expected cancelled, got \(error)")
+            }
+            XCTAssertEqual(done, 0, "no file can have been written during verification")
+            XCTAssertEqual(total, 0, "the file list is not known yet, so it reports (0, 0)")
+        }
+
+        XCTAssertGreaterThan(asked, 1, "verification must have asked at least once")
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: output().path),
+            "a stop during verification must not publish an output folder"
+        )
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: RomFSExtractor.manifestURL(for: output()).path),
+            "a stop during verification must not leave a manifest"
+        )
+        // Nothing was written, so there is no staging folder to resume from either. The
+        // extractor creates it only after the chain has passed.
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: RomFSExtractor.stagingFolder(for: output()).path),
+            "a stop during verification must not leave a staging folder, because none was made"
+        )
+    }
+
     /// A run that stops after one file keeps that file, and the next run of the
     /// same source finishes the job without re-reading the game for it.
     ///
