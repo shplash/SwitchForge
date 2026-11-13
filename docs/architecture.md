@@ -40,7 +40,7 @@ App/Sources/
       RomFSIdentity.swift   the romfs.id the host compares its game data against
     Shaders/
       ShaderPackage.swift   a split shader package (BTCDBTCD), indexed by key
-      ShaderLibrary.swift   a game's compiled libraries as one b-<chain>.img
+      ShaderLibrary.swift   a game's compiled libraries as one b-<V>.img
     IPA/
       ZipWriter.swift       a streaming zip writer, and a reader that does not load it
       IPAPackager.swift     Payload/<App>.app, proved by reading it back

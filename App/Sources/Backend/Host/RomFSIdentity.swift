@@ -32,7 +32,9 @@ enum RomFSIdentity {
 
     /// The magic the host's parser requires, `romfs_identity.h` `ID_MAGIC`.
     static let magic = "DMROMFSID1"
-    /// Where the host looks for the image, in the app's `Documents`.
+    /// Where the host looks for the image, in the app's `Documents`. `romfs_document_images`
+    /// matches this name **case-insensitively**, so `RomFS.img` is found too — but only
+    /// directly in `Documents`, never in a subfolder.
     static let hostImageName = "romfs.img"
     /// Where the host looks for the identity, inside the app bundle.
     static let hostIdentityName = "romfs.id"
@@ -196,29 +198,51 @@ enum RomFSIdentity {
 
 /// Where a built app has to put things for nxnative's host to find them.
 ///
-/// Every path here is taken from the host's own source rather than from a README:
+/// Every path here is taken from the host's own source rather than from a README, and the
+/// environment variable each one becomes is named so a reader can check it in
+/// `dm/ios/Sources/main.m`:
 ///
-/// | Path | Who reads it | What happens without it |
+/// | Path | Who reads it | Without it |
 /// |---|---|---|
-/// | `<App>/SwitchForge` (the executable) | iOS | — |
-/// | `<App>/romfs.id` | `main.m` `romfs_identity_report` | `ROMFS_ID_NONE`, tolerated |
-/// | `<App>/dm/` | `main.m` `program_env` | the host's tables are missing |
-/// | `<App>/msl/b-<chain>/` | `main.m`, `hle_nvn.c` | no shader libraries |
-/// | `<App>/pso` | `main.m` `DM_PSO_BUNDLE` | offline pipeline archive, optional |
+/// | `<App>/<App>` | iOS | — |
+/// | `<App>/romfs.id` | `romfs_id_check` (slim builds only) | `ROMFS_ID_NONE`, tolerated |
+/// | `<App>/dm/shader_map.tsv` | `DM_NVN_SHMAP` | the shader table is missing |
+/// | `<App>/msl/` | `DM_MSL_DIR` | no shader libraries |
+/// | `<App>/dm/` | `DM_APP_DM` (multi-program) | the host's tables are missing |
+/// | `<App>/dm/font/` | `DM_FONT_DIR` | no shared-font stand-ins |
+/// | `<App>/pso` | `DM_PSO_BUNDLE`, if present | offline pipeline archive, optional |
+/// | `<App>/romfs.img`, `<App>/romfs/` | `romfs_locate` | the game files are "not found" |
+/// | `<App>/aoc/` | `aoc_locate` | no add-on content |
 /// | `Documents/romfs.img` | `romfs_locate` | the game files are "not found" |
-/// | `Documents/aoc/<n>.img` | `aoc_locate` | no add-on content |
+/// | `Documents/aoc/` | `aoc_locate` | no add-on content |
 ///
-/// The game-data image is **not** in the app: `main.m` excludes `romfs.img` from backups
-/// and the whole point of the image is that a 15 GB game is not in the IPA.
+/// **Two things this project got wrong once, and the C says otherwise.**
+///
+/// 1. `Documents/romfs.img` is matched **in any letter case**: `romfs_document_images`
+///    uses `caseInsensitiveCompare:@"romfs.img"`, precisely because the NSP script writes
+///    the image as `RomFS.img` and iOS's filesystem is case-sensitive. So `RomFS.img` in
+///    `Documents` *is* found. What the host never reads is the image in a **subfolder** —
+///    `GameData/RomFS.img`, which is where SwitchForge used to write it.
+/// 2. A **bundled** `<App>/romfs.img` is a supported location, not a mistake: that is the
+///    default build, where the game ships inside the app (`DM_COPY_ROMFS=YES`). SwitchForge
+///    still refuses to put the game there — see `IPAPackager` — but for its own reasons
+///    (size, and not copying the user's game into a shippable archive), not because the
+///    host would ignore it.
 enum HostBundle {
 
-    /// The shader library folder inside an app, `msl/`.
+    /// The shader library folder inside an app, `msl/` (`DM_MSL_DIR`).
     static let shaderFolder = "msl"
-    /// The host's own tables folder, `dm/`.
+    /// The host's own tables folder, `dm/` (`DM_APP_DM` for a multi-program app).
     static let hostFolder = "dm"
+    /// The shader table the host loads, `dm/shader_map.tsv` (`DM_NVN_SHMAP`).
+    static let shaderMapName = "shader_map.tsv"
+    /// The shared-font stand-ins, `dm/font/` (`DM_FONT_DIR`).
+    static let fontFolder = "font"
+    /// The list of programs a multi-program app holds, `dm/programs.txt`.
+    static let programsName = "programs.txt"
     /// The offline pipeline archive, `pso`, which `main.m` sets `DM_PSO_BUNDLE` to.
     static let pipelineArchive = "pso"
-    /// Add-on content, `aoc/<n>.img`, in `Documents`.
+    /// Add-on content, `aoc/<n>.img`, in `Documents` or in the app.
     static let addOnFolder = "aoc"
     /// The `Payload/` folder an IPA's zip has at its root.
     static let payloadFolder = "Payload"
@@ -251,6 +275,21 @@ enum HostBundle {
     /// The path of a shader library image inside an app: `msl/b-<chain>.img`.
     static func shaderLibraryPath(chain: String) -> String {
         "\(shaderFolder)/\(ShaderLibrary.imageName(chain: chain))"
+    }
+
+    /// The path of the shader table: `dm/shader_map.tsv`.
+    ///
+    /// The host loads this, not the map's absence: `DM_NVN_SHMAP` is set from it whether or
+    /// not the file is there, so a build that packs the libraries without the table gives
+    /// the host a path to nothing.
+    static func shaderMapPath(program: String? = nil) -> String {
+        "\(hostFolderPath(program: program))/\(shaderMapName)"
+    }
+
+    /// The path of the host's tables folder: `dm/`, or `dm/p<N>/` for a program.
+    static func hostFolderPath(program: String?) -> String {
+        guard let program, !program.isEmpty else { return hostFolder }
+        return "\(hostFolder)/\(program)"
     }
 
     /// The path of a per-program shader folder, for an app holding several programs:

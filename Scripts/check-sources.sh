@@ -362,6 +362,19 @@ if grep -q 'keyLength = 8' App/Sources/Backend/Shaders/ShaderPackage.swift; then
 else
   bad "the shader key's size or offset has drifted"
 fi
+# shader_split.py writes a column-header line before the rows, and column 3 is
+# STAGE_NAME's long word ("vertex"), not the two-letter code. A reader that missed
+# either would refuse every real map.
+if grep -q 'func isMapHeader' App/Sources/Backend/Shaders/ShaderPackage.swift; then
+  ok "the map's column header is recognised and skipped"
+else
+  bad "nothing skips shader_map.tsv's column header, which is not a comment"
+fi
+if grep -q 'func stageCode(for' App/Sources/Backend/Shaders/ShaderPackage.swift; then
+  ok "a stage is read from STAGE_NAME's long word"
+else
+  bad "the map's stage column is not mapped from its long word"
+fi
 
 echo
 echo "The shader library must be the image the host mounts"
@@ -386,6 +399,26 @@ if grep -q 'func verify(image' App/Sources/Backend/Shaders/ShaderLibrary.swift; 
   ok "a written library is read back before it is published"
 else
   bad "nothing reads a shader library back"
+fi
+# shader_lib.py's PULLING suffix is _bp.metallib, and the build report _b_build.json is
+# APP_LEAVE_OUT. A reader that knew only _b.metallib, or that went by suffix alone,
+# would mis-handle both.
+if grep -q 'pullingSuffix = "_bp.metallib"' App/Sources/Backend/Shaders/ShaderLibrary.swift; then
+  ok "a pulling vertex library is a name the reader knows"
+else
+  bad "the pulling library suffix _bp.metallib is not handled"
+fi
+if grep -q 'appLeaveOut' App/Sources/Backend/Shaders/ShaderLibrary.swift; then
+  ok "the build's own report is left out of an app's library"
+else
+  bad "APP_LEAVE_OUT is not handled, so a .json build report would be carried"
+fi
+# main.m sets DM_NVN_SHMAP from <App>/dm/shader_map.tsv: the libraries alone are not a
+# working app.
+if grep -q 'static func shaderMapPath' App/Sources/Backend/Host/RomFSIdentity.swift; then
+  ok "the shader table's path is where the host loads it from"
+else
+  bad "nothing places dm/shader_map.tsv, which the host sets DM_NVN_SHMAP to"
 fi
 
 echo

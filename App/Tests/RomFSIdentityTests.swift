@@ -339,16 +339,16 @@ final class RomFSIdentityTests: XCTestCase {
 
     func testTheHostFindsTheImageAndTheIdentityWhereItLooks() {
         // Both names come from the host's own source: `main.m` passes
-        // `<bundle>/romfs.id` and `Documents/romfs.img`, and the image this project
-        // writes is `RomFS.img`, which the host never looks at.
+        // `<bundle>/romfs.id` and `Documents/romfs.img`. The lookup is
+        // case-insensitive, so the image this project writes, `RomFS.img`, is found too —
+        // but only directly in Documents, never in the `GameData/` subfolder it used to go
+        // to, which is the mistake the audit found.
         XCTAssertEqual(RomFSIdentity.hostImageName, "romfs.img")
         XCTAssertEqual(RomFSIdentity.hostIdentityName, "romfs.id")
         XCTAssertEqual(RomFSIdentity.magic, "DMROMFSID1")
         XCTAssertEqual(GameDataArchive.imageName, "RomFS.img")
-        XCTAssertNotEqual(
-            RomFSIdentity.hostImageName, GameDataArchive.imageName,
-            "the two names differ only in case, and the host compares exactly"
-        )
+        // Same name in any letter case, and `romfs_document_images` compares that way.
+        XCTAssertEqual(RomFSIdentity.hostImageName.lowercased(), GameDataArchive.imageName.lowercased())
     }
 
     func testTheAppBundlePathsAreTheOnesTheHostReads() {
@@ -357,12 +357,23 @@ final class RomFSIdentityTests: XCTestCase {
         XCTAssertEqual(HostBundle.pipelineArchive, "pso")
         XCTAssertEqual(HostBundle.addOnFolder, "aoc")
         XCTAssertEqual(HostBundle.payloadFolder, "Payload")
-        XCTAssertEqual(HostBundle.shaderLibraryPath(chain: "3"), "msl/b-3.img")
+        XCTAssertEqual(HostBundle.shaderLibraryPath(chain: "0123456789ab"), "msl/b-0123456789ab.img")
         XCTAssertEqual(HostBundle.shaderFolderPath(program: nil), "msl")
         XCTAssertEqual(HostBundle.shaderFolderPath(program: ""), "msl")
         XCTAssertEqual(HostBundle.shaderFolderPath(program: "p1"), "msl/p1")
         XCTAssertEqual(HostBundle.archiveName(app: "Game", path: "dm/tables.bin"),
                        "Payload/Game.app/dm/tables.bin")
+    }
+
+    func testTheShaderTableGoesWhereTheHostLoadsItFrom() {
+        // `main.m` sets DM_NVN_SHMAP from `<App>/dm/shader_map.tsv` (or `<App>/dm/p<N>/`),
+        // so packing the libraries without the table gives the host a path to nothing.
+        XCTAssertEqual(HostBundle.shaderMapName, "shader_map.tsv")
+        XCTAssertEqual(HostBundle.shaderMapPath(), "dm/shader_map.tsv")
+        XCTAssertEqual(HostBundle.shaderMapPath(program: nil), "dm/shader_map.tsv")
+        XCTAssertEqual(HostBundle.shaderMapPath(program: "p2"), "dm/p2/shader_map.tsv")
+        XCTAssertEqual(HostBundle.hostFolderPath(program: nil), "dm")
+        XCTAssertEqual(HostBundle.hostFolderPath(program: "p2"), "dm/p2")
     }
 
     func testAPlacementThatClimbsOutOfTheBundleIsRefused() throws {

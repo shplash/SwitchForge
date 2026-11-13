@@ -390,21 +390,60 @@ final class ShaderPackageTests: XCTestCase {
 
     // MARK: - The shader map
 
-    func testTheMapReadsTheStageFromColumnThreeAndTheKeyFromColumnFour() throws {
-        // Columns one, two and five are not interpreted here, so they are filled with
-        // values that would look wrong if they were read as a stage or a key.
+    func testTheMapReadsTheRealTableShadersplitWrites() throws {
+        // The exact shape `shader_split.py` writes: two `#` comments, the column header
+        // (which is NOT a comment), then rows whose stage is `STAGE_NAME`'s long word.
         let text = """
-        # stage\tkey\t...
-        not-a-stage\tnot-a-key\tps\t0011223344556677\twhere
-        not-a-stage\tnot-a-key\tvs\taabbccddeeff0011\twhere
+        # kind: evidence  BNSH / BAHS in RomFS + main → control section + code area keys
+        # column 5 records where each key first appears; no PC shader pairing supplied
+        package\tindex\tstage\tdm_ctl_sha16\tsource
+        ps_rdb.bin\t0\tpixel\t0011223344556677\tRomFS/main#BNSH@1234
+        vs_rdb.bin\t17\tvertex\taabbccddeeff0011\tmain#BAHS@99
+        cs_rdb.bin\t3\tcompute\t0123456789abcdef\tRomFS/main#BNSH@77
         """
 
         let rows = try ShaderPackage.map(from: text)
 
-        XCTAssertEqual(rows.map { $0.stage }, ["ps", "vs"])
-        XCTAssertEqual(rows.map { $0.key }, ["0011223344556677", "aabbccddeeff0011"])
-        XCTAssertEqual(rows.first?.stageName, "pixel")
-        XCTAssertEqual(rows.last?.stageName, "vertex")
+        XCTAssertEqual(rows.count, 3, "the column header is not a row")
+        XCTAssertEqual(rows.map { $0.stage }, ["ps", "vs", "cs"])
+        XCTAssertEqual(rows.map { $0.stageName }, ["pixel", "vertex", "compute"])
+        XCTAssertEqual(rows.map { $0.key }, ["0011223344556677", "aabbccddeeff0011", "0123456789abcdef"])
+        // Columns 1 and 2 are the package and the record's index in it: useful to report,
+        // never used to find a record.
+        XCTAssertEqual(rows.map { $0.package }, ["ps_rdb.bin", "vs_rdb.bin", "cs_rdb.bin"])
+        XCTAssertEqual(rows.map { $0.index }, [0, 17, 3])
+        XCTAssertEqual(rows.first?.fields.count, 5)
+    }
+
+    func testTheMapRefusesTheLongStageWordItDoesNotKnow() {
+        // The check that catches a mangled line is the same one that would have rejected
+        // every real row before the long words were accepted.
+        let text = "package\t0\tpixels\t0011223344556677\twhere"
+
+        XCTAssertThrowsError(try ShaderPackage.map(from: text)) { error in
+            guard case ShaderPackage.Error.unreadable(let why) = error else {
+                return XCTFail("expected unreadable, got \(error)")
+            }
+            XCTAssertTrue(why.contains("pixels"), "the message has to name the stage it refused: \(why)")
+            XCTAssertTrue(why.contains("pixel"), "and the message has to list the ones it takes: \(why)")
+        }
+    }
+
+    func testTheColumnHeaderIsRecognisedByTheFieldsThatNameThemselves() {
+        XCTAssertTrue(ShaderPackage.isMapHeader(["package", "index", "stage", "dm_ctl_sha16", "source"]))
+        XCTAssertTrue(ShaderPackage.isMapHeader(["package", "index", "stage", "dm_ctl_sha16"]))
+        // A row that happens to start with "package" is still a row.
+        XCTAssertFalse(ShaderPackage.isMapHeader(["package", "0", "pixel", "0011223344556677", "where"]))
+        XCTAssertFalse(ShaderPackage.isMapHeader(["a", "b", "c"]))
+    }
+
+    func testTheMapAcceptsBothTheLongWordAndTheShortCode() throws {
+        let text = "a\t0\tps\t0011223344556677\tw\nb\t1\tpixel\taabbccddeeff0011\tw"
+
+        let rows = try ShaderPackage.map(from: text)
+
+        XCTAssertEqual(rows.map { $0.stage }, ["ps", "ps"])
+        XCTAssertEqual(rows.map { $0.stageName }, ["pixel", "pixel"])
     }
 
     func testTheMapSkipsCommentsAndBlankLines() throws {
@@ -435,22 +474,11 @@ final class ShaderPackageTests: XCTestCase {
         }
     }
 
-    func testTheMapRefusesAStageItDoesNotKnow() {
-        let text = "one\ttwo\tpixel\t0011223344556677"
-
-        XCTAssertThrowsError(try ShaderPackage.map(from: text)) { error in
-            guard case ShaderPackage.Error.unreadable(let why) = error else {
-                return XCTFail("expected unreadable, got \(error)")
-            }
-            XCTAssertTrue(why.contains("pixel"), "the message has to name the stage it refused: \(why)")
-        }
-    }
-
     func testTheMapAcceptsTheTwoStagesOnlyTheMapUses() throws {
         // `ts` and `ms` are not in `shader_split.py`'s package list, so a map naming one
         // has no package to match — but refusing the row would be a claim about upstream
         // that this project cannot support.
-        let text = "a\tb\tts\t0011223344556677\nc\td\tms\taabbccddeeff0011"
+        let text = "a\tb\tts\t0011223344556677\nc\td\tmesh\taabbccddeeff0011"
 
         let rows = try ShaderPackage.map(from: text)
 

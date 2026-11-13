@@ -12,12 +12,14 @@ import Foundation
 ///     <App>/dm/            the host's own tables
 ///     <App>/msl/b-<c>.img  the shader libraries, one image per chain version
 ///
-/// **What is never in it.** The game's data. A 15 GB image inside the IPA would be a file
-/// no phone can install, and it would put the user's own game content in an archive that
-/// is trivial to hand to someone else. `main.m` mounts the image from the app's
-/// `Documents`, so this refuses any placement that names the image, the extracted folder
-/// it may be replaced by, add-on content, or the image's own manifest — and refuses a
-/// placement whose source *is* the image this build wrote, whatever it is called.
+/// **What is never in it.** The game's data — and the reason is this project's, not the
+/// host's. The host *does* accept a bundled `<App>/romfs.img` (that is nxnative's default
+/// build, `DM_COPY_ROMFS=YES`); SwitchForge's builds put the image in `Documents/romfs.img`
+/// instead, and refuse to place it in the app because a 15 GB image makes an IPA no phone
+/// can install, and because it would copy the user's own game into an archive that is
+/// trivial to hand to someone else. So a placement that names the image, the extracted
+/// folder it may be replaced by, add-on content or the image's own manifest is refused, as
+/// is a placement whose source *is* the image this build wrote, whatever it is called.
 ///
 /// **What is verified.** The archive is written and then read back from disk: the entry
 /// list, the executable's mode, and every file's size against its source. A build that
@@ -358,13 +360,19 @@ enum IPAPackager {
     }
 
     /// Refuses a placement that is the game's data, by name or by identity.
+    ///
+    /// The host would read a bundled `romfs.img`, so this is not a check on the host's
+    /// lookup: it is this project's rule that the game's data stays out of the archive,
+    /// because an IPA carrying it cannot be installed and should not be passed on.
     static func check(notGameData placement: HostBundle.Placement, image: URL?) throws {
         for component in placement.path.split(separator: "/") {
             let name = component.lowercased()
             guard !gameDataNames.contains(name) else {
                 throw Error.gameDataInApp(
-                    "\(placement.path) is named \(component), which the host reads from the app's "
-                        + "Documents, and a copy inside the app is never the one it mounts"
+                    "\(placement.path) is named \(component). SwitchForge keeps the game's data out of "
+                        + "the app and mounts it from the app's Documents, so this build refuses to pack "
+                        + "it: the archive would be far larger than a phone can install, and it would "
+                        + "copy the user's game into a file that is easy to hand on"
                 )
             }
         }

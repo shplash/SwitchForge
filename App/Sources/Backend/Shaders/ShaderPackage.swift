@@ -290,58 +290,106 @@ enum ShaderPackage {
 
     // MARK: - The shader map
 
-    /// A row of `shader_map.tsv`, the table that says which key is which stage.
+    /// A row of `shader_map.tsv`, the table that says which package holds which key.
     ///
-    /// **Provisional.** Two columns are confirmed from `dmsh_build.py`'s own comments:
-    /// the stage name is column 3 and the key is column 4 (both one-based), the latter being
-    /// "the same as column 4 of shader_map.tsv" where a library file's name comes from. The
-    /// remaining columns (the first two, and the fifth, which records where the key first
-    /// appeared) are read but not interpreted here. A row with fewer than four fields is
-    /// refused rather than guessed at.
+    /// **The columns are now taken from the code that writes them, not inferred.**
+    /// `shader_split.py` writes the table with
+    ///
+    ///     f.write('package\tindex\tstage\tdm_ctl_sha16\tsource\n')
+    ///     for r in rows: f.write('\t'.join(map(str, r)) + '\n')
+    ///
+    /// where each row is `rows.append((name, len(recs[name]), STAGE_NAME[st], key, where))`.
+    /// So, one-based:
+    ///
+    /// | Column | Meaning |
+    /// |---|---|
+    /// | 1 | the package file the record is in, `<stage>_<group>.bin` |
+    /// | 2 | the record's index within that package, 0-based — informational only, because a record is found by its key |
+    /// | 3 | the stage, as `STAGE_NAME` spells it: `vertex`, `pixel`, `compute`, … |
+    /// | 4 | the key, `dm_ctl_sha16`, 16 hex digits |
+    /// | 5 | where the key first appeared in the game's files |
+    ///
+    /// Column 3 is the **long** word, not the two-letter code. An earlier version of this
+    /// file accepted only the codes and would have refused every real map; the fixture in
+    /// the tests now states the header row and the long words, which is what upstream
+    /// writes.
     struct MapRow {
+        /// The package file the record is in, `<stage>_<group>.bin`.
+        var package: String
+        /// The record's index in that package, 0-based. Not used to find a record.
+        var index: Int?
+        /// The stage as a two-letter code, from column 3's long word.
         var stage: String
+        /// The key, 16 lower-case hex digits.
         var key: String
+        /// Every column, so nothing a caller needs is lost.
         var fields: [String]
 
         /// The word `shader_map.tsv` uses for the stage, from `shader_split.py`'s
-        /// `STAGE_NAME`.
+        /// `STAGE_NAME` — which is what column 3 holds.
         var stageName: String { ShaderPackage.stageNames[stage] ?? stage }
     }
 
-    /// The rows of a shader map. `#` lines and blank lines are skipped, as upstream does.
+    /// The rows of a shader map.
+    ///
+    /// Skipped: blank lines, `#` comments, and the one column-header line upstream writes
+    /// before the rows (`package index stage dm_ctl_sha16 source`). That header is not a
+    /// comment, so a reader that only skipped `#` would read it as a row and refuse the
+    /// table.
     static func map(from text: String) throws -> [MapRow] {
         var out: [MapRow] = []
         for (number, raw) in text.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
             let line = raw.trimmingCharacters(in: .whitespaces)
             if line.isEmpty || line.hasPrefix("#") { continue }
             let fields = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
+            if isMapHeader(fields) { continue }
             guard fields.count >= 4 else {
                 throw Error.unreadable(
                     "shader_map.tsv line \(number + 1) has \(fields.count) field(s) and a row has at "
-                        + "least 4: the stage and the key are columns 3 and 4"
+                        + "least 4: the stage is column 3 and the key is column 4"
                 )
             }
-            let stage = fields[2], key = fields[3]
-            // `stageNames` is the set of words the map's stage column uses, and it holds
-            // two more than `stages` does: `ts` and `ms`. They are not in `shader_split.py`'s
-            // package list, so a map naming one has no package to match, but refusing the
-            // row would be a claim this project cannot support about which words upstream
-            // writes. A word outside the set is still refused, which is what catches a
-            // mangled line.
-            guard stageNames[stage] != nil else {
-                throw Error.unreadable(
-                    "shader_map.tsv line \(number + 1) names the stage \"\(stage)\", and the stages are "
-                        + stageNames.keys.sorted().joined(separator: ", ")
-                )
-            }
+            let word = fields[2], key = fields[3]
+            let stage = try stageCode(for: word, line: number + 1)
             guard key.count == 16, key.allSatisfy({ $0.isHexDigit }) else {
                 throw Error.unreadable(
                     "shader_map.tsv line \(number + 1) has the key \"\(key)\", which is not 16 hex digits"
                 )
             }
-            out.append(MapRow(stage: stage, key: key.lowercased(), fields: fields))
+            out.append(MapRow(
+                package: fields[0],
+                index: Int(fields[1]),
+                stage: stage,
+                key: key.lowercased(),
+                fields: fields
+            ))
         }
         return out
+    }
+
+    /// Whether a row is the column header `shader_split.py` writes before the rows.
+    ///
+    /// Matched on the two fields that name themselves, so a table with an extra column, or
+    /// the header's spacing, still reads as a header.
+    static func isMapHeader(_ fields: [String]) -> Bool {
+        guard fields.count >= 4 else { return false }
+        return fields[0] == "package" && fields[2] == "stage" && fields[3] == "dm_ctl_sha16"
+    }
+
+    /// The two-letter code for a stage, from either the long word `STAGE_NAME` writes or
+    /// the code itself.
+    ///
+    /// `ts` and `ms` are accepted: they are in `STAGE_NAME` but not in `shader_split.py`'s
+    /// package list, so a map naming one has no package to match — refusing the row would
+    /// be a claim about upstream this project cannot support. A word outside the set is
+    /// still refused, which is what catches a mangled line.
+    static func stageCode(for word: String, line: Int) throws -> String {
+        if stageNames[word] != nil { return word }
+        if let code = stageNames.first(where: { $0.value == word })?.key { return code }
+        throw Error.unreadable(
+            "shader_map.tsv line \(line) names the stage \"\(word)\", and the stages are "
+                + stageNames.values.sorted().joined(separator: ", ")
+        )
     }
 
     // MARK: - Small helpers

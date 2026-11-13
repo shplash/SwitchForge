@@ -34,7 +34,7 @@ A stage is never called "works" on the strength of its source existing.
 | Merge a game update (BKTR) | Not built | — | — | — |
 | Read an XCI game card image | Not built | — | — | — |
 | Rewrite modules | Not built | — | — | — |
-| Split and translate shaders | Half built: reading a split package and packing `b-<chain>.img` are **in source, unit-tested**; the scanners and the translator are not | upstream `shader_split.py`, `dmsh_build.py`, `shader_lib.py`; see [stages-7-10.md](stages-7-10.md) | partly | no |
+| Split and translate shaders | Half built: reading a split package and packing `b-<V>.img` are **in source, unit-tested**; the splitter and the translator are not | upstream `shader_split.py`, `dmsh_build.py`, `shader_lib.py`; see [stages-7-10.md](stages-7-10.md) | partly | no |
 | Compile MSL on device | **In source** (self-test program) | — | yes | n/a |
 | Parse and validate a Mach-O | **In source, unit-tested** | Apple `loader.h`, upstream `loader.c` | n/a | n/a |
 | Append a segment and rewrite load commands | **In source, unit-tested**, and run on a real executable in CI | Apple `loader.h`, `otool` | no | n/a |

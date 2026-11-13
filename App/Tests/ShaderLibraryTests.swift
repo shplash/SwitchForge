@@ -566,20 +566,51 @@ final class ShaderLibraryTests: XCTestCase {
         XCTAssertNil(ShaderLibrary.key(ofLibraryName: "notakey_b.metallib"))
     }
 
+    func testAPullingLibraryIsRecognisedToo() {
+        // `shader_lib.py`'s PULLING is `_bp.metallib`, built by dmsh_pull.py for a vertex
+        // shader that reads its inputs from a buffer. A reader that knew only `_b.metallib`
+        // would report every one of them as an unknown file.
+        XCTAssertEqual(ShaderLibrary.pullingSuffix, "_bp.metallib")
+        XCTAssertEqual(ShaderLibrary.pullingName(for: "0123456789abcdef"), "0123456789abcdef_bp.metallib")
+        XCTAssertEqual(ShaderLibrary.key(ofLibraryName: "0123456789abcdef_bp.metallib"), "0123456789abcdef")
+        XCTAssertTrue(ShaderLibrary.isPulling(name: "0123456789abcdef_bp.metallib"))
+        XCTAssertFalse(ShaderLibrary.isPulling(name: "0123456789abcdef_b.metallib"))
+        // A pulling library is still a `.metallib`, so an app carries it.
+        XCTAssertTrue(
+            ShaderLibrary.File(name: "0123456789abcdef_bp.metallib", bytes: []).isCarriedByAnApp
+        )
+        // The marker an image without them carries is a name the loader accepts.
+        XCTAssertNoThrow(try ShaderLibrary.check(name: ShaderLibrary.pullingLeftOutMarker))
+    }
+
+    func testAChainVersionIsTwelveLowerCaseHexDigits() {
+        // `dmsh_chain.py` prints the first 12 hex digits of a sha256 over the chain's own
+        // tool sources, and the host is compiled with that value and loads only b-<V>.
+        XCTAssertTrue(ShaderLibrary.isChainVersion("0123456789ab"))
+        XCTAssertTrue(ShaderLibrary.isChainVersion("ffffffffffff"))
+        XCTAssertFalse(ShaderLibrary.isChainVersion("0123456789ABC"), "upper case is not what it prints")
+        XCTAssertFalse(ShaderLibrary.isChainVersion("0123456789a"), "11 digits is not a version")
+        XCTAssertFalse(ShaderLibrary.isChainVersion("0123456789abc"), "13 digits is not a version")
+        XCTAssertFalse(ShaderLibrary.isChainVersion("notahexchain"))
+    }
+
     func testTheImageIsNamedForTheChainVersion() {
         // The host finds the libraries by this name, so it is carried through from
-        // `dmsh_chain.py` rather than invented.
-        XCTAssertEqual(ShaderLibrary.imageName(chain: "7"), "b-7.img")
-        XCTAssertEqual(ShaderLibrary.folderName(chain: "7"), "b-7")
-        XCTAssertEqual(HostBundle.shaderLibraryPath(chain: "7"), "msl/b-7.img")
+        // `dmsh_chain.py` rather than invented: 12 hex digits, and only b-<V> is loaded.
+        XCTAssertEqual(ShaderLibrary.imageName(chain: "0123456789ab"), "b-0123456789ab.img")
+        XCTAssertEqual(ShaderLibrary.folderName(chain: "0123456789ab"), "b-0123456789ab")
+        XCTAssertEqual(HostBundle.shaderLibraryPath(chain: "0123456789ab"), "msl/b-0123456789ab.img")
     }
 
     // MARK: - What an app carries
 
     func testOnlyCompiledLibrariesReflectionsAndTablesAreCarried() {
-        // `shader_lib.py`'s APP_SUFFIXES: the Mac build's `.metal` sources are not.
+        // `shader_lib.py`'s APP_SUFFIXES: the Mac build's `.metal` sources are not. The
+        // build's own report is a `.json` and is APP_LEAVE_OUT, so the suffix alone would
+        // let it through.
         let carried = [
-            "0000_b.metallib", "0000_b.json", "shaders.tsv", "0000_b.metal", "notes.txt"
+            "0000_b.metallib", "0000_b.json", "shaders.tsv", "0000_b.metal", "notes.txt",
+            "0000_b_build.json"
         ].filter { name in
             ShaderLibrary.File(name: name, bytes: []).isCarriedByAnApp
         }

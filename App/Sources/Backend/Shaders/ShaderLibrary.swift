@@ -35,7 +35,17 @@ enum ShaderLibrary {
     static let appSuffixes = [".metallib", ".json", ".tsv"]
     /// The suffix of a shader's compiled library, so a name is never guessed at.
     static let librarySuffix = "_b.metallib"
+    /// The suffix of a *pulling* vertex library: `shader_lib.py`'s `PULLING`
+    /// (`_bp.metallib`), built by `dmsh_pull.py` for a vertex shader that reads its inputs
+    /// from a buffer. An iPhone library may leave these out, which `_bp_left_out` records,
+    /// so a reader that only knew `_b.metallib` would mis-handle every pulling shader.
+    static let pullingSuffix = "_bp.metallib"
+    /// The marker `shader_lib.py` writes into an image that has no pulling libraries.
+    static let pullingLeftOutMarker = "_bp_left_out"
     static let reflectionSuffix = "_b.json"
+    /// What an app's image does not carry: `shader_lib.py`'s `APP_LEAVE_OUT`, the build's
+    /// own report.
+    static let appLeaveOut = ["_b_build.json"]
     /// The most files a library may hold, so a damaged index cannot ask for a huge
     /// allocation on a phone. A real game's library is tens of thousands of files
     /// (Tears of the Kingdom has 28,669 shaders), so this is generous.
@@ -48,8 +58,14 @@ enum ShaderLibrary {
         var name: String
         var bytes: [UInt8]
 
+        /// Whether an app carries this file.
+        ///
+        /// The suffix decides (`shader_lib.py`'s `APP_SUFFIXES`), except for the build's own
+        /// report, which is also a `.json` and is `APP_LEAVE_OUT`: it names the tools' inputs
+        /// and is not something the host reads.
         var isCarriedByAnApp: Bool {
-            ShaderLibrary.appSuffixes.contains { name.hasSuffix($0) }
+            guard !ShaderLibrary.appLeaveOut.contains(where: { name.hasSuffix($0) }) else { return false }
+            return ShaderLibrary.appSuffixes.contains { name.hasSuffix($0) }
         }
     }
 
@@ -113,24 +129,44 @@ enum ShaderLibrary {
     /// The library file name for a shader key, `<key>_b.metallib`.
     static func libraryName(for key: String) -> String { key + librarySuffix }
 
+    /// The name of a pulling vertex library for a key, `<key>_bp.metallib`.
+    static func pullingName(for key: String) -> String { key + pullingSuffix }
+
     /// The reflection file name for a shader key, `<key>_b.json`.
     static func reflectionName(for key: String) -> String { key + reflectionSuffix }
 
     /// The key a library file belongs to, or nil when the name is not one.
+    ///
+    /// Both suffixes are accepted: `<key>_b.metallib` is the ordinary library and
+    /// `<key>_bp.metallib` the pulling one, and a reader that knew only the first would
+    /// report every pulling shader as an unknown file.
     static func key(ofLibraryName name: String) -> String? {
-        guard name.hasSuffix(librarySuffix) else { return nil }
-        let key = String(name.dropLast(librarySuffix.count))
-        guard key.count == 16, key.allSatisfy({ $0.isHexDigit }) else { return nil }
-        return key.lowercased()
+        for suffix in [librarySuffix, pullingSuffix] where name.hasSuffix(suffix) {
+            let key = String(name.dropLast(suffix.count))
+            guard key.count == 16, key.allSatisfy({ $0.isHexDigit }) else { return nil }
+            return key.lowercased()
+        }
+        return nil
     }
+
+    /// Whether a name is a pulling library.
+    static func isPulling(name: String) -> Bool { name.hasSuffix(pullingSuffix) }
 
     /// The name of a library image, `b-<chain>.img`, and of the folder beside it.
     ///
-    /// The chain version comes from `dmsh_chain.py` upstream and is recorded in a
-    /// header the host reads; the host finds these libraries by that name, so it is
-    /// carried through rather than invented here.
+    /// The chain version `V` is not this project's to choose. `dmsh_chain.py` computes it
+    /// as the first 12 hex digits of a SHA-256 over the chain's own tool sources and the
+    /// translation options, writes it into `dm/gfx/nvn/dmsh_chain.h` as `DMSH_CHAIN`, and
+    /// the host is compiled with that value and **loads only** `<msl>/b-<V>/`. A build
+    /// that invents its own version produces a library the host never opens.
     static func imageName(chain: String) -> String { "b-\(chain).img" }
     static func folderName(chain: String) -> String { "b-\(chain)" }
+
+    /// Whether a string is a chain version: 12 lower-case hex digits, which is what
+    /// `dmsh_chain.py` prints and `DMSH_CHAIN` holds.
+    static func isChainVersion(_ chain: String) -> Bool {
+        chain.count == 12 && chain.allSatisfy { $0.isHexDigit && !$0.isUppercase }
+    }
 
     // MARK: - Writing an image
 

@@ -9,10 +9,18 @@ Short answer: **the bytes are compatible, and that is a claim about the C's rule
 a result from the C.** The writer's output satisfies every check `romfs_image_open`
 performs, established by reading those checks and by running a transcription of them
 over the writer's output — which is not the same as compiling the header and calling
-it. Two things are still missing, and neither is a format defect: the host's C loader
-has never been run against a SwitchForge image, and the surrounding packaging does not
-exist, because nxnative looks for `Documents/romfs.img` and compares it against
-`romfs.id` in the app bundle while this project writes neither name.
+it. Three things are still missing, and none is a format defect: the host's C loader has
+never been run against a SwitchForge image; the identity file `romfs.id` can now be
+written (`RomFSIdentity`) and the host's real lookup paths are named (`HostBundle`), but
+**nothing yet moves the image to `Documents/romfs.img`**; and the host itself is not
+vendored, so there is nothing to mount with.
+
+Two corrections to what this document first said about the host's lookup, both read from
+`dm/ios/Sources/main.m`: `Documents/romfs.img` is matched **in any letter case**
+(`romfs_document_images` uses `caseInsensitiveCompare:`), so the `RomFS.img` this project
+writes is found there; and a **bundled** `<App>/romfs.img` is a supported location, being
+nxnative's default `DM_COPY_ROMFS=YES` build. What the host never reads is an image in a
+subfolder, and `GameData/RomFS.img` is exactly that.
 
 ## The two implementations
 
