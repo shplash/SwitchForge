@@ -102,6 +102,12 @@ enum Diagnostics {
     static let maxFileBytes = 64 * 1_024 * 1_024
     /// How much is buffered before it is handed to the file.
     private static let flushThreshold = 32 * 1_024
+    /// The piece a finished log is copied into a report in.
+    ///
+    /// The report is assembled around the raw events, and reading the whole log to do
+    /// that held it three times over at its peak. Copying through this chunk keeps the
+    /// peak at one chunk whatever the log's size.
+    static let copyChunkSize = 1 << 20
 
     // MARK: - The recorder
 

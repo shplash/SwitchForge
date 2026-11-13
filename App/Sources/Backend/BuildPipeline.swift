@@ -24,6 +24,16 @@ struct BuildPipeline {
         /// signal is therefore an object passed down to the work rather than task
         /// context, and every stage asks it before it starts and at each checkpoint.
         var cancellation: CancellationToken = CancellationToken()
+        /// Told what the headers said about the game, once they have said it.
+        ///
+        /// **Why a callback and not a field on the record.** The title ID is only
+        /// knowable by decrypting an NCA header, which needs keys, so it cannot be
+        /// filled at import time — and reading it out of a file name would be a guess.
+        /// The keys stage is where the fact is established, and this is how it reaches
+        /// the library without the pipeline knowing about `AppModel`.
+        ///
+        /// Nil means "nobody is listening", which is what a test passes.
+        var onGameMetadata: ((String) -> Void)?
     }
 
     enum StageOutcome {
@@ -247,6 +257,11 @@ struct BuildPipeline {
         var missing = Set<String>()
         var newestRevision = -1
         var firstHeaderError: String?
+        // What the headers say about the titles in this folder, which is the only
+        // moment the app knows a title ID as a fact rather than as text in a file name.
+        var baseIDs = Set<UInt64>()
+        var updateIDs = Set<UInt64>()
+        var addOnIDs = Set<UInt64>()
 
         for file in files {
             let url = folder.appendingPathComponent(file.relativePath)
@@ -259,6 +274,44 @@ struct BuildPipeline {
             if firstHeaderError == nil { firstHeaderError = scan.undecryptedNCAs.first?.headerError }
             missing.formUnion(scan.missingKeys(in: keys))
             if let rev = scan.newestKeyRevision { newestRevision = max(newestRevision, rev) }
+            for nca in scan.ncas {
+                guard let header = nca.header, header.contentType == .program else { continue }
+                switch ProgramTitle.kind(of: header.programId) {
+                case .base: baseIDs.insert(header.programId)
+                case .update: updateIDs.insert(header.programId)
+                case .addOnContent: addOnIDs.insert(header.programId)
+                case .unknown: break
+                }
+            }
+        }
+
+        // The base game's ID is the one the library shows. With more than one base in
+        // the folder there is no single answer, so nothing is recorded rather than
+        // picking one; the RomFS stage refuses that folder for the same reason.
+        if baseIDs.count == 1, let base = baseIDs.first {
+            let titleID = ProgramTitle.text(base)
+            context.onGameMetadata?(titleID)
+            Diagnostics.info(.package, "Titles in this folder", [
+                "base \(titleID)",
+                "updates \(updateIDs.count), add-on content \(addOnIDs.count)"
+            ])
+            report(LogLine(
+                level: .info,
+                text: "Titles read from the headers: \(baseIDs.count) base game, "
+                    + "\(updateIDs.count) update(s), \(addOnIDs.count) add-on content. "
+                    + "The base game is \(titleID)."
+            ))
+        } else if baseIDs.isEmpty {
+            report(LogLine(
+                level: .warn,
+                text: "No base-game Program NCA is in this folder, so there is no title ID to record."
+            ))
+        } else {
+            report(LogLine(
+                level: .warn,
+                text: "\(baseIDs.count) different base games are in this folder, so no single title ID was "
+                    + "recorded: \(baseIDs.sorted().map(ProgramTitle.text).joined(separator: ", "))."
+            ))
         }
 
         let highest = summary.highestMasterKey.map { String(format: "%02x", $0) } ?? "none"
@@ -628,7 +681,21 @@ struct BuildPipeline {
             return .failed("The RomFS filesystem is not usable: \(error.localizedDescription)")
         } catch let error as SectionReader.Error {
             Diagnostics.error(.crypto, "The RomFS section could not be read", error)
-            return .failed("The RomFS section could not be read: \(error.localizedDescription)")
+            switch error {
+            case .unsupportedEncryption:
+                // A capability this project does not have, not damaged content. The
+                // patched update formats (BKTR and later) are not built yet, so the
+                // stage is blocked with that reason rather than failed as though the
+                // dump or the keys were wrong.
+                return .blocked(
+                    error.localizedDescription
+                        + " That is a section this project cannot read yet rather than a bad dump or a "
+                        + "missing key: the base game's data still extracts on its own, and an update's "
+                        + "patch data is not merged."
+                )
+            default:
+                return .failed("The RomFS section could not be read: \(error.localizedDescription)")
+            }
         } catch let error as NCADecryptor.Error {
             Diagnostics.error(.crypto, "The RomFS section key could not be derived", error)
             switch error {
@@ -810,8 +877,20 @@ struct BuildPipeline {
 
         do {
             // Off the main actor: this copies the game's data, which is gigabytes.
+            //
+            // **The token goes with it.** `GameDataArchive.write` takes an
+            // `isCancelled` closure that defaults to `{ false }`, and this call used to
+            // omit it — so the image stage was the one expensive stage a stop could not
+            // reach. The copy would run to completion while the screen said the build
+            // had stopped, writing a multi-gigabyte image nobody was waiting for.
+            let token = context.cancellation
             let result = try await Task.detached(priority: .userInitiated) {
-                try GameDataArchive.write(romFS: romfs, extraction: extraction, output: output)
+                try GameDataArchive.write(
+                    romFS: romfs,
+                    extraction: extraction,
+                    output: output,
+                    isCancelled: { token.isCancelled }
+                )
             }.value
             for step in result.steps {
                 Diagnostics.info(.archive, "\(step.title): \(step.detail)")
@@ -842,6 +921,12 @@ struct BuildPipeline {
             )
         } catch let error as GameDataArchive.Error {
             Diagnostics.error(.archive, "Writing the image failed", error)
+            if case .cancelled = error {
+                // A stop is reported as a stop, in its own words. The staging folder is
+                // removed by the writer, so nothing half-written can be mistaken for an
+                // image and no incomplete image is published.
+                return .failed(error.localizedDescription)
+            }
             return .failed(error.localizedDescription)
         } catch {
             Diagnostics.error(.archive, "Writing the image failed", error)

@@ -36,13 +36,47 @@ struct FileRangeReader {
 struct NCAHeader {
 
     /// Content types, switchbrew NCA § Header offset 0x205.
-    enum ContentType: UInt8 {
-        case program = 0
-        case meta = 1
-        case control = 2
-        case manual = 3
-        case data = 4
-        case publicData = 5
+    ///
+    /// **An unrecognised value is its own case, not `Program`.** This used to be
+    /// `ContentType(rawValue:) ?? .program`, which silently promoted any value this
+    /// project has never seen — a new content type in a later system version, or a
+    /// corrupted byte — into the one kind of NCA the extractors act on. A wrong
+    /// Program NCA is then chosen and its sections are read as game code and game
+    /// data. The raw byte is kept so the log can say what was actually there.
+    enum ContentType: Equatable {
+        case program
+        case meta
+        case control
+        case manual
+        case data
+        case publicData
+        case unknown(UInt8)
+
+        /// The byte this case came from, which is what a log should print.
+        var raw: UInt8 {
+            switch self {
+            case .program: return 0
+            case .meta: return 1
+            case .control: return 2
+            case .manual: return 3
+            case .data: return 4
+            case .publicData: return 5
+            case .unknown(let value): return value
+            }
+        }
+
+        /// The only place a byte becomes a case. Never returns a guess.
+        init(raw: UInt8) {
+            switch raw {
+            case 0: self = .program
+            case 1: self = .meta
+            case 2: self = .control
+            case 3: self = .manual
+            case 4: self = .data
+            case 5: self = .publicData
+            default: self = .unknown(raw)
+            }
+        }
 
         var label: String {
             switch self {
@@ -52,6 +86,7 @@ struct NCAHeader {
             case .manual: return "Manual"
             case .data: return "Data"
             case .publicData: return "PublicData"
+            case .unknown(let value): return String(format: "unknown type 0x%02x", value)
             }
         }
     }
@@ -165,7 +200,7 @@ struct NCAHeader {
         return NCAHeader(
             magic: magic,
             distributionType: h[0x204],
-            contentType: ContentType(rawValue: h[0x205]) ?? .program,
+            contentType: ContentType(raw: h[0x205]),
             keyGenerationOld: h[0x206],
             keyAreaEncryptionKeyIndex: h[0x207],
             contentSize: PFS0.readU64(h, 0x208),

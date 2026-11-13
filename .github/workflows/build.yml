@@ -2,18 +2,21 @@ name: Build SwitchForge IPA
 
 on:
   workflow_dispatch:
-  push:
-    # `main` publishes the IPA; a working branch runs the same job so its tests are
-    # proved before it is merged. Both share the concurrency group below, so a branch
-    # push replaces a main run rather than racing it for the draft release.
-    #
-    # A branch that is not listed here runs nothing at all, which is how a change can
-    # reach a pull request having never been compiled. Add the branch before pushing.
+  # Every pull request into `main` is built and tested, whatever branch it comes from.
+  #
+  # This used to be a push allowlist, and an allowlist is a promise to remember: a
+  # branch that is not named in it runs nothing at all, so a change could reach a pull
+  # request having never been compiled, and the pull request would show no checks
+  # rather than a failure. `pull_request` cannot be forgotten.
+  pull_request:
     branches:
       - main
-      - flash/romfs-compatibility
-      - flash/stages-7-10
-      - fix/package-selection-and-cancellation
+  push:
+    # `main` publishes the IPA. A branch does not need to be listed here, because its
+    # pull request already runs this job; keeping the list short also means one push to
+    # a branch in an open pull request runs the job once, not twice.
+    branches:
+      - main
     paths-ignore:
       - '**.md'
       - 'LICENSE'
@@ -22,18 +25,20 @@ on:
 permissions:
   contents: write
 
-# One build at a time, and a newer push replaces an older one.
+# One build per ref, and a newer push to that ref replaces an older one.
 #
-# The group name is deliberately versioned. A run whose runner is lost stays
-# "in progress" and cannot be cancelled from the UI, because there is no live
-# runner to deliver the cancel to; while it holds this group, every later run
-# sits queued behind it forever. Bumping the suffix is the escape hatch: new
-# runs join a group the orphan does not own and start immediately.
+# The group is per ref so that a pull request's build cannot cancel the run that
+# publishes from `main`, and vice versa: two different things were sharing one queue.
+#
+# The group name is also deliberately versioned. A run whose runner is lost stays
+# "in progress" and cannot be cancelled from the UI, because there is no live runner
+# to deliver the cancel to; while it holds a group, every later run of that ref sits
+# queued behind it forever. Bumping the suffix is the escape hatch: new runs join a
+# group the orphan does not own and start immediately.
 concurrency:
-  # v5: the v4 run for 9aab696 stayed "in progress" with no runner to receive a
-  # cancel, and every push after it queued behind it without ever registering a
-  # check. Runs from here on join a group the orphan does not own.
-  group: switchforge-ipa-v5
+  # v6: the v5 run for a cancelled push held the single shared group and every later
+  # push queued behind it without ever registering a check.
+  group: switchforge-ipa-v6-${{ github.ref }}
   cancel-in-progress: true
 
 env:
