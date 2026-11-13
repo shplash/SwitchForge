@@ -16,6 +16,15 @@ final class AppModel: ObservableObject {
     /// The job currently being written to. Held separately from `builds` so a
     /// stage update is one array write rather than a lookup per log line.
     private var runningTask: Task<Void, Never>?
+    /// The build's cancellation signal, and which build owns it.
+    ///
+    /// `runningTask` alone is not enough: `Task.cancel()` on it does not reach the
+    /// `Task.detached` work a stage dispatches, so the token is what the extraction
+    /// actually asks. `activeJobID` exists so a finishing build only clears its **own**
+    /// reference — without it, a build that outlives a newer one would clear the newer
+    /// build's task and leave the app thinking it was idle while that build still ran.
+    private var activeToken: CancellationToken?
+    private var activeJobID: UUID?
 
     // MARK: - Lifecycle
 
@@ -281,78 +290,134 @@ final class AppModel: ObservableObject {
             "cache \(layout.cache.path)"
         ])
 
+        let token = CancellationToken()
+        activeToken = token
+        activeJobID = jobID
         runningTask = Task { [weak self] in
             guard let self else { return }
-            await self.execute(jobID: jobID, game: game, kind: kind)
-            await MainActor.run { self.runningTask = nil }
+            await self.execute(jobID: jobID, game: game, kind: kind, cancellation: token)
+            // Only this build may clear the reference. A build that finished after a
+            // newer one started must not make the app think the newer one is over.
+            await MainActor.run { [weak self] in
+                guard let self, self.activeJobID == jobID else { return }
+                self.runningTask = nil
+                self.activeToken = nil
+                self.activeJobID = nil
+            }
         }
     }
 
-    private func execute(jobID: UUID, game: GameRecord, kind: PipelineKind) async {
+    private func execute(
+        jobID: UUID,
+        game: GameRecord,
+        kind: PipelineKind,
+        cancellation: CancellationToken
+    ) async {
         let context = BuildPipeline.Context(
             layout: layout,
             game: game,
             keySummary: keySummary,
             kind: kind,
-            jobID: jobID
+            jobID: jobID,
+            cancellation: cancellation
         )
 
-        var blocked: String?
+        let stages = builds.first { $0.id == jobID }?.stages ?? []
+        var began = Date()
 
-        for index in 0..<stageCount(of: jobID) {
-            if Task.isCancelled { break }
-
-            // A blocked stage stops the run: later stages depend on it, and
-            // pretending to continue would produce a misleading progress bar.
-            if blocked != nil {
-                setStageState(jobID: jobID, index: index, state: .skipped)
-                Diagnostics.warn(.pipeline, "Stage \(index + 1) of \(stageCount(of: jobID)) skipped after a stop")
-                continue
+        // The loop itself lives in `PipelineRunner`, so the order, the rule that a
+        // stopped stage stops the rest and the cancellation checkpoints can be tested
+        // without a device, a package or a running build. What stays here is everything
+        // that touches the app's own state.
+        let run = await PipelineRunner.run(
+            stages: stages,
+            isCancelled: { Task.isCancelled || cancellation.isCancelled },
+            onStart: { index, stage in
+                began = Date()
+                self.setStageState(jobID: jobID, index: index, state: .running)
+                self.appendLog(jobID: jobID, LogLine(text: "\(stage.title): \(stage.detail)"))
+                Diagnostics.info(.pipeline, "── stage \(index + 1)/\(stages.count): \(stage.title)")
+                Diagnostics.debug(.pipeline, "Stage detail", [stage.detail])
+            },
+            onSkip: { index, _ in
+                self.setStageState(jobID: jobID, index: index, state: .skipped)
+                Diagnostics.warn(.pipeline, "Stage \(index + 1) of \(stages.count) skipped after a stop")
+            },
+            onOutcome: { index, stage, outcome in
+                self.record(outcome, jobID: jobID, index: index, stage: stage, began: began)
+            },
+            stopsTheRun: { outcome in
+                switch outcome {
+                case .done, .skipped: return false
+                case .blocked, .failed: return true
+                }
+            },
+            body: { stage in
+                await BuildPipeline.run(stage: stage, context: context) { line in
+                    Task { @MainActor [weak self] in self?.appendLog(jobID: jobID, line) }
+                }
             }
+        )
 
-            setStageState(jobID: jobID, index: index, state: .running)
-            let stage = stage(at: index, of: jobID)
-            appendLog(jobID: jobID, LogLine(text: "\(stage.title): \(stage.detail)"))
-            let began = Date()
-            Diagnostics.info(.pipeline, "── stage \(index + 1)/\(stageCount(of: jobID)): \(stage.title)")
-            Diagnostics.debug(.pipeline, "Stage detail", [stage.detail])
-
-            let outcome = await BuildPipeline.run(stage: stage, context: context) { line in
-                Task { @MainActor [weak self] in self?.appendLog(jobID: jobID, line) }
-            }
-            let took = String(format: "%.1f", Date().timeIntervalSince(began) * 1000)
-
-            switch outcome {
-            case .done(let note):
-                setStage(jobID: jobID, index: index, state: .done, note: note)
-                appendLog(jobID: jobID, LogLine(level: .good, text: "\(stage.title): \(note)"))
-                Diagnostics.info(.pipeline, "stage done in \(took) ms: \(stage.title)", [note])
-            case .skipped(let note):
-                setStage(jobID: jobID, index: index, state: .skipped, note: note)
-                appendLog(jobID: jobID, LogLine(level: .warn, text: "\(stage.title): \(note)"))
-                Diagnostics.warn(.pipeline, "stage skipped in \(took) ms: \(stage.title)", [note])
-            case .blocked(let note):
-                setStage(jobID: jobID, index: index, state: .blocked, note: note)
-                appendLog(jobID: jobID, LogLine(level: .warn, text: "\(stage.title): blocked — \(note)"))
-                Diagnostics.warn(.pipeline, "stage BLOCKED after \(took) ms: \(stage.title)", [note])
-                blocked = "\(stage.title): \(note)"
-            case .failed(let note):
-                setStage(jobID: jobID, index: index, state: .failed, note: note)
-                appendLog(jobID: jobID, LogLine(level: .bad, text: "\(stage.title): failed — \(note)"))
-                Diagnostics.error(.pipeline, "stage FAILED after \(took) ms: \(stage.title)", [note])
-                blocked = "\(stage.title): \(note)"
-            }
+        // The stage that stopped the run is the one whose note becomes the blocker.
+        // It is read back from the run rather than kept in a variable of its own, so
+        // there is one record of what happened instead of two that can disagree.
+        let blocker = run.stoppedAt.flatMap { index -> String? in
+            guard stages.indices.contains(index), let outcome = run.outcomes[index] else { return nil }
+            return blockerLine(for: stages[index], outcome: outcome)
         }
 
-        finish(jobID: jobID, blocker: blocked)
+        // A build is cancelled when the user stopped it, whatever the stages then
+        // reported: an extractor that throws on its stop arrives here as a failed
+        // outcome, and showing that as a failure would blame the game for the user's
+        // own click. Both signals are checked because `Task.isCancelled` covers the app
+        // tearing the task down, which never touches the token.
+        finish(
+            jobID: jobID,
+            blocker: blocker,
+            cancelled: cancellation.isCancelled || Task.isCancelled
+        )
     }
 
-    private func stageCount(of jobID: UUID) -> Int {
-        builds.first { $0.id == jobID }?.stages.count ?? 0
+    /// One stage's outcome, written where the screen and the log can see it.
+    private func record(
+        _ outcome: BuildPipeline.StageOutcome,
+        jobID: UUID,
+        index: Int,
+        stage: BuildStage,
+        began: Date
+    ) {
+        let took = String(format: "%.1f", Date().timeIntervalSince(began) * 1000)
+
+        switch outcome {
+        case .done(let note):
+            setStage(jobID: jobID, index: index, state: .done, note: note)
+            appendLog(jobID: jobID, LogLine(level: .good, text: "\(stage.title): \(note)"))
+            Diagnostics.info(.pipeline, "stage done in \(took) ms: \(stage.title)", [note])
+        case .skipped(let note):
+            setStage(jobID: jobID, index: index, state: .skipped, note: note)
+            appendLog(jobID: jobID, LogLine(level: .warn, text: "\(stage.title): \(note)"))
+            Diagnostics.warn(.pipeline, "stage skipped in \(took) ms: \(stage.title)", [note])
+        case .blocked(let note):
+            setStage(jobID: jobID, index: index, state: .blocked, note: note)
+            appendLog(jobID: jobID, LogLine(level: .warn, text: "\(stage.title): blocked — \(note)"))
+            Diagnostics.warn(.pipeline, "stage BLOCKED after \(took) ms: \(stage.title)", [note])
+        case .failed(let note):
+            setStage(jobID: jobID, index: index, state: .failed, note: note)
+            appendLog(jobID: jobID, LogLine(level: .bad, text: "\(stage.title): failed — \(note)"))
+            Diagnostics.error(.pipeline, "stage FAILED after \(took) ms: \(stage.title)", [note])
+        }
     }
 
-    private func stage(at index: Int, of jobID: UUID) -> BuildStage {
-        builds.first { $0.id == jobID }?.stages[index] ?? BuildStage(id: "unknown", title: "Unknown", detail: "")
+    /// The line that becomes the build's blocker, or nil when the outcome let the run
+    /// continue.
+    private func blockerLine(for stage: BuildStage, outcome: BuildPipeline.StageOutcome) -> String? {
+        switch outcome {
+        case .blocked(let note), .failed(let note):
+            return "\(stage.title): \(note)"
+        case .done, .skipped:
+            return nil
+        }
     }
 
     private func setStageState(jobID: UUID, index: Int, state: StageState) {
@@ -373,11 +438,11 @@ final class AppModel: ObservableObject {
         builds[jobIndex].log.append(line)
     }
 
-    private func finish(jobID: UUID, blocker: String?) {
+    private func finish(jobID: UUID, blocker: String?, cancelled: Bool) {
         guard let jobIndex = builds.firstIndex(where: { $0.id == jobID }) else { return }
         let job = builds[jobIndex]
 
-        if Task.isCancelled {
+        if cancelled {
             builds[jobIndex].status = .cancelled
         } else if let blocker {
             builds[jobIndex].status = .blocked
@@ -453,18 +518,33 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// Stops the running build.
+    ///
+    /// **What was wrong before.** This cancelled `runningTask`, set it to `nil` and marked
+    /// the build cancelled — all immediately. But a stage runs its real work in
+    /// `Task.detached`, which does not inherit cancellation, so the extraction carried on
+    /// reading the disc and writing files while the screen said the build had stopped. And
+    /// because the reference was cleared at once, `isBuilding` went false and a new build
+    /// could start while the old one was still writing into its own folder.
+    ///
+    /// **What it does now.** It sets the token the work actually asks, which reaches the
+    /// extraction at its next checkpoint, and cancels the task so the stage loop stops
+    /// between stages. It does **not** clear `runningTask`: the build's own completion
+    /// does that, guarded by its job ID, so the app never reports itself idle while work
+    /// is still running, and a newer build can never have its reference cleared by an
+    /// older one. The final status and the log's closing line are written by `finish`,
+    /// which is the one place that knows the build has really ended.
     func cancelBuild() {
+        guard let jobID = activeJobID else { return }
+        activeToken?.cancel("the user stopped the build")
         runningTask?.cancel()
-        runningTask = nil
-        if let id = activeBuildID, let index = builds.firstIndex(where: { $0.id == id }),
-           builds[index].status == .running {
-            builds[index].status = .cancelled
-            builds[index].finishedAt = Date()
-            builds[index].log.append(LogLine(level: .warn, text: "Build cancelled."))
-            Diagnostics.warn(.pipeline, "Build cancelled by the user")
-            writeDiagnosticsReport(for: builds[index])
-            saveBuilds()
+        if let index = builds.firstIndex(where: { $0.id == jobID }), builds[index].status == .running {
+            builds[index].log.append(LogLine(
+                level: .warn,
+                text: "Stopping the build. The work in progress is asked to stop at its next checkpoint."
+            ))
         }
+        Diagnostics.warn(.pipeline, "Build cancellation requested by the user")
     }
 
     var isBuilding: Bool { runningTask != nil }
