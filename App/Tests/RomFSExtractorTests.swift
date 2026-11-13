@@ -252,11 +252,22 @@ final class RomFSExtractorTests: XCTestCase {
 
     /// A run that stops after one file keeps that file, and the next run of the
     /// same source finishes the job without re-reading the game for it.
+    ///
+    /// The stop is keyed on what is actually staged, not on a call count. Cancellation
+    /// is now asked between IVFC blocks as well as between files — the full walk hashes
+    /// the whole section, which on a real game is minutes — so a counter would cancel
+    /// during verification, before any file existed, and this test would then be about
+    /// a different thing than its name says.
     func testAResumedRunReusesWhatWasAlreadyWritten() throws {
         let prepared = try prepare()
 
-        var asked = 0
-        XCTAssertThrowsError(try run(prepared, isCancelled: { asked += 1; return asked > 1 })) { error in
+        let staging = RomFSExtractor.stagingFolder(for: output())
+        let stagedFiles = staging.appendingPathComponent(RomFSExtractor.filesFolderName, isDirectory: true)
+
+        XCTAssertThrowsError(try run(prepared, isCancelled: {
+            let staged = (try? FileManager.default.contentsOfDirectory(atPath: stagedFiles.path)) ?? []
+            return !staged.isEmpty
+        })) { error in
             guard case RomFSExtractor.Error.cancelled = error else {
                 return XCTFail("expected cancelled, got \(error)")
             }
