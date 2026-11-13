@@ -165,8 +165,9 @@ final class IPAPackagingTests: XCTestCase {
             } else {
                 source = try XCTUnwrap(app.placements.first { $0.path == path }?.source)
             }
-            let size = (try? FileManager.default.attributesOfItem(atPath: source.path))?[.size] as? NSNumber
-            XCTAssertEqual(info.uncompressedSize, size?.uint64Value, "\(info.name) records the wrong size")
+            let attributes = (try? FileManager.default.attributesOfItem(atPath: source.path)) ?? [:]
+            let size = (attributes[.size] as? NSNumber)?.uint64Value ?? 0
+            XCTAssertEqual(info.uncompressedSize, size, "\(info.name) records the wrong size")
             XCTAssertEqual(
                 UInt64(try contents(info.name).count), info.uncompressedSize,
                 "\(info.name) holds a different number of bytes than its header says"
@@ -595,10 +596,13 @@ final class IPAPackagingTests: XCTestCase {
         let time = UInt16(bytes[10]) | UInt16(bytes[11]) << 8
         let date = UInt16(bytes[12]) | UInt16(bytes[13]) << 8
         // DOS time: hour << 11 | minute << 5 | second / 2. DOS date: (year - 1980) << 9
-        // | month << 5 | day.
+        // | month << 5 | day. The fields are compared one at a time because a Swift tuple
+        // does not conform to Equatable, so `XCTAssertEqual` cannot take one.
+        let stamp = ZipWriter.dosStamp(modified)
         XCTAssertEqual(time, (10 << 11) | (30 << 5) | (20 / 2))
         XCTAssertEqual(date, (43 << 9) | (11 << 5) | 14)
-        XCTAssertEqual((time, date), ZipWriter.dosStamp(modified))
+        XCTAssertEqual(time, stamp.time)
+        XCTAssertEqual(date, stamp.date)
     }
 
     // MARK: - Helpers
