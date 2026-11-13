@@ -38,6 +38,11 @@ for f in App/Sources/SwitchForgeApp.swift \
          App/Sources/Backend/MachO/MachOWriter.swift \
          App/Sources/Backend/MachO/MachOSelfTest.swift \
          App/Sources/Backend/Archive/GameDataArchive.swift \
+         App/Sources/Backend/Shaders/ShaderPackage.swift \
+         App/Sources/Backend/Shaders/ShaderLibrary.swift \
+         App/Sources/Backend/Host/RomFSIdentity.swift \
+         App/Sources/Backend/IPA/ZipWriter.swift \
+         App/Sources/Backend/IPA/IPAPackager.swift \
          App/Tests/NCADecryptorTests.swift \
          App/Tests/AESXTSKnownAnswerTests.swift \
          App/Tests/CTRCounterTests.swift \
@@ -52,6 +57,10 @@ for f in App/Sources/SwitchForgeApp.swift \
          App/Tests/HostImageCompatibilityTests.swift \
          App/Tests/DiagnosticsTests.swift \
          App/Tests/ExeFSExtractorTests.swift \
+         App/Tests/ShaderPackageTests.swift \
+         App/Tests/ShaderLibraryTests.swift \
+         App/Tests/RomFSIdentityTests.swift \
+         App/Tests/IPAPackagingTests.swift \
          App/Tests/Fixtures/SyntheticPackage.swift \
          App/Tests/Fixtures/SyntheticRomFS.swift \
          App/Tests/Fixtures/SyntheticMachO.swift \
@@ -59,6 +68,7 @@ for f in App/Sources/SwitchForgeApp.swift \
          App/Sources/Views/RootView.swift \
          App/Sources/Views/DiagnosticsView.swift \
          docs/romfs-image-compatibility.md \
+         docs/stages-7-10.md \
          project.yml README.md LICENSE THIRD_PARTY_NOTICES.md; do
   [ -f "$f" ] && ok "$f" || bad "$f is missing"
 done
@@ -309,6 +319,118 @@ if grep -q 'redact(' App/Sources/Backend/Diagnostics.swift; then
   ok "there is a redaction helper for text a caller did not construct"
 else
   bad "Diagnostics has no redaction helper"
+fi
+
+echo
+echo "The stages after extraction must carry the game's data outside the app"
+# A 15 GB image inside the IPA is a file no phone can install, and it would be the
+# user's own game in an archive that is easy to pass on. `main.m` mounts the image
+# from the app's Documents, so the packager refuses it by name and by identity.
+if grep -q 'gameDataNames' App/Sources/Backend/IPA/IPAPackager.swift; then
+  ok "the packager names the files that belong to the game data"
+else
+  bad "the packager has no list of names that must stay out of the app"
+fi
+if grep -q 'case gameDataInApp' App/Sources/Backend/IPA/IPAPackager.swift; then
+  ok "carrying the game data in the app is a refusal, not a warning"
+else
+  bad "nothing refuses to put the game data inside the app"
+fi
+if grep -q 'gameDataImage' App/Sources/Backend/IPA/IPAPackager.swift; then
+  ok "the image is refused by identity as well as by name"
+else
+  bad "the packager only checks names, so a renamed image would get through"
+fi
+
+echo
+echo "The shader records must be found by key, never by index"
+# `dmsh_build.py` refuses a package whose records do not carry the map's keys, so
+# that a package from a different split stops the build instead of translating a
+# neighbour's bytes (upstream issue #1841).
+if grep -q 'func record(at url: URL, key: String' App/Sources/Backend/Shaders/ShaderPackage.swift; then
+  ok "a record is looked up by its key"
+else
+  bad "nothing looks a shader record up by key"
+fi
+if grep -q 'recordMagic = Array("BTCDBTCD"' App/Sources/Backend/Shaders/ShaderPackage.swift; then
+  ok "the record marker is the one shader_split.py writes"
+else
+  bad "the shader record marker has drifted from BTCDBTCD"
+fi
+if grep -q 'keyLength = 8' App/Sources/Backend/Shaders/ShaderPackage.swift; then
+  ok "the key is the 8 bytes at +0x08"
+else
+  bad "the shader key's size or offset has drifted"
+fi
+
+echo
+echo "The shader library must be the image the host mounts"
+# `shader_lib.py` writes `b-<chain>.img` in the DMROMFS1 layout with every file's
+# data aligned to 16 bytes, because Metal is handed a pointer into the mapped file.
+if grep -q 'static let alignment = 16' App/Sources/Backend/Shaders/ShaderLibrary.swift; then
+  ok "the library's data alignment is upstream's 16"
+else
+  bad "the shader library's alignment has drifted from shader_lib.py's ALIGN"
+fi
+if grep -q 'magic = Array("DMROMFS1"' App/Sources/Backend/Shaders/ShaderLibrary.swift; then
+  ok "the library image is upstream's DMROMFS1"
+else
+  bad "the shader library image magic is not DMROMFS1"
+fi
+if grep -q 'appSuffixes' App/Sources/Backend/Shaders/ShaderLibrary.swift; then
+  ok "only the files an app carries are packed"
+else
+  bad "nothing filters the library down to the files an app carries"
+fi
+if grep -q 'func verify(image' App/Sources/Backend/Shaders/ShaderLibrary.swift; then
+  ok "a written library is read back before it is published"
+else
+  bad "nothing reads a shader library back"
+fi
+
+echo
+echo "The archive must reserve a header's room before the data it describes"
+# The first draft streamed the data first and wrote the header over its start,
+# which corrupts every entry by one header's length. The space has to be reserved
+# before the bytes are streamed into it.
+if grep -q 'headerLength = 30 + nameBytes.count' App/Sources/Backend/IPA/ZipWriter.swift; then
+  ok "the local header's size is computed before the data goes in"
+else
+  bad "nothing reserves the local header's room, so the data may be overwritten"
+fi
+if grep -q 'repeating: 0, count: headerLength' App/Sources/Backend/IPA/ZipWriter.swift; then
+  ok "the room is reserved by emitting zeros and filling them in after"
+else
+  bad "the header is not reserved before the data is streamed"
+fi
+if grep -q 'func verify(at url: URL' App/Sources/Backend/IPA/IPAPackager.swift; then
+  ok "a written IPA is read back before it is reported"
+else
+  bad "nothing reads a written IPA back"
+fi
+if grep -q 'found.mode & 0o111' App/Sources/Backend/IPA/IPAPackager.swift; then
+  ok "the read-back proves the executable kept its execute bit"
+else
+  bad "nothing checks that the packaged executable is still executable"
+fi
+
+echo
+echo "The stages after extraction must not claim an output they do not produce"
+# Stage 7's extraction half is upstream's per-engine scanners and its translator is
+# a committed native binary an iOS app cannot run; stage 9 needs a linker that runs
+# on the phone. Both stay blocked with a note that says so, and neither may report
+# a .done it cannot back.
+for stage in splitStage linkStage packageStage; do
+  if grep -q "func $stage" App/Sources/Backend/BuildPipeline.swift; then
+    ok "$stage is still a stage that reports an outcome"
+  else
+    bad "$stage has disappeared from BuildPipeline"
+  fi
+done
+if grep -q 'Not built yet' App/Sources/Backend/BuildPipeline.swift; then
+  ok "a stage that cannot run says so rather than pretending"
+else
+  bad "no stage reports that it is not built yet"
 fi
 
 echo
