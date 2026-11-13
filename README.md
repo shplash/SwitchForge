@@ -216,6 +216,7 @@ docs/
   toolchain.md            what an on-device build needs, and what is missing
   compatibility.md        per-stage state, and what "works" means here
   executable-generation.md  the one unproven design that decides the product
+  handover.md             where the project actually stands, and the next action
   modshelf-conventions.md the release conventions this project follows
 ```
 The UI talks to `BuildPipeline` and nothing else, so the execution backend can be
