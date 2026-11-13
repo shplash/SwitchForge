@@ -41,7 +41,7 @@ final class DiagnosticsTests: XCTestCase {
         XCTAssertTrue(text.contains("section identified"), text)
         XCTAssertTrue(text.contains("ERROR ivfc"), text)
         XCTAssertTrue(text.contains("expected aa"), text)
-        XCTAssertTrue(text.contains("| found bb"), "detail must be indented under the event", text)
+        XCTAssertTrue(text.contains("| found bb"), "detail must be indented under the event")
     }
 
     /// The point of streaming: a build killed mid-extraction still has everything up
@@ -85,7 +85,7 @@ final class DiagnosticsTests: XCTestCase {
             recorder.recordSampled(.romfs, .trace, "file \(index)", index: index, every: 100, always: 3)
         }
         let messages = recorder.snapshot().map { $0.message }
-        XCTAssertEqual(messages.prefix(3), ["file 0", "file 1", "file 2"])
+        XCTAssertEqual(Array(messages.prefix(3)), ["file 0", "file 1", "file 2"])
         XCTAssertTrue(messages.contains("file 100"))
         XCTAssertTrue(messages.contains("file 900"))
         XCTAssertFalse(messages.contains("file 101"))
@@ -111,7 +111,7 @@ final class DiagnosticsTests: XCTestCase {
         let recorder = Diagnostics.begin(url: logURL())
         let key = [UInt8](repeating: 0xAB, count: 32)
         // The same lines the reader emits on construction.
-        recorder.record(.crypto, .debug, "Section reader", [
+        recorder.record(.crypto, .debug, "Section reader", detail: [
             "offset 0x4000",
             "key \(key.count) byte(s), value not logged"
         ])

@@ -306,8 +306,7 @@ final class AppModel: ObservableObject {
             // pretending to continue would produce a misleading progress bar.
             if blocked != nil {
                 setStageState(jobID: jobID, index: index, state: .skipped)
-                Diagnostics.warn(.pipeline, "Stage skipped after a stop: "
-                    + "\(stage(at: index, of: jobID).title)")
+                Diagnostics.warn(.pipeline, "Stage \(index + 1) of \(stageCount(of: jobID)) skipped after a stop")
                 continue
             }
 
