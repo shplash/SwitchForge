@@ -298,6 +298,28 @@ final class MachOWriterTests: XCTestCase {
         XCTAssertNoThrow(try MachO.validate(second.image, fileLength: UInt64(second.bytes.count)))
     }
 
+    /// **The regression for the second signer failure.** With the order fixed, CI signed
+    /// the result and `codesign --verify --deep --strict` still refused it with
+    /// `main executable failed strict validation`, because the appended segments sat a
+    /// megabyte clear of `__LINKEDIT` in memory instead of continuing from where it had
+    /// been. A linker emits segments packed end to end, and the signer expects that.
+    func testTheVirtualRangesAreContiguous() throws {
+        let result = try appendTo(SyntheticMachO.build())
+        let ordered = result.image.segments.sorted { $0.vmAddress < $1.vmAddress }
+
+        for (a, b) in zip(ordered, ordered.dropFirst()) where a.vmSize > 0 {
+            XCTAssertEqual(
+                b.vmAddress, a.vmEnd,
+                "\(b.name) starts at 0x\(String(b.vmAddress, radix: 16)) and \(a.name) ends at "
+                    + "0x\(String(a.vmEnd, radix: 16)); a linker leaves no gap and codesign refuses one"
+            )
+        }
+        // And nothing overlaps, which the gap was originally there to prevent.
+        for (a, b) in zip(ordered, ordered.dropFirst()) {
+            XCTAssertLessThanOrEqual(a.vmEnd, b.vmAddress, "\(a.name) and \(b.name) overlap")
+        }
+    }
+
     /// `__LINKEDIT`'s bytes are carried across the move unchanged, and the load
     /// commands that point into them move with them. A missed offset here would give a
     /// binary that signs cleanly and then fails at run time.

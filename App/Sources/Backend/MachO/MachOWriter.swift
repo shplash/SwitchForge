@@ -73,11 +73,22 @@ enum MachOWriter {
     /// otherwise only discover on the phone.
     static let signatureReserve: UInt64 = 0x10
 
-    /// The room left between `__LINKEDIT`'s virtual range and the first appended
-    /// segment. The signer grows `__LINKEDIT`'s virtual size when it appends its
-    /// signature, and a segment that grew into an appended one would be a memory
-    /// overlap. One megabyte is far more than a signature blob needs.
-    static let vmGapAfterLinkedit: UInt64 = 0x10_0000
+    /// The room left between the last appended segment's virtual end and
+    /// `__LINKEDIT`'s new address.
+    ///
+    /// **This was 1 MiB and had to go.** The reasoning was that the signer grows
+    /// `__LINKEDIT`'s virtual size when it appends its signature, so a segment that grew
+    /// into an appended one would be a memory overlap. The reasoning was right and the
+    /// gap was the wrong answer: a Mach-O whose segments are not contiguous fails
+    /// `codesign --verify --deep --strict` with `main executable failed strict
+    /// validation`, which CI measured on the real executable. A linker emits segments
+    /// packed end to end, and the signer's growth is covered by the appended segments'
+    /// own virtual size being what it is — the new segments are placed *below*
+    /// `__LINKEDIT`, and `__LINKEDIT` grows upward from where it already is.
+    ///
+    /// Kept as a named constant rather than deleted so the reason is recorded: anything
+    /// above one page here reintroduces the strict-validation failure.
+    static let vmGapBeforeLinkedit: UInt64 = 0
 
     /// Where a new section ended up.
     struct Placed {
@@ -238,13 +249,18 @@ enum MachOWriter {
         }
 
         // 3. Lay the new content out: in a gap opened just before __LINKEDIT in the
-        //    file, and above every existing segment in memory.
+        //    file, and in __LINKEDIT's old place in memory.
         //
         //    __LINKEDIT has to stay the last thing in the file. The signer puts its
         //    signature at the end of the file and extends __LINKEDIT to cover it, so
         //    content placed after __LINKEDIT ends up inside that segment's file range
         //    and a strict verification rejects the result. Its bytes therefore move up
         //    by the gap, and every load-command offset into them is patched below.
+        //
+        //    In memory the new segments take the place __LINKEDIT used to occupy and it
+        //    moves above them, so every virtual range stays contiguous. Both orders then
+        //    agree with the load commands' order, which is what dyld requires and what
+        //    `codesign --verify --deep --strict` checks.
         let linkedit = image.segments.first { $0.name == "__LINKEDIT" }
         let insertAt = linkedit?.fileOffset ?? trimLength
         guard insertAt <= trimLength else {
@@ -255,8 +271,15 @@ enum MachOWriter {
         let tail = Array(trimmed[Int(insertAt)..<Int(trimLength)])
 
         var cursor = insertAt
+        // The new segments take `__LINKEDIT`'s place in memory, and `__LINKEDIT` moves up
+        // past them. That keeps every virtual range contiguous — a linker's layout — and
+        // keeps the load commands' order equal to both the file order and the address
+        // order, which is what dyld requires and what `codesign --strict` checks.
+        //
+        // If there is no `__LINKEDIT` to move out of the way, the new segments go above
+        // everything instead.
         var vmCursor = try roundUp(
-            (image.segments.map { $0.vmEnd }.max() ?? 0) + vmGapAfterLinkedit,
+            linkedit?.vmAddress ?? (image.segments.map { $0.vmEnd }.max() ?? 0),
             MachO.gameSectionAlignment
         )
 
@@ -317,11 +340,13 @@ enum MachOWriter {
         // after another may not have a lower `fileoff` and may not have a lower
         // `vmaddr`. Moving only the file offset trades "segment '__LINKEDIT' file
         // offset out of order" for "segment '__LINKEDIT' vm address out of order", so
-        // its address has to move with it — above the appended segments, with the same
-        // gap the file layout keeps, because the signer grows its vmsize when it adds
-        // its blob.
+        // its address has to move with it.
+        //
+        // It goes immediately after the last appended segment, page aligned, with no
+        // gap: the ranges stay contiguous, which is the layout a linker produces and the
+        // only one `codesign --verify --deep --strict` accepts for a main executable.
         let appendedVMEnd = laid.map { $0.address + $0.size }.max() ?? 0
-        let linkeditAddress = try roundUp(appendedVMEnd + vmGapAfterLinkedit, MachO.pageAlignment)
+        let linkeditAddress = try roundUp(appendedVMEnd + vmGapBeforeLinkedit, MachO.pageAlignment)
 
         // 4. Write the file: everything before __LINKEDIT, the gap the new segments
         //    occupy, then __LINKEDIT's own bytes where they now live.

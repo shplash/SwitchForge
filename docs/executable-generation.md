@@ -305,10 +305,13 @@ and the offsets into them still find them. The unit tests cover the last two wit
 fixture whose `__LINKEDIT` carries a symbol table before the signature, because the
 plain fixture's `__LINKEDIT` holds only the signature and would let a broken move pass.
 
-The new segments' virtual addresses also start a megabyte clear of `__LINKEDIT`'s
-range (`vmGapAfterLinkedit`), because the signer grows that segment's virtual size
-when it adds its blob and a segment that grew into an appended one would be a memory
-overlap.
+The new segments' virtual addresses take `__LINKEDIT`'s old place and it moves above
+them, so every virtual range stays contiguous — the layout a linker produces. An earlier
+version left a 1 MiB gap there instead (`vmGapAfterLinkedit`), reasoning that the signer
+grows that segment's virtual size when it adds its blob; the reasoning was right and the
+gap was the wrong answer, because `codesign --verify --deep --strict` refuses a main
+executable whose segments are not contiguous (`main executable failed strict
+validation`), which CI measured on the real executable.
 
 One consequence of this failure is already fixed: the packaging step used to sit
 before the upload, so a failing experiment meant no IPA was published at all. The app
