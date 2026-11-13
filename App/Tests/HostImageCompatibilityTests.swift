@@ -68,9 +68,9 @@ struct HostImage {
 
     /// `romfs_image_open`, from `fstat` and the 32-byte header to the sort check.
     init(bytes: [UInt8]) throws {
-        let size = UInt64(bytes.count)
-        guard size >= UInt64(Self.headerSize) else {
-            throw Refusal.header("it is \(size) bytes, shorter than the 32-byte header")
+        let fileSize = UInt64(bytes.count)
+        guard fileSize >= UInt64(Self.headerSize) else {
+            throw Refusal.header("it is \(fileSize) bytes, shorter than the 32-byte header")
         }
         // if (memcmp(h, "DMROMFS1", 8) || st.st_size < (off_t)sizeof h) goto bad;
         guard Array(bytes[0..<8]) == Array("DMROMFS1".utf8) else {
@@ -89,12 +89,12 @@ struct HostImage {
         guard ioff >= UInt64(Self.headerSize) else {
             throw Refusal.header("its index starts at \(ioff), inside the header")
         }
-        guard ioff <= size else {
-            throw Refusal.header("its index starts at \(ioff) and the file is \(size) bytes")
+        guard ioff <= fileSize else {
+            throw Refusal.header("its index starts at \(ioff) and the file is \(fileSize) bytes")
         }
-        guard isz == size - ioff else {
+        guard isz == fileSize - ioff else {
             throw Refusal.header(
-                "its index is \(isz) bytes at \(ioff) and the file is \(size) bytes, so the index does "
+                "its index is \(isz) bytes at \(ioff) and the file is \(fileSize) bytes, so the index does "
                     + "not end at the end of the file"
             )
         }
@@ -119,7 +119,7 @@ struct HostImage {
         var entries: [Entry] = []
         entries.reserveCapacity(count)
         var nextChild: UInt64 = 1
-        var damaged: UInt64 = 0
+        var damagedCount: UInt64 = 0
 
         for k in 0..<count {
             let at = k * Self.entrySize
@@ -139,7 +139,7 @@ struct HostImage {
             guard flags <= (type != 0 ? Self.damagedFlag : 0) else {
                 throw Refusal.entry(k, "it is a \(type == 0 ? "directory" : "file") carrying flags \(flags)")
             }
-            damaged += UInt64(flags)
+            damagedCount += UInt64(flags)
 
             let name = Array(index[(poolStart + nameOffset)..<(poolStart + nameOffset + nameLength)])
             // if (k && (!x->nlen || x->nlen > 0x300 || memchr(name, 0, x->nlen)
@@ -216,11 +216,11 @@ struct HostImage {
             }
         }
 
-        self.size = size
+        self.size = fileSize
         self.indexOffset = ioff
         self.indexSize = isz
         self.entries = entries
-        self.damaged = damaged
+        self.damaged = damagedCount
     }
 
     /// The entry a path names, by the binary search each directory's sorted run
