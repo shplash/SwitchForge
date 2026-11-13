@@ -223,7 +223,8 @@ final class IPAPackagingTests: XCTestCase {
         XCTAssertEqual(result.appPath, "Payload/SwitchForge.app")
         XCTAssertEqual(result.path, output().path)
         XCTAssertEqual(result.entryCount, try archiveEntries().count)
-        // Two folders plus the executable, the plist and the three placements.
+        // Four folder entries (Payload, the app, dm and msl) plus the executable, the
+        // property list and the three placements.
         XCTAssertEqual(result.fileCount, 5)
         XCTAssertGreaterThan(result.uncompressedBytes, 0)
         // Every step is a claim about work that happened, so the read-back is one of them.

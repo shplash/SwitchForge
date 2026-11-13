@@ -566,7 +566,10 @@ enum ZipWriter {
             buffer.withUnsafeMutableBufferPointer { destination in
                 guard let base = destination.baseAddress else { return }
 
-                func pump(_ source: UnsafePointer<UInt8>?, count: Int) {
+                // `src_ptr` is imported non-optional, so a call that finishes the stream
+                // with no input passes the output buffer with a length of zero: a size of
+                // zero means the pointer is never read.
+                func pump(_ source: UnsafePointer<UInt8>, count: Int) {
                     pointer.pointee.src_ptr = source
                     pointer.pointee.src_size = count
                     repeat {
@@ -590,10 +593,12 @@ enum ZipWriter {
 
                 if let data, !data.isEmpty {
                     data.withUnsafeBytes { raw in
-                        pump(raw.bindMemory(to: UInt8.self).baseAddress, count: data.count)
+                        if let source = raw.bindMemory(to: UInt8.self).baseAddress {
+                            pump(source, count: data.count)
+                        }
                     }
                 } else if finish {
-                    pump(nil, count: 0)
+                    pump(base, count: 0)
                 }
             }
             if finish { release() }
