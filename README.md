@@ -56,13 +56,16 @@ to a bug report.
 ## Honest limitations
 
 - **No IPA for a game yet.** The steps after the game-data image do not exist.
-- **The executable gate is unproven.** Whether iOS will load an app whose bytes were
-  changed after linking decides whether the product can exist. A test app,
-  `SwitchForge-machotest`, is built for exactly that check and **has never been
-  sideloaded**. The route it now tests reserves a section inside `__TEXT` before the
-  executable is linked and writes into it afterwards, because Apple allows only one
-  segment with execute permission; the earlier route appended a second executable
-  segment, and `codesign --verify --strict` refused the result twice. See
+- **The executable gate is half proven.** Whether iOS will load an app whose bytes
+  were changed after linking decides whether the product can exist. The route now
+  used reserves a section inside `__TEXT` before the executable is linked and writes
+  into it afterwards, so the executable keeps the one segment with execute permission
+  Apple allows; CI proves the rewritten bundle re-signs and passes
+  `codesign --verify --deep --strict` (`valid on disk`, `satisfies its Designated
+  Requirement`) with the segment and load-command counts unchanged. What is left is
+  the device: a test app, `SwitchForge-machotest`, is built for that check and **has
+  never been sideloaded**. The earlier route appended a second executable segment and
+  strict verification refused it twice, for a reason that was never established. See
   [docs/executable-generation.md](docs/executable-generation.md).
 - **Two titles, one device.** No update, DLC, XCI, NSZ or XCZ has been through the whole
   extraction half.

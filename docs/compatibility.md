@@ -252,12 +252,17 @@ not need a game, and its state is worth spelling out the same way:
   with `main executable failed strict validation` — once with a one-megabyte virtual
   gap above `__LINKEDIT`, once with the virtual ranges packed tight — while the
   unrewritten app IPA signed by the same step in the same run passed. Neither of the
-  two explanations the project had offered survived. `loader.c` gives the rule the
-  design had missed: Apple allows one segment with execute permission. The writer now
-  fills a section the linker reserved inside `__TEXT`, adding no load command at all,
-  and CI counts the executable segments and fails if the count is not one.
-  [docs/executable-generation.md](executable-generation.md) has the measurement and
-  the change.
+  two explanations the project had offered survived, and **no cause was established**;
+  `loader.c` records the one-executable-segment rule upstream works under, which is
+  why the in-place route removes the shape rather than explaining the refusal.
+- **Signs and passes strict validation, in CI.** The writer fills a section the linker
+  reserved inside `__TEXT`, adding no load command and moving no byte, and CI counts
+  the executable segments and fails if the count is not one. Build 109 (job
+  `133456897192`) reports 5 segments and 46 load commands before and after, one
+  executable segment (`__TEXT`), the marker at the offset `otool` reports, and
+  `codesign --verify --deep --strict` returning `valid on disk` / `satisfies its
+  Designated Requirement`. [docs/executable-generation.md](executable-generation.md)
+  has the table.
 - **Not device-tested.** The separate `machotest` IPA carries the same rewritten
   executable and is built and signed by CI, but nothing has yet confirmed that iOS
   launches a rewritten executable or that `getsectiondata` returns the marker.

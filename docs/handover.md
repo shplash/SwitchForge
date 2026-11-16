@@ -422,31 +422,39 @@ permission Apple allows. `otool` must list the section, the marker
 (`53 57 46 4F 52 47 45`, "SWFORGE") must be at the offset it reports, and
 `codesign --verify --deep --strict` must accept the result.
 
+**All of that now passes.** Build 109, job `133456897192`, on `fix/audit-confirmed-defects`:
+
+| What | Measured |
+|---|---|
+| The reservation | `__TEXT,__dmcode` at address `0x1000d0000`, file offset 851968, 1,048,576 bytes |
+| The rewrite | 7 bytes at that offset; **5 segments and 46 load commands before and after** |
+| Segments that may execute | **1 — `__TEXT`** |
+| `codesign --verify --deep --strict` | `valid on disk` / `satisfies its Designated Requirement` |
+| The marker, at the offset `otool` reports | `53 57 46 4F 52 47 45` |
+| The packaged IPA | 657,344 bytes, signed, carrying the rewritten executable byte for byte |
+
 **The route this replaced did not work, and that is measured rather than argued.**
 The writer used to append a second executable segment, `__DMPOCT`, with
 `__DMPOCW,__img` beside it; `codesign --verify --strict` refused the signed result
 on two consecutive runs, once with a one-megabyte virtual gap above `__LINKEDIT`
 and once with the virtual ranges packed tight. Both explanations the project had
-offered were therefore wrong. `loader.c` states the rule the design had missed:
-"Apple allows an executable only one segment with execute permission
-(ITMS-90999)". The append route is still run in CI beside the in-place one, so the
-difference stays observable.
+offered were therefore wrong, and **no cause has been established for the refusal** —
+the in-place route removes the shape upstream refuses to produce, which is not the
+same as knowing why it was refused. The append route is still run in CI beside the
+in-place one, so the difference stays observable.
 
 What is not proven: that iOS loads such an executable and that
 `getsectiondata("__TEXT", "__dmcode")` returns those bytes on the device.
 `SwitchForge-machotest.ipa` exists for exactly that run, and Settings › Executable
 performs the check. **Nobody has sideloaded it.** Until someone does, the gate stays
-closed.
+closed — but it is now closed on one question rather than two.
 
 The structural problem, recorded in full in
 [executable-generation.md](executable-generation.md): upstream's `loader.c` looks up
-`__TEXT,__dm<name>x0`, but a section's `segname` must name the segment holding it, so
-a section appended at the end of the file cannot live under `__TEXT` without
-extending `__TEXT` over every later segment. SwitchForge gives the game's code its
-own executable segment and, because it will build its own host from vendored sources,
-changes the host's lookup to that segment's name. The alternative — a placeholder
-region reserved inside `__TEXT` at template-build time — costs a template as large as
-the reservation, for every game.
+`__TEXT,__dm<name>x0`, and a section's `segname` must name the segment holding it, so
+the game's code has to live under `__TEXT`. SwitchForge reserves space there at link
+time and writes into it afterwards, which is the same place upstream puts it and
+costs a template as large as the reservation, for every game.
 
 ## Decisions already made, not to be relitigated
 
@@ -457,8 +465,9 @@ the reservation, for every game.
   name pool, index written last so a truncated copy is refused rather than mounted.
   Every guard the host's loader states is satisfied by the bytes (transcribed and
   tested); the loader itself has not been run against one.
-- **No linker, no SDK, no proprietary binary shipped.** The game's sections are
-  appended to a template this project's CI builds once.
+- **No linker, no SDK, no proprietary binary shipped.** The game's bytes are written
+  into a section the template reserves, and the template is one this project's CI
+  builds once.
 - **MIT.** The project was relicensed from GPL-3.0 to MIT (the same licence as
   nxnative) because the licence had not been decided and the choice was the agent's.
   The consequence is real and must be respected: **GPL runtime backends cannot be
@@ -523,15 +532,17 @@ From `docs/reference/packing.md` and `dm/tools` at upstream `0c07813`:
 - `App/Sources/Backend/Package/` — the format work: `PackageScanner`, `PFS0`,
   `NCAHeader`, `KeySet`, `NCADecryptor`, `SectionReader`, `AESCTR`, `AESXTS`,
   `IVFC`, `RomFS`, `ExeFSExtractor`, `RomFSExtractor`, `ProgramTitle` (which Program NCA
-  a build may use, and the message for each refusal).
+  a build may use, and the message for each refusal), and `NSO` (a module's header,
+  segments, build ID, and its LZ4 blocks).
 - `App/Sources/Backend/CancellationToken.swift` — the stop signal the detached work
   actually asks.
 - `App/Sources/Backend/PipelineRunner.swift` — the stage loop: order, the stop rule and
   the cancellation checkpoints, with the stage bodies passed in.
 - `App/Sources/Backend/Archive/GameDataArchive.swift` — the `DMROMFS1` writer and
   reader.
-- `App/Sources/Backend/MachO/` — `MachO` (parse and validate), `MachOWriter` (append
-  segments, rewrite load commands), `MachOSelfTest` (the device-side
+- `App/Sources/Backend/MachO/` — `MachO` (parse and validate), `MachOWriter` (write into
+  a reserved section; `append` is kept for comparison), `ExecutableReservation.c` (the
+  `__TEXT,__dmcode` section the linker reserves), `MachOSelfTest` (the device-side
   `getsectiondata` check).
 - `App/Sources/Backend/Diagnostics.swift` — the build log: streaming, bounded
   (`tailLimit = 4_000`, `maxFileBytes = 64 MiB`), structured by category, never

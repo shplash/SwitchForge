@@ -412,10 +412,10 @@ reserved, and only the machotest build has bytes written into it.
 | Check | Where | Result |
 |---|---|---|
 | The writer on synthetic executables, in both directions | `App/Tests/MachOWriterTests.swift` | passes in CI |
-| The writer on the **real** `SwitchForge` executable, in place | `.github/workflows/build.yml` | runs in CI |
-| The result read by Apple's `otool` (`__TEXT,__dmcode` present, segment count unchanged, no `LC_CODE_SIGNATURE`, marker at the reported offset) | same workflow step | runs in CI |
-| The rewritten bundle re-signed and verified with `codesign --verify --deep --strict` | same workflow step | runs in CI |
-| Exactly one segment may execute, counted from `otool`'s `initprot` | same workflow step | runs in CI |
+| The writer on the **real** `SwitchForge` executable, in place | `.github/workflows/build.yml` | **passes in CI** |
+| The result read by Apple's `otool` (`__TEXT,__dmcode` present, segment count unchanged, no `LC_CODE_SIGNATURE`, marker at the reported offset) | same workflow step | **passes in CI** |
+| The rewritten bundle re-signed and verified with `codesign --verify --deep --strict` | same workflow step | **passes in CI** — `valid on disk`, `satisfies its Designated Requirement` |
+| Exactly one segment may execute, counted from `otool`'s `initprot` | same workflow step | **passes in CI** — `__TEXT` |
 | iOS launches a rewritten executable | `machotest` IPA on a device | **not yet** |
 | `getsectiondata` returns the marker | Settings › Executable on a device | **not yet** |
 
@@ -446,10 +446,23 @@ translator or SPIRV-Cross.
 
 ## The honest state
 
-The writer is built, tested, and exercised on a real executable. What is **not**
-proven is that iOS loads the result — and until a `machotest` build has been
-sideloaded and reported its marker, nothing here should be read as a claim that a
-game will launch. The furthest verified stage of the product is still extraction.
+The writer is built, tested, and exercised on a real executable, and **the rewritten
+bundle now re-signs and passes `codesign --verify --deep --strict`**. Measured in CI
+on build 109 (job `133456897192`), on the executable that job produced:
+
+| What | Value |
+|---|---|
+| The reservation | `__TEXT,__dmcode`, address `0x1000d0000`, file offset 851968, 1,048,576 bytes |
+| The rewrite | 7 bytes written at that offset; **5 segments and 46 load commands before and after** |
+| Executable segments | **1 — `__TEXT`** |
+| Strict verification | `valid on disk` / `satisfies its Designated Requirement` |
+| The marker | `5357464F524745` at the offset `otool` reports for `__dmcode` |
+| The packaged IPA | 657,344 bytes, signed, carrying the rewritten executable unchanged |
+
+What is **not** proven is that iOS loads it. Until a `machotest` build has been
+sideloaded and reported its marker, nothing here should be read as a claim that a game
+will launch. The furthest verified stage of the product is still extraction, and the
+next action is one install and one tap.
 
 ## The rejected alternatives, and why
 
