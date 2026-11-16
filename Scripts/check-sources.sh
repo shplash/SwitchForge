@@ -550,10 +550,6 @@ fi
 
 echo
 echo "The steps after extraction must not claim an output they do not produce"
-# Stage 7's extraction half is upstream's per-engine scanners and its translator is
-# a committed native binary an iOS app cannot run; stage 9 needs a linker that runs
-# on the phone. Both stay blocked with a note that says so, and neither may report
-# a .done it cannot back.
 for stage in splitStage linkStage packageStage; do
   if grep -q "func $stage" App/Sources/Backend/BuildPipeline.swift; then
     ok "$stage is still a stage that reports an outcome"
@@ -561,10 +557,27 @@ for stage in splitStage linkStage packageStage; do
     bad "$stage has disappeared from BuildPipeline"
   fi
 done
-if grep -q 'Not built yet' App/Sources/Backend/BuildPipeline.swift; then
-  ok "a stage that cannot run says so rather than pretending"
+# Stage 7's extraction half is upstream's per-engine scanners and its translator is a
+# committed native binary an iOS app cannot run. That gap has not closed, so the stage
+# has to keep reporting it rather than returning a .done it cannot back.
+split_body=$(sed -n '/private static func splitStage/,/^    }$/p' App/Sources/Backend/BuildPipeline.swift)
+if printf '%s' "$split_body" | grep -q '\.blocked('; then
+  ok "the shader splitter still reports the capability gap it has"
 else
-  bad "no stage reports that it is not built yet"
+  bad "splitStage no longer reports a blocker, so it may be claiming shaders it did not produce"
+fi
+# The linker and the packager do real work now, so what has to hold is that each one
+# either produces its file or says why not. A stage that returns .done without writing
+# its output is the failure this project keeps having to fix.
+if grep -q 'Data(written.bytes).write(to: linked' App/Sources/Backend/BuildPipeline.swift; then
+  ok "the link stage writes the executable it reports"
+else
+  bad "the link stage reports a linked executable without writing one"
+fi
+if grep -q 'IPAPackager.write(app, to: ipa)' App/Sources/Backend/BuildPipeline.swift; then
+  ok "the package stage writes the archive it reports"
+else
+  bad "the package stage reports an IPA without writing one"
 fi
 
 echo
