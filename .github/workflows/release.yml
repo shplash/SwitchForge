@@ -29,7 +29,11 @@ env:
 jobs:
   build:
     name: Build, tag and publish
-    runs-on: macos-15
+    # `macos-15` is the arm64 label, and that pool is the one GitHub reports as
+    # capacity constrained; five build runs were cancelled before a step ran. The
+    # Intel runner is a separate pool and produces the same `iphoneos` output. See
+    # the same choice and its reason in build.yml.
+    runs-on: macos-15-intel
     timeout-minutes: 40
     env:
       VERSION: ${{ inputs.version }}
