@@ -51,7 +51,10 @@ which is removed because the pages it described have just been overwritten.
 `dataonly` modes are kept — but no workflow step invokes them, so nothing in CI
 measures the old shape any more. CI does count the segments that may execute, from
 Apple's own reading of the file (`otool`'s `initprot`), and fails if the count is not
-one and the name is not `__TEXT`.
+one and the name is not `__TEXT`; it also reads the **signed** artifact's `otool -l` and
+fails if any segment is listed after one at a higher file offset or address, which is
+the rule the in-place route satisfies trivially and that a future change could stop
+satisfying.
 
 **Still unproven.** Whether iOS loads a bundle whose `__TEXT` bytes changed after
 linking, and whether `getsectiondata` returns them. That needs the `machotest` IPA
@@ -430,6 +433,7 @@ reserved, and only the machotest build has bytes written into it.
 | The result read by Apple's `otool` (`__TEXT,__dmcode` present, segment count unchanged, no `LC_CODE_SIGNATURE`, marker at the reported offset) | same workflow step | **passes in CI** |
 | The rewritten bundle re-signed and verified with `codesign --verify --deep --strict` | same workflow step | **passes in CI** — `valid on disk`, `satisfies its Designated Requirement` |
 | Exactly one segment may execute, counted from `otool`'s `initprot` | same workflow step | **passes in CI** — `__TEXT` |
+| The segments are listed in file order and address order, as dyld requires, counted from `otool`'s own output on the signed artifact | same workflow step | **passes in CI** |
 | iOS launches a rewritten executable | `machotest` IPA on a device | **not yet** |
 | `getsectiondata` returns the marker | Settings › Executable on a device | **not yet** |
 

@@ -437,6 +437,53 @@ jobs:
           grep -qx '__TEXT' machotest/executable-segments.txt || {
             echo "ERROR: the executable segment is not __TEXT."; exit 1; }
 
+          # dyld's ordering rule, checked on the **signed** artifact with numbers otool
+          # printed rather than with this project's parser.
+          #
+          # `dyld3::UnsafeHeader::validSemanticsSegments` walks the segment commands in
+          # order and refuses a segment whose `fileoff` is below the previous one's, and
+          # the same for `vmaddr`. `codesign` checks neither, which is how a bundle that
+          # verified here was refused on a phone at `dlopen` with
+          # "segment '__LINKEDIT' file offset out of order". The in-place route adds no
+          # command and moves no byte, so this must pass trivially — which is exactly why
+          # it is worth asserting: if it ever stops being trivial, this says so here
+          # rather than on a device.
+          #
+          # The file offset is decimal and compared as a number; otool pads vmaddr to 16
+          # hex digits, so comparing those as text is the same as comparing them as
+          # numbers.
+          awk '
+            /^ *segname / { n = $2 }
+            /^ *vmaddr /  { a = $2 }
+            /^ *fileoff / { o = $2 }
+            /^ *filesize /{ printf "%s %s %s %s\n", n, o, a, $2; n = "" }
+          ' machotest/signed-load-commands.txt > machotest/segment-ranges.txt
+          echo "===== segment order, as dyld reads it ====="
+          cat machotest/segment-ranges.txt
+          awk '
+            NR == 1 { pf = $2; pv = $3; pn = $1; next }
+            {
+              if ($4 != 0 && ($2 + 0) < (pf + 0)) {
+                printf "ERROR: %s at file offset %s is listed after %s at %s.\n", $1, $2, pn, pf
+                printf "dyld reports: segment %s file offset out of order\n", pn
+                bad = 1
+              }
+              if ($3 < pv) {
+                printf "ERROR: %s at address %s is listed after %s at %s.\n", $1, $3, pn, pv
+                printf "dyld reports: segment %s vm address out of order\n", $1
+                bad = 1
+              }
+              pf = $2; pv = $3; pn = $1
+            }
+            END { exit bad ? 1 : 0 }
+          ' machotest/segment-ranges.txt || {
+            echo
+            echo "ERROR: the load commands do not list the segments in the order dyld"
+            echo "requires, so the chip refuses this executable before any of its code runs."
+            exit 1
+          }
+          echo "the segments are listed in file order and address order, as dyld requires"
+
           ( cd machotest && /usr/bin/zip -qry ../SwitchForge-machotest.ipa Payload )
           /usr/bin/unzip -t SwitchForge-machotest.ipa
           /usr/bin/unzip -Z1 SwitchForge-machotest.ipa > machotest/contents.txt
