@@ -2,18 +2,21 @@ name: Build SwitchForge IPA
 
 on:
   workflow_dispatch:
-  push:
-    # `main` publishes the IPA; a working branch runs the same job so its tests are
-    # proved before it is merged. Both share the concurrency group below, so a branch
-    # push replaces a main run rather than racing it for the draft release.
-    #
-    # A branch that is not listed here runs nothing at all, which is how a change can
-    # reach a pull request having never been compiled. Add the branch before pushing.
+  # Every pull request into `main` is built and tested, whatever branch it comes from.
+  #
+  # This used to be a push allowlist, and an allowlist is a promise to remember: a
+  # branch that is not named in it runs nothing at all, so a change could reach a pull
+  # request having never been compiled, and the pull request would show no checks
+  # rather than a failure. `pull_request` cannot be forgotten.
+  pull_request:
     branches:
       - main
-      - flash/romfs-compatibility
-      - flash/stages-7-10
-      - fix/package-selection-and-cancellation
+  push:
+    # `main` publishes the IPA. A branch does not need to be listed here, because its
+    # pull request already runs this job; keeping the list short also means one push to
+    # a branch in an open pull request runs the job once, not twice.
+    branches:
+      - main
     paths-ignore:
       - '**.md'
       - 'LICENSE'
@@ -22,18 +25,20 @@ on:
 permissions:
   contents: write
 
-# One build at a time, and a newer push replaces an older one.
+# One build per ref, and a newer push to that ref replaces an older one.
 #
-# The group name is deliberately versioned. A run whose runner is lost stays
-# "in progress" and cannot be cancelled from the UI, because there is no live
-# runner to deliver the cancel to; while it holds this group, every later run
-# sits queued behind it forever. Bumping the suffix is the escape hatch: new
-# runs join a group the orphan does not own and start immediately.
+# The group is per ref so that a pull request's build cannot cancel the run that
+# publishes from `main`, and vice versa: two different things were sharing one queue.
+#
+# The group name is also deliberately versioned. A run whose runner is lost stays
+# "in progress" and cannot be cancelled from the UI, because there is no live runner
+# to deliver the cancel to; while it holds a group, every later run of that ref sits
+# queued behind it forever. Bumping the suffix is the escape hatch: new runs join a
+# group the orphan does not own and start immediately.
 concurrency:
-  # v5: the v4 run for 9aab696 stayed "in progress" with no runner to receive a
-  # cancel, and every push after it queued behind it without ever registering a
-  # check. Runs from here on join a group the orphan does not own.
-  group: switchforge-ipa-v5
+  # v6: the v5 run for a cancelled push held the single shared group and every later
+  # push queued behind it without ever registering a check.
+  group: switchforge-ipa-v6-${{ github.ref }}
   cancel-in-progress: true
 
 env:
@@ -182,7 +187,7 @@ jobs:
           ORIGINAL=build/Build/Products/Release-iphoneos/SwitchForge.app/SwitchForge
           REWRITTEN=macho-poc/SwitchForge
 
-          ./macho-poc/machopoc "$ORIGINAL" "$REWRITTEN"
+          ./macho-poc/machopoc "$ORIGINAL" "$REWRITTEN" inplace
 
           echo "===== the original, read by Apple's otool ====="
           xcrun otool -hv "$ORIGINAL"
@@ -198,17 +203,11 @@ jobs:
           echo "sections: $(grep -c 'sectname ' rewritten-load-commands.txt || true)"
 
           # The checks that matter, made by a tool this project did not write.
-          grep -q 'segname __DMPOCT' rewritten-load-commands.txt || {
-            echo "ERROR: otool does not see the appended __DMPOCT segment."; exit 1; }
-          grep -q 'sectname __dmpocx0' rewritten-load-commands.txt || {
-            echo "ERROR: otool does not see the appended __dmpocx0 section."; exit 1; }
-          grep -q 'sectname __img' rewritten-load-commands.txt || {
-            echo "ERROR: otool does not see the appended __img section."; exit 1; }
-          grep -q 'segname __DMPOCW' rewritten-load-commands.txt || {
-            echo "ERROR: otool does not see the appended __DMPOCW segment."; exit 1; }
-          # Every segment the original had must still be there. The list is taken from
-          # otool's own reading of the original rather than hard-coded, because a Swift
-          # app's segments differ from a C one's.
+          #
+          # The route adds no load command, so the segment and section lists must be
+          # the original's, and the reserved section must still be there.
+          grep -q 'sectname __dmcode' rewritten-load-commands.txt || {
+            echo "ERROR: otool does not see the reserved __TEXT,__dmcode section."; exit 1; }
           grep 'segname ' original-load-commands.txt | awk '{ print $2 }' | sort -u > original-segments.txt
           echo "the original's segments:"; cat original-segments.txt
           while read -r name; do
@@ -216,19 +215,26 @@ jobs:
             grep -q "segname $name\$" rewritten-load-commands.txt || {
               echo "ERROR: the rewrite lost segment $name."; exit 1; }
           done < original-segments.txt
+          ORIGINAL_SEGMENTS=$(grep -c 'cmd LC_SEGMENT_64' original-load-commands.txt || true)
+          REWRITTEN_SEGMENTS=$(grep -c 'cmd LC_SEGMENT_64' rewritten-load-commands.txt || true)
+          [ "$ORIGINAL_SEGMENTS" = "$REWRITTEN_SEGMENTS" ] || {
+            echo "ERROR: the in-place route changed the segment count:"
+            echo "  original $ORIGINAL_SEGMENTS, rewritten $REWRITTEN_SEGMENTS"
+            echo "It is supposed to add no load command at all."
+            exit 1; }
           # The stale signature must be gone, not merely ignored.
           if grep -q 'cmd LC_CODE_SIGNATURE' rewritten-load-commands.txt; then
             echo "ERROR: LC_CODE_SIGNATURE survived the rewrite; a stale blob would be"
             echo "handed to the sideloader alongside pages it does not describe."
             exit 1
           fi
-          # The marker, at the offset otool reports for the section.
+          # The marker, at the offset otool reports for the reserved section.
           SECTION_OFFSET=$(awk '
-            /sectname __dmpocx0/ { found = 1 }
+            /sectname __dmcode/ { found = 1 }
             found && /^ *offset / { print $2; exit }
           ' rewritten-load-commands.txt)
-          [ -n "$SECTION_OFFSET" ] || { echo "ERROR: no offset for __dmpocx0."; exit 1; }
-          echo "__dmpocx0 is at file offset $SECTION_OFFSET"
+          [ -n "$SECTION_OFFSET" ] || { echo "ERROR: no offset for __dmcode."; exit 1; }
+          echo "__dmcode is at file offset $SECTION_OFFSET"
           MARKER=$(xxd -s "$SECTION_OFFSET" -l 7 -p "$REWRITTEN" | tr 'a-f' 'A-F')
           echo "bytes there: $MARKER"
           # Upper case on both sides: `tr` above normalises xxd's lower case output,
@@ -351,16 +357,28 @@ jobs:
           /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName SwitchForge Mach-O" \
             "$APP/Info.plist"
 
+          # The reserved section has to be in the linked executable before anything is
+          # written into it. A reservation the linker dropped would turn the in-place
+          # route into a refusal, and this says which of the two failed.
+          xcrun otool -l "$APP/SwitchForge" > machotest/original-load-commands.txt
+          grep -q 'sectname __dmcode' machotest/original-load-commands.txt || {
+            echo "ERROR: the executable has no __dmcode section, so the linker dropped"
+            echo "ExecutableReservation.c. The in-place route needs it."
+            grep 'sectname ' machotest/original-load-commands.txt || true
+            exit 1; }
+          echo "the template reserves the section the writer will fill:"
+          grep -A2 'sectname __dmcode' machotest/original-load-commands.txt
+
           # The writer replaces the executable in place, so the copy is rewritten
           # rather than the build product the ordinary IPA already used.
-          ./macho-poc/machopoc "$APP/SwitchForge" "$APP/SwitchForge.rewritten"
+          ./macho-poc/machopoc "$APP/SwitchForge" "$APP/SwitchForge.rewritten" inplace
           mv "$APP/SwitchForge.rewritten" "$APP/SwitchForge"
           chmod +x "$APP/SwitchForge"
 
           rm -rf "$APP/_CodeSignature"
 
-          # What __LINKEDIT looked like before signing, so its growth can be seen
-          # rather than inferred. The ordinary app IPA in this same run signs and
+          # What the layout is before signing, so a change caused by signing can be
+          # seen rather than inferred. The ordinary app IPA in this same run signs and
           # verifies, which is the control: a failure below belongs to the rewrite.
           echo "===== segments in the rewritten executable, before signing ====="
           xcrun otool -l "$APP/SwitchForge" | awk '
@@ -375,14 +393,13 @@ jobs:
 
           # The signature the signing step just made must be a valid one for the
           # rewritten pages, which is the thing a sideloader has to be able to do.
-          echo "===== strict verification of the rewritten bundle ====="
+          echo "===== strict verification of the in-place rewrite ====="
           if ! /usr/bin/codesign --verify --deep --strict --verbose=4 "$APP" 2>&1; then
             echo
-            echo "ERROR: the rewritten bundle signs but does not pass strict validation."
-            echo "The appended segments sit after __LINKEDIT in the file. codesign grows"
-            echo "__LINKEDIT to cover the end of the file, which now holds them, so their"
-            echo "file and virtual ranges end up inside it. The table below is the evidence:"
-            echo "compare each appended segment's vm and file range with __LINKEDIT's."
+            echo "ERROR: the in-place rewrite signs but does not pass strict validation."
+            echo "This route adds no load command and moves no byte, so the difference"
+            echo "from the ordinary app IPA is the bytes in __TEXT,__dmcode and the"
+            echo "removed signature. That is the whole experiment, and it has failed."
             xcrun otool -l "$APP/SwitchForge" | awk '
               /^ *segname / { n = $2 }
               /^ *vmaddr /  { a = $2 }
@@ -392,16 +409,12 @@ jobs:
             '
             exit 1
           fi
-          echo "the rewritten bundle re-signs and verifies"
+          echo "the rewritten bundle re-signs and passes strict validation"
 
           /usr/bin/codesign --display --verbose=2 "$APP" 2>&1 | sed -n '1,12p'
 
-          # What signing did to __LINKEDIT. `codesign` puts its blob at the end of
-          # the file and extends that segment to cover it, and the end of the file
-          # now includes the appended segments. If it also grows the segment's
-          # virtual size, the two ranges overlap, which is the one thing that could
-          # stop dyld loading this. The numbers are printed so the device run is
-          # read against a measurement rather than a guess.
+          # What signing did to the layout, printed so the device run is read against a
+          # measurement rather than a guess.
           xcrun otool -l "$APP/SwitchForge" > machotest/signed-load-commands.txt
           echo "===== segments in the signed executable ====="
           awk '
@@ -409,6 +422,20 @@ jobs:
             /^ *vmaddr /  { a = $2 }
             /^ *vmsize /  { printf "%-16s vm %s size %s\n", n, a, $2; n = "" }
           ' machotest/signed-load-commands.txt
+
+          # The rule this route exists to keep: exactly one segment may execute, and it
+          # is __TEXT. Counted from Apple's own reading of the file (`initprot` bit 2),
+          # not this project's parser.
+          awk '
+            /^ *segname / { n = $2 }
+            /^ *initprot / { v = $2; if (v ~ /^0x/) { if (v ~ /[4567]$/) print n } }
+          ' machotest/signed-load-commands.txt | sort -u > machotest/executable-segments.txt
+          echo "segments that may execute: $(tr '\n' ' ' < machotest/executable-segments.txt)"
+          [ "$(grep -c . machotest/executable-segments.txt)" -eq 1 ] || {
+            echo "ERROR: Apple allows one segment with execute permission (ITMS-90999)."
+            exit 1; }
+          grep -qx '__TEXT' machotest/executable-segments.txt || {
+            echo "ERROR: the executable segment is not __TEXT."; exit 1; }
 
           ( cd machotest && /usr/bin/zip -qry ../SwitchForge-machotest.ipa Payload )
           /usr/bin/unzip -t SwitchForge-machotest.ipa
@@ -418,18 +445,25 @@ jobs:
           grep -q '^Payload/SwitchForge.app/_CodeSignature/' machotest/contents.txt || {
             echo "ERROR: the machotest IPA is not signed."; exit 1; }
 
-          # The section the writer appended must be in the load commands by the exact
-          # (segment, section) pair `getsectiondata` matches. Printing the segments
-          # above shows the layout to a reader; this asserts the thing the device check
-          # depends on, so a writer that stopped emitting the section fails here rather
-          # than on a phone.
+          # The section `getsectiondata` will be asked for, by the exact (segment,
+          # section) pair it matches, and the marker at the offset otool reports for it.
           xcrun otool -l "$APP/SwitchForge" | awk '
             /^ *sectname / { s = $2 }
             /^ *segname /  { g = $2; if (s != "") { print g "," s; s = "" } }
           ' > machotest/sections.txt
-          grep -qx '__DMPOCT,__dmpocx0' machotest/sections.txt || {
-            echo "ERROR: the rewritten executable has no __DMPOCT,__dmpocx0 section."
+          grep -qx '__TEXT,__dmcode' machotest/sections.txt || {
+            echo "ERROR: the rewritten executable has no __TEXT,__dmcode section."
             echo "sections found:"; cat machotest/sections.txt; exit 1; }
+          SECTION_OFFSET=$(awk '
+            /sectname __dmcode/ { found = 1 }
+            found && /^ *offset / { print $2; exit }
+          ' machotest/signed-load-commands.txt)
+          [ -n "$SECTION_OFFSET" ] || { echo "ERROR: no offset for __dmcode."; exit 1; }
+          echo "__dmcode is at file offset $SECTION_OFFSET"
+          MARKER=$(xxd -s "$SECTION_OFFSET" -l 7 -p "$APP/SwitchForge" | tr 'a-f' 'A-F')
+          echo "bytes there: $MARKER"
+          [ "$MARKER" = "5357464F524745" ] || {
+            echo "ERROR: the marker is not at the offset otool reports."; exit 1; }
 
           # The executable inside the IPA must be the executable that was rewritten, byte
           # for byte. A zip that verified but stored a truncated executable would install

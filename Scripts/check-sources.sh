@@ -32,6 +32,7 @@ for f in App/Sources/SwitchForgeApp.swift \
          App/Sources/Backend/Package/NCADecryptor.swift \
          App/Sources/Backend/Package/PackageScanner.swift \
          App/Sources/Backend/Package/ExeFSExtractor.swift \
+         App/Sources/Backend/Package/NSO.swift \
          App/Sources/Backend/Package/ProgramTitle.swift \
          App/Sources/Backend/Package/SectionReader.swift \
          App/Sources/Backend/Package/IVFC.swift \
@@ -40,6 +41,7 @@ for f in App/Sources/SwitchForgeApp.swift \
          App/Sources/Backend/MachO/MachO.swift \
          App/Sources/Backend/MachO/MachOWriter.swift \
          App/Sources/Backend/MachO/MachOSelfTest.swift \
+         App/Sources/Backend/MachO/ExecutableReservation.c \
          App/Sources/Backend/Archive/GameDataArchive.swift \
          App/Sources/Backend/Shaders/ShaderPackage.swift \
          App/Sources/Backend/Shaders/ShaderLibrary.swift \
@@ -56,6 +58,7 @@ for f in App/Sources/SwitchForgeApp.swift \
          App/Tests/RomFSExtractorTests.swift \
          App/Tests/MachOTests.swift \
          App/Tests/MachOWriterTests.swift \
+         App/Tests/NSOTests.swift \
          App/Tests/GameDataArchiveTests.swift \
          App/Tests/HostImageCompatibilityTests.swift \
          App/Tests/DiagnosticsTests.swift \
@@ -455,7 +458,63 @@ else
 fi
 
 echo
-echo "The stages after extraction must not claim an output they do not produce"
+echo "The executable must keep the one executable segment Apple allows"
+# `loader.c` states the rule in its own words: "Apple allows an executable only one
+# segment with execute permission (ITMS-90999)". The writer used to append a second
+# executable segment for the game's code, and codesign refused the result twice for
+# reasons that were never established. The route that replaced it writes into space the
+# linker reserves inside __TEXT, which adds no load command at all.
+if grep -q 'static func write(' App/Sources/Backend/MachO/MachOWriter.swift; then
+  ok "the writer can fill a section in place, adding no load command"
+else
+  bad "MachOWriter has no in-place write, so the only route is the one that adds a segment"
+fi
+if grep -q 'section("__TEXT,__dmcode")' App/Sources/Backend/MachO/ExecutableReservation.c; then
+  ok "the template reserves __TEXT,__dmcode for the game's code"
+else
+  bad "nothing reserves a section inside __TEXT for the game's code"
+fi
+if grep -q '__dmcode' Scripts/macho-poc/main.swift; then
+  ok "the proof-of-concept tool writes into the reserved section"
+else
+  bad "machopoc does not use the reserved section"
+fi
+if grep -q 'ITMS-90999' .github/workflows/build.yml; then
+  ok "CI names the rule the executable segment count is checked against"
+else
+  bad "CI does not record why one executable segment is required"
+fi
+
+echo
+echo "A game module must be readable, and its build ID recorded"
+# Upstream keys every per-game patch on a module build ID, so a build that cannot read
+# one cannot say whether a patch exists for this dump. The reader follows nso.py's rules
+# rather than this project's own idea of the format.
+for name in buildID headerBytes maxLZ4Ratio zstdFlag; do
+  if grep -q "$name" App/Sources/Backend/Package/NSO.swift; then
+    ok "NSO defines $name"
+  else
+    bad "NSO does not define $name"
+  fi
+done
+if grep -q 'func readHeader' App/Sources/Backend/Package/NSO.swift; then
+  ok "a module's header can be read without holding the whole file"
+else
+  bad "nothing reads just an NSO header"
+fi
+if grep -q 'NSO.readHeader' App/Sources/Backend/Package/ExeFSExtractor.swift; then
+  ok "the ExeFS extractor reads the main module's build ID"
+else
+  bad "extraction does not read the module's build ID"
+fi
+if grep -q 'onGameFacts' App/Sources/Backend/BuildPipeline.swift; then
+  ok "the build ID reaches the library through the facts callback"
+else
+  bad "nothing carries the module build ID out of the extract stage"
+fi
+
+echo
+echo "The steps after extraction must not claim an output they do not produce"
 # Stage 7's extraction half is upstream's per-engine scanners and its translator is
 # a committed native binary an iOS app cannot run; stage 9 needs a linker that runs
 # on the phone. Both stay blocked with a note that says so, and neither may report

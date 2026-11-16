@@ -23,23 +23,23 @@ Steps 1–4 are done; step 5 is the one that decides the product.
    validates the result. Both are unit-tested, and CI runs them on the executable
    the same job built.
 3. ~~Put a known byte sequence into a section, plus a second segment with `__img`.~~
-   CI writes `__DMPOCT,__dmpocx0` (`53 57 46 4F 52 47 45`, "SWFORGE"),
-   `__DMPOCT,__dmpocx1` and `__DMPOCW,__img`, then reads the result back with
-   Apple's `otool` so the proof does not rest on this project's own parser.
+   CI writes `53 57 46 4F 52 47 45` ("SWFORGE") into `__TEXT,__dmcode` — a section
+   `ExecutableReservation.c` reserves at link time — and reads it back with Apple's
+   `otool` so the proof does not rest on this project's own parser.
 4. ~~Validate the rewritten executable.~~ Done, with `otool` and `codesign` as well
-   as `MachO.validate`.
+   as `MachO.validate`, plus a count of how many segments may execute.
 5. **Open.** Sideload `SwitchForge-machotest.ipa`, confirm the app launches, and
    confirm `getsectiondata` returns exactly those bytes. Settings › Executable runs
    that check on the device and reports what it found.
-6. **The naming question, which the writer has already answered one way.**
-   Upstream's `loader.c` looks up `__TEXT,__dm<name>x0`. But a section's `segname`
-   must be the name of the segment that holds it, so a section appended at the end
-   of the file cannot live under `__TEXT` without extending `__TEXT`'s file range
-   over every segment after it. The writer therefore gives the game's code its own
-   executable segment. Since SwitchForge builds its own host from vendored sources,
-   the host's lookup is changed to that segment's name. The alternative — a
-   placeholder region reserved inside `__TEXT` when the template is built — costs a
-   template as large as the reservation, for every game. Both are described in
+6. ~~The naming question, which the writer has already answered one way.~~ Answered,
+   and the answer changed. Upstream's `loader.c` looks up `__TEXT,__dm<name>x0`, and a
+   section's `segname` must be the segment that holds it — so the game's code has to
+   live under `__TEXT`. The writer used to give it a segment of its own instead and
+   change the host's lookup, but `codesign --verify --strict` refused that twice, and
+   `loader.c` says why: Apple allows an executable one segment with execute permission
+   (ITMS-90999). It now reserves `__TEXT,__dmcode` at link time and writes into it,
+   which adds no load command and keeps the one executable segment. The cost is a
+   template as large as the reservation, once. Both routes are described in
    [executable-generation.md](executable-generation.md).
 
 Only after step 5 passes is it worth doing any of the rest.

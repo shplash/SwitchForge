@@ -312,7 +312,14 @@ enum GameDataArchive {
                     throw Error.cancelled(done, tree.fileCount)
                 }
                 let source = filesRoot.appendingPathComponent(node.path)
-                let record = try copy(file: node.file, from: source, into: handle)
+                let record = try copy(
+                    file: node.file,
+                    from: source,
+                    into: handle,
+                    done: done,
+                    of: tree.fileCount,
+                    isCancelled: isCancelled
+                )
                 dataOffsets.append(offset)
                 offset += UInt64(record.bytes)
                 written.append(record)
@@ -364,7 +371,7 @@ enum GameDataArchive {
             //    the extraction is held to, and the only thing that proves the image
             //    holds what its index says.
             let image = try openImage(at: part)
-            let verified = try verify(image: image, expecting: written)
+            let verified = try verify(image: image, expecting: written, isCancelled: isCancelled)
             steps.append(Step(
                 title: "Image verified",
                 detail: "every one of the \(written.count) file(s) was read back out of the image in "
@@ -438,6 +445,14 @@ enum GameDataArchive {
                 alreadyComplete: false,
                 steps: steps
             )
+        } catch let error as Error {
+            try? handle.close()
+            // A stopped run leaves no staging folder behind. The image writer does not
+            // resume, so a partial copy is only dead weight — for a large game, tens of
+            // gigabytes of it. Any image a previous run published is in a different
+            // folder and is untouched.
+            if case .cancelled = error { try? manager.removeItem(at: staging) }
+            throw error
         } catch {
             try? handle.close()
             throw error
@@ -446,10 +461,18 @@ enum GameDataArchive {
 
     /// Streams one file into the image, hashing it as it goes, and refuses it if the
     /// bytes on disk are not the bytes the extraction manifest promised.
+    ///
+    /// `isCancelled` is asked between pieces, not only between files: a game's single
+    /// largest file can be gigabytes, so a checkpoint at the file boundary would leave
+    /// a stop unobserved for minutes. The count of files already finished is carried in
+    /// so the refusal says how far the image got.
     private static func copy(
         file: RomFSExtractor.File,
         from source: URL,
-        into image: FileHandle
+        into image: FileHandle,
+        done: Int,
+        of total: Int,
+        isCancelled: () -> Bool
     ) throws -> RomFSExtractor.File {
         guard FileManager.default.fileExists(atPath: source.path) else {
             throw Error.sourceMissing(file.path)
@@ -460,27 +483,32 @@ enum GameDataArchive {
         defer { try? input.close() }
 
         var hasher = SHA256()
-        var total = 0
+        var written = 0
         do {
             while true {
+                if isCancelled() { throw Error.cancelled(done, total) }
                 let piece = try input.read(upToCount: chunkSize) ?? Data()
                 if piece.isEmpty { break }
                 hasher.update(data: piece)
                 try image.write(contentsOf: piece)
-                total += piece.count
+                written += piece.count
             }
+        } catch let error as Error {
+            // A stop is not a write failure, and saying so would send the user looking
+            // for a damaged file.
+            throw error
         } catch {
             throw Error.writeFailed(file.path, error.localizedDescription)
         }
 
-        guard total == file.bytes else {
-            throw Error.sourceChanged(path: file.path, expectedBytes: file.bytes, foundBytes: total)
+        guard written == file.bytes else {
+            throw Error.sourceChanged(path: file.path, expectedBytes: file.bytes, foundBytes: written)
         }
         let hash = hasher.finalize().map { String(format: "%02x", $0) }.joined()
         guard hash == file.sha256 else {
             throw Error.sourceHashMismatch(path: file.path, expected: file.sha256, found: hash)
         }
-        return RomFSExtractor.File(path: file.path, bytes: total, sha256: hash)
+        return RomFSExtractor.File(path: file.path, bytes: written, sha256: hash)
     }
 
     /// Whether the extracted folder is still the one the published image was made
@@ -907,7 +935,15 @@ enum GameDataArchive {
 
     /// Reads every file out of an open image and compares it with the hashes it must
     /// have.
-    private static func verify(image: Image, expecting files: [RomFSExtractor.File]) throws -> Int64 {
+    ///
+    /// `isCancelled` is asked between files **and between pieces**, because reading a
+    /// multi-gigabyte file back takes minutes on its own and a stop that only landed at
+    /// the file boundary would leave the user waiting for it.
+    private static func verify(
+        image: Image,
+        expecting files: [RomFSExtractor.File],
+        isCancelled: () -> Bool = { false }
+    ) throws -> Int64 {
         var expected: [String: RomFSExtractor.File] = [:]
         expected.reserveCapacity(files.count)
         for file in files { expected[file.path] = file }
@@ -915,12 +951,14 @@ enum GameDataArchive {
         var total: Int64 = 0
         var seen = 0
         for entry in image.entries where !entry.isDirectory {
+            if isCancelled() { throw Error.cancelled(seen, files.count) }
             guard let record = expected[entry.path] else {
                 throw Error.archiveInvalid("the image holds \(entry.path), which the manifest does not describe")
             }
             var hasher = SHA256()
             var read: UInt64 = 0
             try image.stream(entry) { piece in
+                if isCancelled() { throw Error.cancelled(seen, files.count) }
                 hasher.update(data: piece)
                 read += UInt64(piece.count)
             }

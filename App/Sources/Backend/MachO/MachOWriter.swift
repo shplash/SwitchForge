@@ -435,6 +435,197 @@ enum MachOWriter {
         )
     }
 
+    // MARK: - Writing into a reserved section
+
+    /// Where a written-in-place section ended up.
+    struct Written {
+        var segment: String
+        var section: String
+        var fileOffset: UInt64
+        var address: UInt64
+        /// How many bytes the section reserves, which is the most `write` can place.
+        var capacity: UInt64
+        var bytesWritten: Int
+        var removedCodeSignature: Bool
+    }
+
+    enum WriteFailure: LocalizedError {
+        case noSuchSection(segment: String, section: String)
+        case sectionHasNoFileContent(String)
+        case doesNotFit(section: String, wanted: Int, capacity: UInt64)
+        case readBackMismatch(section: String)
+        /// `LC_CODE_SIGNATURE` was still in the result after the rewrite. A stale blob
+        /// describes pages that have just changed, so it has to go before anyone signs
+        /// the bundle again.
+        case staleCodeSignature(section: String)
+
+        var errorDescription: String? {
+            switch self {
+            case .noSuchSection(let segment, let section):
+                return "This executable has no \(segment),\(section) section. The template must reserve it at "
+                    + "link time, because a section cannot be created after linking without adding a load "
+                    + "command — and the whole point of this route is that it adds none."
+            case .sectionHasNoFileContent(let name):
+                return "The section \(name) is zero-filled, so it has no bytes in the file to write over."
+            case .doesNotFit(let section, let wanted, let capacity):
+                return "\(wanted) byte(s) do not fit \(section), which reserves \(capacity). The template's "
+                    + "reservation is bigger than the section it was linked with."
+            case .readBackMismatch(let section):
+                return "The bytes written into \(section) are not the bytes read back, so the file is not what "
+                    + "was intended."
+            case .staleCodeSignature(let section):
+                return "The rewrite of \(section) left LC_CODE_SIGNATURE in the load commands. A signature that "
+                    + "describes pages which have just changed would be handed to whoever signs the bundle next."
+            }
+        }
+    }
+
+    /// Writes `bytes` into a section that already exists, changing **no load command** and
+    /// moving nothing.
+    ///
+    /// **Why this route and not `append`.** `loader.c` records Apple's rule in its own
+    /// words: "Apple allows an executable only one segment with execute permission
+    /// (ITMS-90999)". `append` adds a second executable segment for the game's code, which
+    /// is what that rule forbids — and `codesign --verify --strict` refused the result
+    /// twice, for reasons that were never established. This writes into space the linker
+    /// already reserved inside `__TEXT` (`ExecutableReservation.c`), so the executable
+    /// keeps the one executable segment it started with.
+    ///
+    /// The one load command that does change is `LC_CODE_SIGNATURE`, which is **removed**:
+    /// the pages it described have just been overwritten, and the sideloader signs the
+    /// bundle afterwards. Removing it is what `append` does too, for the same reason.
+    static func write(
+        _ bytes: [UInt8],
+        toSectionIn segmentName: String,
+        section sectionName: String,
+        of executable: [UInt8],
+        fileLength: UInt64? = nil
+    ) throws -> (bytes: [UInt8], written: Written, image: MachO.Image) {
+        let length = fileLength ?? UInt64(executable.count)
+        let image = try MachO.parse(executable, fileLength: length)
+        try MachO.validate(image, fileLength: length)
+
+        guard let section = image.section(segmentName, sectionName) else {
+            throw WriteFailure.noSuchSection(segment: segmentName, section: sectionName)
+        }
+        guard !section.isZeroFill, section.size > 0 else {
+            throw WriteFailure.sectionHasNoFileContent("\(segmentName),\(sectionName)")
+        }
+        guard UInt64(bytes.count) <= section.size else {
+            throw WriteFailure.doesNotFit(
+                section: "\(segmentName),\(sectionName)",
+                wanted: bytes.count,
+                capacity: section.size
+            )
+        }
+
+        // 1. Take the stale signature off by truncating where it began, exactly as
+        //    `append` does, and shorten `__LINKEDIT`'s file size to match so the result
+        //    still describes a file that exists.
+        var keptLength = length
+        var removedSignature = false
+        var linkeditFileSize: UInt64?
+        if let signature = image.codeSignature, signature.dataSize > 0 {
+            guard signature.dataOffset > 0, signature.dataOffset <= length else {
+                throw Failure.signatureBeforeLinkedit(
+                    dataOffset: signature.dataOffset,
+                    linkeditStart: image.segments.first { $0.name == "__LINKEDIT" }?.fileOffset ?? 0
+                )
+            }
+            if let linkedit = image.segments.first(where: { $0.name == "__LINKEDIT" }) {
+                guard signature.dataOffset >= linkedit.fileOffset else {
+                    throw Failure.signatureBeforeLinkedit(
+                        dataOffset: signature.dataOffset, linkeditStart: linkedit.fileOffset
+                    )
+                }
+                if linkedit.fileEnd > signature.dataOffset {
+                    linkeditFileSize = signature.dataOffset - linkedit.fileOffset
+                }
+            }
+            for candidate in image.sections where !candidate.isZeroFill && candidate.size > 0 {
+                guard candidate.fileEnd <= signature.dataOffset else {
+                    throw Failure.signatureBeforeContent(
+                        dataOffset: signature.dataOffset,
+                        section: candidate.name,
+                        sectionEnd: candidate.fileEnd
+                    )
+                }
+            }
+            keptLength = min(signature.dataOffset, UInt64(executable.count))
+            removedSignature = true
+        }
+        var output = Array(executable.prefix(Int(keptLength)))
+
+        // 2. The reserved bytes go in, in place. Nothing else moves.
+        guard let firstContent = image.firstContentOffset, image.commandEnd <= firstContent else {
+            throw Failure.noContentInImage
+        }
+        let start = Int(section.offset)
+        guard start + bytes.count <= output.count else {
+            throw WriteFailure.doesNotFit(
+                section: "\(segmentName),\(sectionName)", wanted: bytes.count, capacity: section.size
+            )
+        }
+        if !bytes.isEmpty {
+            output.replaceSubrange(start..<(start + bytes.count), with: bytes)
+        }
+
+        // 3. The load commands, with `LC_CODE_SIGNATURE` gone and `__LINKEDIT` sized to
+        //    the file that is actually there. Everything else is copied byte for byte:
+        //    no offset moves, so nothing that points into `__LINKEDIT` needs patching.
+        let keptCommands = image.commands.filter { $0.command != MachO.codeSignatureCommand }
+        var commands: [UInt8] = []
+        commands.reserveCapacity(Int(image.sizeofcmds))
+        for command in keptCommands {
+            var record = Array(executable[command.offset..<(command.offset + Int(command.size))])
+            if command.command == MachO.segmentCommand,
+               name(in: record, at: 0x08) == "__LINKEDIT" {
+                if let shrunk = linkeditFileSize { writeU64(&record, 0x30, shrunk) }
+            }
+            commands.append(contentsOf: record)
+        }
+        writeU32(&output, 0x10, UInt32(keptCommands.count))
+        writeU32(&output, 0x14, UInt32(commands.count))
+        // The room the removed command left, zeroed the way `append` zeroes it, so a
+        // reader cannot mistake stale bytes for a load command.
+        let commandEnd = MachO.headerSize + commands.count
+        if commandEnd < Int(firstContent) {
+            for index in commandEnd..<Int(firstContent) { output[index] = 0 }
+        }
+        for (index, byte) in commands.enumerated() { output[MachO.headerSize + index] = byte }
+
+        // 4. Check the result rather than trust it.
+        let result = try MachO.parse(output, fileLength: UInt64(output.count))
+        try MachO.validate(result, fileLength: UInt64(output.count))
+        guard let placed = result.section(segmentName, sectionName) else {
+            throw WriteFailure.noSuchSection(segment: segmentName, section: sectionName)
+        }
+        let at = Int(placed.offset)
+        guard at + bytes.count <= output.count,
+              Array(output[at..<(at + bytes.count)]) == bytes else {
+            throw WriteFailure.readBackMismatch(section: "\(segmentName),\(sectionName)")
+        }
+        // The command that described the old signature must be gone. A stale one would
+        // hand whoever signs the result a blob describing pages that have changed.
+        guard result.codeSignature == nil else {
+            throw WriteFailure.staleCodeSignature(section: "\(segmentName),\(sectionName)")
+        }
+
+        return (
+            output,
+            Written(
+                segment: segmentName,
+                section: sectionName,
+                fileOffset: placed.offset,
+                address: placed.address,
+                capacity: section.size,
+                bytesWritten: bytes.count,
+                removedCodeSignature: removedSignature
+            ),
+            result
+        )
+    }
+
     // MARK: - Arithmetic
 
     /// Adds `delta` to every load-command field that is a file offset into

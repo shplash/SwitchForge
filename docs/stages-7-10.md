@@ -410,12 +410,23 @@ the compiler; it is the MSL.
 
 ## 5. Stage 9: linking
 
-`MachOWriter` appends Mach-O segments to an executable that is already linked, and moves
-`__LINKEDIT` last in the file so that `codesign` grows it over the appended segments
-instead of producing a bundle that fails strict validation. **CI proves this on the real
-executable that same job built**, then reads the result with Apple's own `otool` and
-`codesign` — a tool this project did not write. That is the strongest evidence in this
-document for any stage from 7 to 10.
+`MachOWriter` writes the game's bytes into `__TEXT,__dmcode`, a section the linker
+reserves at build time (`App/Sources/Backend/MachO/ExecutableReservation.c`), on an
+executable that is already linked. **It adds no load command and moves no byte**, so
+the executable keeps the one segment with execute permission Apple allows, and the
+only command that changes is `LC_CODE_SIGNATURE`, which is removed because the pages
+it described have just been overwritten. **CI proves this on the real executable that
+same job built**, then reads the result with Apple's own `otool` and `codesign` — tools
+this project did not write. That is the strongest evidence in this document for any
+stage from 7 to 10.
+
+An earlier version of this section described appending a second executable segment and
+moving `__LINKEDIT` to keep it last. That route was measured and abandoned:
+`codesign --verify --strict` refused the signed result twice — once with a virtual gap
+above `__LINKEDIT`, once with the ranges packed tight — and neither explanation the
+project offered survived. **The cause of that refusal was never established**, and this
+document does not offer a third one. The in-place route removes the shape rather than
+explaining the failure.
 
 What is missing is the step before it: turning the rewritten modules into objects needs
 `clang` and `ld64.lld`. Two ways forward, neither started:
@@ -424,14 +435,17 @@ What is missing is the step before it: turning the rewritten modules into object
   possible but it is a large piece of software and it is not the only thing needed.
 - **A fixed host executable, prepared at build time.** The host's own code is known when
   the app is built, so the only thing that has to be produced on the phone is the game's
-  modules — which `MachOWriter` can already append as sections. This is the smaller
-  problem, and it is the one worth trying first.
+  bytes — which `MachOWriter` can already write into the reserved section. This is the
+  smaller problem, and it is the one worth trying first.
 
-**What is proven and what is not.** Proven, in CI: appending a segment to a real arm64
-executable, keeping every original segment, removing the stale `LC_CODE_SIGNATURE`, and
-re-signing and passing `codesign --verify --deep --strict`. Not proven: that iOS **loads**
-such a bundle, and that `getsectiondata` returns the appended bytes at run time. The
-`SwitchForge-machotest.ipa` that would answer both has been built and **never sideloaded**.
+**What is proven and what is not.** Proven, in CI, on build 109 (job `133456897192`):
+the rewrite leaves 5 segments and 46 load commands unchanged, exactly one segment may
+execute and it is `__TEXT`, the marker `53 57 46 4F 52 47 45` is at the offset `otool`
+reports for `__dmcode`, and `codesign --verify --deep --strict` returns `valid on disk`
+and `satisfies its Designated Requirement`. Not proven: that iOS **loads** such a
+bundle, and that `getsectiondata` returns the bytes at run time. The
+`SwitchForge-machotest.ipa` that would answer both is built by that job and **never
+sideloaded**.
 
 ---
 

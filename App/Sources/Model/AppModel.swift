@@ -319,7 +319,16 @@ final class AppModel: ObservableObject {
             keySummary: keySummary,
             kind: kind,
             jobID: jobID,
-            cancellation: cancellation
+            cancellation: cancellation,
+            // The title ID and the module's build ID are only knowable by decrypting the
+            // game's own bytes, so they are recorded when a stage reads them — not at
+            // import, and never from the `[0100…]` tag in a file name or from the
+            // `[v0]` in it, which are text somebody typed.
+            onGameFacts: { [weak self] facts in
+                Task { @MainActor [weak self] in
+                    self?.record(facts, forGameID: game.id)
+                }
+            }
         )
 
         let stages = builds.first { $0.id == jobID }?.stages ?? []
@@ -500,20 +509,69 @@ final class AppModel: ObservableObject {
                 + (stage.note.map { " — \($0)" } ?? ""))
         }
 
-        let events = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
-        var lines: [String] = ["SwitchForge diagnostics", "======================", ""]
-        lines.append(contentsOf: header)
-        lines.append("")
-        lines.append("--- events ---")
-        lines.append(events.isEmpty ? "(no events were recorded)" : events)
-        lines.append("")
-        lines.append("--- summary ---")
-        lines.append(contentsOf: footer)
+        // The events are copied in, not loaded.
+        //
+        // This used to read the whole log into a `String` and then join it into an
+        // array of lines, which briefly held the log three times over: the file's
+        // bytes, the decoded string, and the joined copy. The log is bounded at 64 MiB
+        // (`Diagnostics.maxFileBytes`), and tripling that on a phone next to a running
+        // build is exactly the sort of allocation jetsam kills. The events file is
+        // streamed into the report in 1 MiB pieces instead, so peak memory is one chunk
+        // whatever the log's size.
+        let eventsURL = url.deletingLastPathComponent()
+            .appendingPathComponent(url.lastPathComponent + ".events")
+        let manager = FileManager.default
+        let hadEvents = manager.fileExists(atPath: url.path)
+
+        var head: [String] = ["SwitchForge diagnostics", "======================", ""]
+        head.append(contentsOf: header)
+        head.append("")
+        head.append("--- events ---")
+
+        var tail: [String] = [""]
+        tail.append("--- summary ---")
+        tail.append(contentsOf: footer)
 
         do {
-            try lines.joined(separator: "\n").write(to: url, atomically: true, encoding: .utf8)
+            if hadEvents {
+                // Move the raw log aside so the report can be written over its path
+                // while its content is still readable.
+                try? manager.removeItem(at: eventsURL)
+                try manager.moveItem(at: url, to: eventsURL)
+            }
+
+            guard manager.createFile(atPath: url.path, contents: nil) else {
+                throw CocoaError(.fileWriteUnknown)
+            }
+            let out = try FileHandle(forWritingTo: url)
+            defer { try? out.close() }
+
+            try out.write(contentsOf: Data((head.joined(separator: "\n") + "\n").utf8))
+            if hadEvents, let source = try? FileHandle(forReadingFrom: eventsURL) {
+                defer { try? source.close() }
+                // The last byte decides whether the summary would run into the final
+                // event line. Seeking to the end would answer a different question.
+                var lastByte: UInt8?
+                while let chunk = try source.read(upToCount: Diagnostics.copyChunkSize), !chunk.isEmpty {
+                    try out.write(contentsOf: chunk)
+                    lastByte = chunk.last
+                }
+                if let lastByte, lastByte != 0x0A {
+                    try out.write(contentsOf: Data("\n".utf8))
+                }
+            } else {
+                try out.write(contentsOf: Data("(no events were recorded)\n".utf8))
+            }
+            try out.write(contentsOf: Data((tail.joined(separator: "\n") + "\n").utf8))
+            try? out.close()
+            try? manager.removeItem(at: eventsURL)
         } catch {
-            // A log that cannot be finished must not fail the build it describes.
+            // A log that cannot be finished must not fail the build it describes. If the
+            // report could not be written, the raw log is put back so the evidence is
+            // still there.
+            if hadEvents, !manager.fileExists(atPath: url.path) {
+                try? manager.moveItem(at: eventsURL, to: url)
+            }
             lastError = "The detailed log could not be finished: \(error.localizedDescription)"
         }
     }
@@ -560,10 +618,57 @@ final class AppModel: ObservableObject {
         saveBuilds()
     }
 
-    /// Build history is a convenience, not an archive: the last 20 jobs are
-    /// kept so the app does not grow without limit on a phone.
+    /// Records what a stage read out of the game's own bytes.
+    ///
+    /// Only ever called with values that came from a header or a module. Each is saved
+    /// immediately, so the library shows it after a relaunch rather than only until the
+    /// app is closed.
+    private func record(_ facts: BuildPipeline.GameFacts, forGameID gameID: UUID) {
+        guard let index = games.firstIndex(where: { $0.id == gameID }) else { return }
+        var changed = false
+        if let titleID = facts.titleID, !titleID.isEmpty, games[index].titleID != titleID {
+            games[index].titleID = titleID
+            changed = true
+        }
+        if let buildID = facts.moduleBuildID, !buildID.isEmpty, games[index].buildID != buildID {
+            games[index].buildID = buildID
+            changed = true
+        }
+        guard changed else { return }
+        saveGames()
+    }
+
+    /// Build history is a convenience, not an archive: the last 20 jobs are kept so the
+    /// app does not grow without limit on a phone.
+    ///
+    /// **The folders go with the records.** Trimming this array used to leave
+    /// `Builds/<uuid>/` behind, so a phone kept every extraction and every game-data
+    /// image of every build it had ever run — tens of gigabytes for a handful of games —
+    /// while the screen said only twenty builds were kept.
+    ///
+    /// `BuildPruner` decides which records go, and it never names the active one. Only
+    /// those folders are removed, only when they are a direct child of `Builds`, and off
+    /// the main actor because a folder can hold gigabytes.
     private func pruneBuilds() {
-        if builds.count > 20 { builds = Array(builds.prefix(20)) }
+        let dropped = BuildPruner.dropped(fromNewestFirst: builds.map { $0.id }, active: activeJobID)
+        if !dropped.isEmpty {
+            builds = Array(builds.prefix(BuildPruner.keep))
+
+            let buildsRoot = layout.builds.standardizedFileURL
+            let folders = dropped.map {
+                buildsRoot.appendingPathComponent($0.uuidString, isDirectory: true)
+            }
+            Task.detached(priority: .utility) {
+                for folder in folders {
+                    // A path that is not a direct child of `Builds` is left alone rather
+                    // than followed, so a damaged record cannot become a delete
+                    // somewhere else.
+                    let target = folder.standardizedFileURL
+                    guard target.deletingLastPathComponent().path == buildsRoot.path else { continue }
+                    try? FileManager.default.removeItem(at: target)
+                }
+            }
+        }
         saveBuilds()
     }
 

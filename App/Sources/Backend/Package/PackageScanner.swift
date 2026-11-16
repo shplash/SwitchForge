@@ -100,12 +100,37 @@ struct PackageScan {
 
     /// Which key names the decrypted headers say are needed, and whether the
     /// key set has them. Names only: no value is ever compared or printed.
+    ///
+    /// **The two kinds of NCA need different keys, and only one was being checked.**
+    /// An NCA without a rights ID is decrypted with a key area key: entries 0+1 for
+    /// AES-XTS or entry 2 for AES-CTR, under `key_area_key_<area>_<rev>`. An NCA
+    /// **with** a rights ID does not read the key area for its section key at all —
+    /// its section key is the title key from the ticket, and the ticket holds that key
+    /// encrypted with `titlekek_<rev>`. So checking only `key_area_key_*` on a retail
+    /// rights-ID NCA reported a healthy key file while the title key could not be
+    /// derived, and the build then failed later for a reason that looked like a bad
+    /// dump.
     func missingKeys(in keys: KeySet) -> [String] {
         var missing = Set<String>()
         for nca in ncas {
             guard let h = nca.header else { continue }
-            let areaName = ["application", "ocean", "system"][min(Int(h.keyAreaEncryptionKeyIndex), 2)]
-            if !h.hasRightsId {
+            if h.hasRightsId {
+                // The revision hactool uses is the NCA's own crypto revision. This
+                // project also tries the ticket's revision as a second candidate,
+                // because the two are not required to agree — but the NCA's is the one
+                // that has to be present for the common case, so it is what is reported.
+                if !keys.hasTitlekek(revision: h.masterKeyRevision) {
+                    missing.insert(String(format: "titlekek_%02x", h.masterKeyRevision))
+                }
+                // Without a ticket nothing can turn that key into this title's key.
+                // Reported as the input it is rather than as a key name, the way the
+                // extractors already do.
+                if ticketFiles.isEmpty {
+                    let rights = h.rightsId.map { String(format: "%02x", $0) }.joined()
+                    missing.insert("a ticket carrying rights ID \(rights)")
+                }
+            } else {
+                let areaName = ["application", "ocean", "system"][min(Int(h.keyAreaEncryptionKeyIndex), 2)]
                 let name = String(format: "key_area_key_%@_%02x", areaName, h.masterKeyRevision)
                 if !keys.hasKeyAreaKey(area: Int(h.keyAreaEncryptionKeyIndex), revision: h.masterKeyRevision) {
                     missing.insert(name)

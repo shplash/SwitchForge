@@ -86,6 +86,9 @@ struct IVFC {
         case masterHashMismatch
         case levelMismatch(level: Int, block: Int, blocks: Int, offset: UInt64)
         case romfsOffsetOutsideSection(UInt64, UInt64)
+        /// The build was stopped. Its own case so a stop is never reported as a damaged
+        /// section: nothing has been written at this point.
+        case cancelled
 
         var errorDescription: String? {
             switch self {
@@ -116,6 +119,8 @@ struct IVFC {
             case .romfsOffsetOutsideSection(let offset, let sectionLength):
                 return "The IVFC says the RomFS starts at 0x\(String(offset, radix: 16)) but the section is "
                     + "\(sectionLength) bytes."
+            case .cancelled:
+                return "The build was stopped while the section was being verified, so nothing was extracted."
             }
         }
     }
@@ -222,7 +227,17 @@ struct IVFC {
     /// `through` limits how many levels are checked. One level is the master hash
     /// alone, which is the cheap test that decides whether a section key is right;
     /// all six is the full proof, which walks the whole section once.
-    static func verify(section: SectionReader, header: IVFC, through levelCount: Int = maxLevels) throws -> [LevelReport] {
+    /// `isCancelled` is asked between data blocks, which is where a stop is cheap: the
+    /// full walk hashes the whole section one block at a time, so on a 15 GB game this
+    /// loop can run for minutes and a stop that only arrived between files would leave
+    /// the user waiting for it. A locked flag read is negligible next to hashing a
+    /// block, so asking every block costs nothing measurable.
+    static func verify(
+        section: SectionReader,
+        header: IVFC,
+        through levelCount: Int = maxLevels,
+        isCancelled: () -> Bool = { false }
+    ) throws -> [LevelReport] {
         guard header.romfsOffset < section.sectionLength else {
             throw Error.romfsOffsetOutsideSection(header.romfsOffset, section.sectionLength)
         }
@@ -299,6 +314,7 @@ struct IVFC {
             ])
 
             for block in 0..<blocks {
+                if isCancelled() { throw Error.cancelled }
                 let dataOffset = UInt64(block) * blockSize
                 let remaining = level.hashDataSize - dataOffset
                 let readSize = Int(min(blockSize, remaining))

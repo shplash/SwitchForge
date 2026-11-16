@@ -125,6 +125,21 @@ struct KeySet {
         keyAreaKey(area: area, revision: revision) != nil
     }
 
+    /// The `titlekek_<rev>` that decrypts a ticket's title key.
+    ///
+    /// **A rights-ID NCA needs this and nothing from the key area.** Its section key
+    /// is the ticket's title key, and the ticket stores that key encrypted with the
+    /// title key encryption key for its revision — hactool's `titlekek` array, indexed
+    /// by the NCA's crypto revision. Checking `key_area_key_*` for such an NCA reports
+    /// a healthy key file while the title key cannot be derived at all.
+    func titlekek(revision: Int) -> [UInt8]? {
+        keys[String(format: "titlekek_%02x", revision)]
+    }
+
+    func hasTitlekek(revision: Int) -> Bool {
+        titlekek(revision: revision) != nil
+    }
+
     /// The highest master key revision the file holds, as `0xNN`.
     var highestMasterKeyRevision: Int? {
         keys.keys.compactMap { name -> Int? in

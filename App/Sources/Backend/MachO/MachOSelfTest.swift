@@ -1,34 +1,36 @@
 import Foundation
 import Darwin
 
-/// Checks, on the device, whether the executable this app is running was rewritten
-/// with a section appended to it — and whether `getsectiondata` returns that
-/// section's bytes.
+/// Checks, on the device, whether the executable this app is running was rewritten —
+/// and whether `getsectiondata` returns the bytes that were written into it.
 ///
 /// This is the device half of the experiment `docs/executable-generation.md`
 /// describes. It answers two questions that no amount of parsing on a Mac can:
 ///
-/// 1. does iOS accept a bundle whose executable's load commands were written after
-///    linking, and launch it?
-/// 2. does `getsectiondata` find a section that a patcher added?
+/// 1. does iOS accept a bundle whose `__TEXT` bytes were changed after linking, and
+///    launch it?
+/// 2. does `getsectiondata` find those bytes through the `(segment, section)` pair?
 ///
 /// CI produces a second IPA, `SwitchForge-machotest.ipa`, by running `MachOWriter`
-/// over this app's own executable and adding `__DMPOCT,__dmpocx0` with the marker
-/// `SWFORGE` in it. The ordinary IPA has no such section, and this reports that
-/// plainly rather than treating it as a failure.
+/// over this app's own executable and writing the marker `SWFORGE` into
+/// `__TEXT,__dmcode` — a section `ExecutableReservation.c` reserves at link time.
+///
+/// **The section is in every build, including the ordinary one**, which is the point:
+/// it is empty space the linker reserved, and writing into it adds no load command.
+/// So the section's presence proves nothing on its own. What marks a rewritten build
+/// is the marker's bytes, and that is what `isRewritten` reports.
 ///
 /// Nothing here executes the section's bytes. The marker is text, not machine code.
 enum MachOSelfTest {
 
-    /// The bytes CI writes into the section, and the names it writes it under.
+    /// The bytes CI writes into the section, and where it writes them.
     static let marker = Array("SWFORGE".utf8)
-    static let segmentName = "__DMPOCT"
-    static let sectionName = "__dmpocx0"
+    static let segmentName = "__TEXT"
+    static let sectionName = "__dmcode"
 
     struct Report {
         var sectionInFile: Bool
         var sectionInMemory: Bool
-        /// True only when both copies exist and both hold the marker exactly.
         var markerMatches: Bool
         var fileOffset: UInt64?
         var memoryAddress: UInt64?
@@ -37,7 +39,9 @@ enum MachOSelfTest {
         var memoryBytes: [UInt8]?
         var note: String
 
-        var isRewritten: Bool { sectionInFile || sectionInMemory }
+        /// Whether this build's executable carries the marker, which only the
+        /// machotest build does. The section itself is reserved in every build.
+        var isRewritten: Bool { fileBytes == MachOSelfTest.marker }
     }
 
     /// Reads the running executable and asks the runtime for the same section.
@@ -131,9 +135,9 @@ enum MachOSelfTest {
         report.markerMatches = report.fileBytes == marker && report.memoryBytes == marker
 
         if !report.isRewritten {
-            report.note += " This build's executable has no \(segmentName),\(sectionName) section. "
-                + "That is expected for the ordinary IPA: the rewrite is only applied to "
-                + "the separate machotest build."
+            report.note += " This build's executable has the reserved \(segmentName),\(sectionName) "
+                + "section but no marker in it. That is the ordinary IPA: the section is empty space "
+                + "the linker reserved, and only the separate machotest build has bytes written into it."
         } else if report.markerMatches {
             report.note += " The rewritten executable launched and getsectiondata returned the "
                 + "exact bytes the patcher wrote."
@@ -141,7 +145,7 @@ enum MachOSelfTest {
             report.note += " The section is mapped but its bytes are not the marker, which means "
                 + "the file and the loaded image disagree."
         } else {
-            report.note += " The section is in the file but not in the loaded image."
+            report.note += " The marker is in the file but the section is not in the loaded image."
         }
         return report
     }

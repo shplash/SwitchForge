@@ -35,11 +35,13 @@ unit-tested and CI-tested says nothing about whether a game has been through it.
 | Read a game-data image at run time | **In source, unit-tested** (the reader only) | upstream `romfs_image.py`, `romfs_image.h` | no | n/a |
 | Merge a game update (BKTR) | Not built | — | — | — |
 | Read an XCI game card image | Not built | — | — | — |
+| Read a game module (NSO): its segments, hashes and build ID | **In source, unit-tested** | upstream `dm/tools/nso.py`; Atmosphère `ldr_process_creation.cpp` | no | no |
 | Rewrite modules | Not built | — | — | — |
 | Split and translate shaders | Half built: reading a split package and packing `b-<V>.img` are **in source, unit-tested**; the splitter and the translator are not | upstream `shader_split.py`, `dmsh_build.py`, `shader_lib.py`; see [stages-7-10.md](stages-7-10.md) | partly | no |
 | Compile MSL on device | **In source** (self-test program) | — | yes | n/a |
 | Parse and validate a Mach-O | **In source, unit-tested** | Apple `loader.h`, upstream `loader.c` | n/a | n/a |
 | Append a segment and rewrite load commands | **In source, unit-tested**, and run on a real executable in CI | Apple `loader.h`, `otool` | no | n/a |
+| Write into a section reserved inside `__TEXT` | **In source, unit-tested**; the route that replaces the append above | upstream `loader.c` (ITMS-90999), `gen_embed.py` | no | n/a |
 | `getsectiondata` finds an appended section | Built, on a separate test IPA | upstream `loader.c` | **no — needs one sideloaded run** | n/a |
 | Generate the app executable | Designed, not built | upstream `loader.c`, `gen_embed.py` | — | — |
 | Write `romfs.id`, the host's identity file | **In source, unit-tested** | upstream `dm/host/romfs_identity.h` | no | n/a |
@@ -79,15 +81,32 @@ reader rather than only this project's own.
 
 ### ExeFS on a real dump
 
-One real run exists, and only one: app 0.1.0 (69), iPhone16,1, iOS 27.0.1,
+Two real runs exist. The first was app 0.1.0 (69), iPhone16,1, iOS 27.0.1,
 *The King is Watching* `[0100F2B023A26000][v0].nsp`, Program NCA at package offset
 `0xB90`, master key revision 15, rights ID present. Section 0 decrypted with the
 ticket's title key (`titlekek_15`) under AES-CTR with the NCA-relative counter; the
 section's master SHA-256 matched; all 870 ExeFS data blocks matched their hashes; six
 files (57 MB) were written and each passed read-back. Build 70 of the same app then
 carried the same run on through RomFS and the image, so the two halves are one
-continuous session against one dump. That is real-dump evidence for one title on one
-device. It says nothing about other titles, XCI, NSZ or updates.
+continuous session against one dump.
+
+The second was *Balatro* `[0100CD801CE5E000][v0]` on the same device: six ExeFS files,
+26.1 MB, master hash matched, 798 data blocks matched, every file read back; then a
+200-file, 60.2 MB RomFS over six IVFC levels and 3,687 blocks, and a
+60,191,636-byte image verified file by file. That run is also where the log defects
+below were found — see "What the diagnostics report was missing".
+
+That is real-dump evidence for two titles on one device. It says nothing about other
+titles, XCI, NSZ or updates.
+
+### What the diagnostics report was missing
+
+The report a user attaches to a bug report is built from the events file. Six extracted
+ExeFS files were named only in the screen's log, which the report does not carry — so
+the artifact could not say *which modules* were extracted, which is the input the
+rewrite stage needs. Every such line now has its own `Diagnostics` call beside it, and
+the ExeFS file list, the key file's summary and the "… and N more" line all reach the
+file.
 
 ### RomFS in detail
 
@@ -224,24 +243,31 @@ not need a game, and its state is worth spelling out the same way:
   numbers rather than overwritten.
 - **Run on a real executable, in CI.** The workflow builds a small Swift harness
   from the same two source files, runs it over the `SwitchForge` executable that
-  same job produced, and then reads the result with Apple's own `otool`: the two
-  new segments and all three sections must be listed, the four original segments
-  must still be there, `LC_CODE_SIGNATURE` must be gone, and the seven marker bytes
-  must be at the offset `otool` reports for `__dmpocx0`.
-- **Signs, and the layout that once failed is fixed and proven in CI.** The first
-  layout put the appended segments after `__LINKEDIT`; `codesign` accepted the rewrite
-  and `codesign --verify --deep --strict` then refused it with `main executable failed
-  strict validation`, while the unrewritten app IPA signed by the same step in the
-  same run passed. The writer now opens the gap before `__LINKEDIT` and moves it after
-  the new segments, patching every load-command offset into it, and CI now reports
-  `valid on disk` / `satisfies its Designated Requirement` for the rewritten
-  executable. [docs/executable-generation.md](executable-generation.md) has the
-  measurement and the change.
+  same job produced, and then reads the result with Apple's own `otool`: the reserved
+  `__TEXT,__dmcode` section must be listed, every original segment must still be
+  there, the segment count must be unchanged, `LC_CODE_SIGNATURE` must be gone, and
+  the seven marker bytes must be at the offset `otool` reports for `__dmcode`.
+- **The append route was measured and abandoned.** The first layout appended a second
+  executable segment, `__DMPOCT`. Two runs failed `codesign --verify --deep --strict`
+  with `main executable failed strict validation` — once with a one-megabyte virtual
+  gap above `__LINKEDIT`, once with the virtual ranges packed tight — while the
+  unrewritten app IPA signed by the same step in the same run passed. Neither of the
+  two explanations the project had offered survived, and **no cause was established**;
+  `loader.c` records the one-executable-segment rule upstream works under, which is
+  why the in-place route removes the shape rather than explaining the refusal.
+- **Signs and passes strict validation, in CI.** The writer fills a section the linker
+  reserved inside `__TEXT`, adding no load command and moving no byte, and CI counts
+  the executable segments and fails if the count is not one. Build 109 (job
+  `133456897192`) reports 5 segments and 46 load commands before and after, one
+  executable segment (`__TEXT`), the marker at the offset `otool` reports, and
+  `codesign --verify --deep --strict` returning `valid on disk` / `satisfies its
+  Designated Requirement`. [docs/executable-generation.md](executable-generation.md)
+  has the table.
 - **Not device-tested.** The separate `machotest` IPA carries the same rewritten
   executable and is built and signed by CI, but nothing has yet confirmed that iOS
   launches a rewritten executable or that `getsectiondata` returns the marker.
   Settings › Executable runs that check, and it reports plainly when the running build
-  has no such section, which is the ordinary IPA's case.
+  carries no marker, which is the ordinary IPA's case.
 
 What it does not do: rewrite a real game's modules into sections. It takes bytes
 and a name; producing those bytes is the module-rewriting stage, which is not built.

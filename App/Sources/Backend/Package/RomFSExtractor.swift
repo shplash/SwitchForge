@@ -161,6 +161,9 @@ enum RomFSExtractor {
                 return "The RomFS lists both \(first) and \(second). iOS keeps this folder on a case-insensitive "
                     + "volume, where those are one file, so one would overwrite the other. Nothing was published."
             case .cancelled(let done, let total):
+                if total == 0 {
+                    return "Extraction was stopped before any file was written, so nothing was published."
+                }
                 return "Extraction was stopped after \(done) of \(total) file(s). What was written is kept so "
                     + "the next run can resume; nothing was published."
             case .manifestInvalid(let why):
@@ -257,6 +260,12 @@ enum RomFSExtractor {
         // Named so the failure reports the section that was actually tried last, not
         // whichever one happened to be first in the list.
         var lastSectionIndex = candidates[0].index
+        /// A section this reader cannot open at all, whatever the key.
+        ///
+        /// Kept so the refusal names the real problem. A patch (BKTR) section declares
+        /// encryption type 4 and was never decryptable here; reporting that as "no key
+        /// reproduced the master hash" sent the search after keys that could not help.
+        var unsupported: SectionReader.Error?
         for section in candidates {
             lastSectionIndex = section.index
             let fsHeader = NCADecryptor.sectionHeader(decryptedHeader: header.raw, index: section.index)
@@ -279,22 +288,51 @@ enum RomFSExtractor {
 
             for candidate in sectionKeys {
                 let label = "\(candidate.label) with \(candidate.key.count == 32 ? "AES-XTS" : "AES-CTR")"
+                let sectionReader: SectionReader
+                do {
+                    sectionReader = try SectionReader(
+                        reader: reader,
+                        sectionOffset: section.offset,
+                        sectionLength: section.length,
+                        key: candidate.key,
+                        ctrValue: fsHeader.ctrValue,
+                        encryptionType: fsHeader.encryptionType,
+                        // A CTR section's counter counts from the section's place in the
+                        // NCA, not from its place in the package it is stored in.
+                        ncaBaseOffset: header.baseOffset
+                    )
+                } catch let error as SectionReader.Error {
+                    // The section's declared encryption does not depend on which key is
+                    // offered, so every candidate fails in exactly the same way. The
+                    // reason is kept and `tried` stays empty, which is what lets the
+                    // refusal say "this section cannot be read" instead of "no key was
+                    // right" — the first needs a feature, the second needs a key.
+                    switch error {
+                    case .unsupportedEncryption, .badKeyLength, .badGeometry:
+                        unsupported = error
+                        continue
+                    case .outOfRange, .shortRead:
+                        throw error
+                    }
+                }
                 tried.append(label)
-                guard let sectionReader = try? SectionReader(
-                    reader: reader,
-                    sectionOffset: section.offset,
-                    sectionLength: section.length,
-                    key: candidate.key,
-                    ctrValue: fsHeader.ctrValue,
-                    encryptionType: fsHeader.encryptionType,
-                    // A CTR section's counter counts from the section's place in the
-                    // NCA, not from its place in the package it is stored in.
-                    ncaBaseOffset: header.baseOffset
-                ) else { continue }
 
                 // The master hash alone is the cheap, decisive test: it covers the
                 // section's first hash table, which only the right key reproduces.
-                guard (try? IVFC.verify(section: sectionReader, header: ivfc, through: 1)) != nil else { continue }
+                //
+                // A stop is rethrown rather than swallowed as "this key did not work":
+                // `try?` here would turn every remaining candidate into a wasted
+                // attempt and end in a key-mismatch message for a build the user
+                // stopped.
+                do {
+                    _ = try IVFC.verify(
+                        section: sectionReader, header: ivfc, through: 1, isCancelled: isCancelled
+                    )
+                } catch IVFC.Error.cancelled {
+                    throw stoppedBeforeWriting
+                } catch {
+                    continue
+                }
 
                 steps.append(Step(
                     title: "Section \(section.index) identified",
@@ -310,7 +348,12 @@ enum RomFSExtractor {
                 ))
 
                 // Proven. Now walk the whole chain before touching the disk.
-                let reports = try IVFC.verify(section: sectionReader, header: ivfc)
+                let reports: [IVFC.LevelReport]
+                do {
+                    reports = try IVFC.verify(section: sectionReader, header: ivfc, isCancelled: isCancelled)
+                } catch IVFC.Error.cancelled {
+                    throw stoppedBeforeWriting
+                }
                 let blocks = reports.reduce(0) { $0 + $1.blocks }
                 let bytes = reports.reduce(UInt64(0)) { $0 + $1.dataSize }
                 steps.append(Step(
@@ -424,8 +467,19 @@ enum RomFSExtractor {
             }
         }
 
+        // Nothing could even be attempted: name the reason rather than claiming that
+        // every key was wrong. This is the branch a patch (BKTR) update lands in.
+        if tried.isEmpty, let unsupported { throw unsupported }
+
         throw Error.noCandidateVerified(tried: tried, sectionIndex: lastSectionIndex)
     }
+
+    /// A stop during verification, before the file list is known.
+    ///
+    /// `Error.cancelled` carries how many files were written because that is what the
+    /// user needs to know when it happens mid-extraction; a stop during verification is
+    /// before any file, and `cancelled(0, 0)` says exactly that.
+    private static let stoppedBeforeWriting = Error.cancelled(0, 0)
 
     /// Two entries resolving to the same path would silently overwrite each other,
     /// and the manifest would then describe a file the user does not have.
