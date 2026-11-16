@@ -83,9 +83,11 @@ never been compiled. In this order:
 1. **Get `main` green again.** The source check that was failing is fixed — see "Where
    the repository stands". What is left is the first compile of stages 9 and 10, which
    has not happened: a compile error there is the most likely next thing to see.
-   `App/Tests/EmbedPlannerTests.swift` covers the stage-9 planner's arithmetic and its
-   four refusals, so that half is unit-tested as soon as the target builds. Until
-   `main` is green, no IPA is published.
+   `App/Tests/EmbedPlannerTests.swift` covers the stage-9 planner's arithmetic and every
+   refusal it makes — an unaligned patch area, a text end that is not a whole
+   instruction, a patch area inside the text, a missing field, a value that is not
+   hexadecimal, and a folder with no fixups file — so that half is unit-tested as soon
+   as the target builds. Until `main` is green, no IPA is published.
 2. **Run the executable gate on a phone.** `SwitchForge-machotest-<version>-<build>.ipa`
    is built and attached to the draft `builds` release; sideloading it and tapping
    Settings › Executable › Check the executable's sections is the one question nothing
