@@ -1137,7 +1137,7 @@ struct BuildPipeline {
             // blocked**: the stage has nothing to do, and stopping the whole run for that
             // would mean a game whose shaders are somewhere else could never be packaged at
             // all. The reason is carried in the note, and the run goes on.
-            Diagnostics.warn(.split, "No shader program to package", failure)
+            Diagnostics.warn(.split, "No shader program to package", [failure.localizedDescription])
             return .skipped(failure.localizedDescription
                 + " The build continues: this stage had nothing to package, and stopping here would "
                 + "keep the rest of the pipeline from ever running.")
