@@ -27,21 +27,29 @@ has been dump-tested, and only the Metal compiler has been device-tested.
 | Stage | What it does | Implemented | Unit-tested | Device-tested | Dump-tested |
 |---|---|---|---|---|---|
 | 6 | Rewrites the game's modules, supplies the game profile | another agent's; **not touched here** | — | — | — |
-| 7a | Splits the game's shaders out of its binaries | **no** | — | — | — |
+| 7a | Splits the game's shaders out of its binaries | **yes** (`ShaderSplitter`) | yes | no | no |
 | 7b | Reads a split package | **yes** (`ShaderPackage`) | yes | no | no |
 | 7c | Translates NVN to Metal | **no** | — | — | — |
 | 8 | Compiles Metal, packs `b-<V>.img` | **yes** (`ShaderLibrary`; `MetalCompiler`) | yes | the compiler, not the packer | no |
-| 9 | Links the rewritten modules into an executable | **partly** (`MachOWriter` only) | yes, and CI-tested on a real executable | no | no |
-| 10 | Writes the IPA | **yes** (`IPAPackager`, `ZipWriter`) | yes | no | no |
+| 9 | Links the rewritten modules into an executable | **partly** (`MachOWriter`, `EmbedPlanner`; `linkStage` written, never compiled) | the writer, yes; the stage, no | no | no |
+| 10 | Writes the IPA | **yes** (`IPAPackager`, `ZipWriter`; `packageStage` written, never compiled) | yes | no | no |
 
 In one sentence each:
 
-- **7b is the only part of stage 7 that exists.** It is a parser. A parser does not split a
-  game, and it does not translate anything.
+- **7a now exists and 7c does not.** `ShaderSplitter` reads the three containers that cover
+  most of what ships — the SDK's GLSLC output, NintendoWare's BNSH archives, and a bare
+  control section paired with the code area beside it — and writes the `BTCDBTCD` packages,
+  `shader_map.tsv` and `shader_facts.tsv`. It has never been run on a dump, and it does not
+  read the engine-specific archives (Unity, Unreal, CPK, PAK), so a title whose shaders live
+  only in one of those is reported as having none rather than as having been split.
+- **7c is the wall.** NVN machine code to Metal Shading Language is what upstream does with
+  `dmsh_xlate`, a committed .NET NativeAOT binary built from Ryujinx's shader compiler. An
+  iOS app cannot exec another program, and that compiler is C#/.NET rather than anything
+  this app can link, so the split output has no translator to hand it to.
 - **8's packer is complete and its compiler is proven on the device**, but nothing has yet
   handed it MSL produced from a game's own shaders.
-- **9 can append sections to a linked executable** — proven in CI on the executable that
-  job built — and cannot produce the objects to append.
+- **9 writes the game's code into a reserved section** — proven in CI on the executable that
+  job built — and its `linkStage` has never been compiled.
 - **10 produces a structurally valid, read-back-verified IPA** of whatever app it is given.
   It has never been given a converted game, because there is no converted game.
 
