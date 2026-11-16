@@ -182,6 +182,11 @@ enum MachO {
         case segmentMisaligned(String, UInt64)
         case segmentsOverlapInFile(String, UInt64, String, UInt64)
         case segmentsOverlapInMemory(String, UInt64, String, UInt64)
+        /// dyld's own rule, in `validSemanticsSegments`: a segment whose `fileoff` is
+        /// below the one listed before it is refused outright.
+        case segmentFileOrderOutOfOrder(String, UInt64, String, UInt64)
+        /// The same rule for addresses, in the same loop.
+        case segmentAddressOrderOutOfOrder(String, UInt64, String, UInt64)
         case sectionSegmentMismatch(section: String, says: String, holds: String)
         case sectionOutsideSegment(String, String)
         case sectionOutsideSegmentFile(String, String)
@@ -226,6 +231,15 @@ enum MachO {
             case .segmentsOverlapInMemory(let a, let end, let b, let start):
                 return "Segments \(a) and \(b) overlap in memory: \(a) ends at 0x\(String(end, radix: 16)) and \(b) "
                     + "starts at 0x\(String(start, radix: 16))."
+            case .segmentFileOrderOutOfOrder(let a, let aOffset, let b, let bOffset):
+                return "The load commands list \(a) at file offset \(aOffset) and then \(b) at \(bOffset), which "
+                    + "is lower. dyld refuses this with \"segment '\(a)' file offset out of order\": a Mach-O's "
+                    + "segments must appear in the load commands in the same order as their bytes in the file."
+            case .segmentAddressOrderOutOfOrder(let a, let aAddress, let b, let bAddress):
+                return "The load commands list \(a) at address 0x\(String(aAddress, radix: 16)) and then \(b) at "
+                    + "0x\(String(bAddress, radix: 16)), which is lower. dyld refuses this with \"segment '\(b)' "
+                    + "vm address out of order\": a Mach-O's segments must appear in the load commands in the same "
+                    + "order as their addresses."
             case .sectionSegmentMismatch(let section, let says, let holds):
                 return "The section \"\(section)\" says its segment is \"\(says)\" but it is listed under "
                     + "\"\(holds)\". A Mach-O section's segname must be its containing segment's name."
@@ -447,6 +461,7 @@ enum MachO {
         }
 
         try checkSegmentsDoNotOverlap(image)
+        try checkSegmentOrder(image)
         try checkCodeSignature(image)
     }
 
@@ -460,6 +475,42 @@ enum MachO {
         let inMemory = image.segments.sorted { $0.vmAddress < $1.vmAddress }
         for (a, b) in zip(inMemory, inMemory.dropFirst()) where a.vmEnd > b.vmAddress {
             throw Error.segmentsOverlapInMemory(a.name, a.vmEnd, b.name, b.vmAddress)
+        }
+    }
+
+    /// The order dyld requires: the load commands must list segments in the same
+    /// order as their bytes in the file, and in the same order as their addresses.
+    ///
+    /// **This is a rule `codesign` does not check, and this project had none.**
+    /// `dyld3::UnsafeHeader::validSemanticsSegments` walks the segment commands in
+    /// order and compares each one with the one before it:
+    ///
+    ///     if ( (b.file.start < a.file.start) && (b.file.start != b.file.end) )
+    ///         return Error("segment '%s' file offset out of order", a.name.c_str());
+    ///     if ( b.vm.start < a.vm.start )
+    ///         return Error("segment '%s' vm address out of order", b.name.c_str());
+    ///
+    /// Note which segment each message names: the file-offset refusal names `a`, the
+    /// **earlier** one, and the address refusal names `b`, the later one. So
+    /// `segment '__LINKEDIT' file offset out of order` means a segment listed *after*
+    /// `__LINKEDIT` sits at a lower file offset.
+    ///
+    /// Overlap alone does not catch it: a gap between the ranges is legal, being out of
+    /// order is not. That is why this is a check of its own rather than part of
+    /// `checkSegmentsDoNotOverlap`.
+    ///
+    /// An empty file range is exempt as the later segment, which is how `__PAGEZERO`
+    /// survives at offset 0. The address comparison has no such exemption, so a segment
+    /// moved above another has to be moved in both.
+    private static func checkSegmentOrder(_ image: Image) throws {
+        guard image.segments.count > 1 else { return }
+        for (a, b) in zip(image.segments, image.segments.dropFirst()) {
+            if b.fileSize != 0, b.fileOffset < a.fileOffset {
+                throw Error.segmentFileOrderOutOfOrder(a.name, a.fileOffset, b.name, b.fileOffset)
+            }
+            if b.vmAddress < a.vmAddress {
+                throw Error.segmentAddressOrderOutOfOrder(a.name, a.vmAddress, b.name, b.vmAddress)
+            }
         }
     }
 

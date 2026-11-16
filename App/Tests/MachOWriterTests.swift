@@ -156,10 +156,29 @@ final class MachOWriterTests: XCTestCase {
         let before = try MachO.parse(built.bytes, fileLength: built.fileLength)
         let result = try appendTo(built)
 
-        let kept = before.commands.filter { $0.command != MachO.codeSignatureCommand }.map { $0.command }
+        let kept = before.commands.filter { $0.command != MachO.codeSignatureCommand }
         let after = result.image.commands.map { $0.command }
-        XCTAssertEqual(Array(after.prefix(kept.count)), kept, "the existing commands keep their order")
-        XCTAssertEqual(Array(after.dropFirst(kept.count)), [MachO.segmentCommand, MachO.segmentCommand])
+        XCTAssertEqual(
+            after.count, kept.count + 2,
+            "the signature's command goes and one command per new segment arrives"
+        )
+        // Every kept command except __LINKEDIT's keeps its place. __LINKEDIT's is the
+        // last of the kept ones in this fixture, and it is held back and written after
+        // the new segments' commands — its bytes now sit after theirs, and the load
+        // commands have to list the segments in the order of their bytes.
+        XCTAssertEqual(
+            Array(after.prefix(kept.count - 1)), Array(kept.dropLast()).map { $0.command },
+            "the existing commands keep their order"
+        )
+        XCTAssertEqual(
+            Array(after.suffix(3)),
+            [MachO.segmentCommand, MachO.segmentCommand, MachO.segmentCommand],
+            "the two new segments' commands, then __LINKEDIT's, which is last"
+        )
+        XCTAssertEqual(
+            result.image.segments.last?.name, "__LINKEDIT",
+            "__LINKEDIT's command is last because its bytes are last in the file"
+        )
         XCTAssertEqual(Int(result.image.ncmds), after.count)
         XCTAssertEqual(
             result.image.commands.reduce(0) { $0 + Int($1.size) },
@@ -225,6 +244,76 @@ final class MachOWriterTests: XCTestCase {
         for placed in result.placed {
             XCTAssertLessThan(placed.fileOffset, linkedit.fileOffset, "\(placed.segment) sits before __LINKEDIT")
         }
+    }
+
+    /// **The regression for a failure a signer cannot see.**
+    ///
+    /// dyld's `validSemanticsSegments` walks the segment commands in order and refuses
+    /// a segment whose `fileoff` is below the one listed before it, and the same for
+    /// `vmaddr`. The writer used to put the new content in a gap *before* `__LINKEDIT`
+    /// and then append the new segment commands at the *end* of the list — so
+    /// `__LINKEDIT` at the higher offset came first, and every appended segment after
+    /// it was lower. `codesign` accepted that file; dyld refuses it.
+    ///
+    /// Ranges do not overlap in that layout, so this rule is the only thing that
+    /// catches it: an overlap check alone passes it.
+    func testTheLoadCommandsListSegmentsInTheOrderOfTheirBytesAndTheirAddresses() throws {
+        let result = try appendTo(SyntheticMachO.build())
+        let segments = result.image.segments
+
+        for (a, b) in zip(segments, segments.dropFirst()) {
+            if b.fileSize != 0 {
+                XCTAssertGreaterThanOrEqual(
+                    b.fileOffset, a.fileOffset,
+                    "dyld refuses \"\(a.name)\" file offset out of order: \(b.name) is at "
+                        + "\(b.fileOffset) after \(a.name) at \(a.fileOffset)"
+                )
+            }
+            XCTAssertGreaterThanOrEqual(
+                b.vmAddress, a.vmAddress,
+                "dyld refuses \"\(b.name)\" vm address out of order: it is at 0x"
+                    + "\(String(b.vmAddress, radix: 16)) after \(a.name) at 0x\(String(a.vmAddress, radix: 16))"
+            )
+        }
+
+        // The new segments are listed before __LINKEDIT, not after it, which is where
+        // their bytes are.
+        let names = segments.map { $0.name }
+        let linkeditIndex = try XCTUnwrap(names.firstIndex(of: "__LINKEDIT"))
+        for placed in result.placed {
+            let index = try XCTUnwrap(names.firstIndex(of: placed.segment))
+            XCTAssertLessThan(index, linkeditIndex, "\(placed.segment) must be listed before __LINKEDIT")
+        }
+    }
+
+    /// The same rewrite applied twice, which is what a later stage does when it adds a
+    /// second thing to an executable it has already changed. Each pass has to keep the
+    /// order the previous one established.
+    ///
+    /// Both passes add one segment and one section: the fixture reserves 0x400 bytes of
+    /// header padding, so a pair of larger plans would run out of room for the second
+    /// pass's commands and fail for a reason this test is not about.
+    func testRewritingAnAlreadyRewrittenExecutableKeepsTheOrder() throws {
+        let start = SyntheticMachO.build()
+        let first = try MachOWriter.append(
+            [.executable("__DMPA", sections: [MachOWriter.SectionPlan(name: "__dmpax", bytes: Self.marker)])],
+            to: start.bytes,
+            fileLength: start.fileLength
+        )
+        let second = try MachOWriter.append(
+            [.writable("__DMPB", sections: [MachOWriter.SectionPlan(name: "__dmpbx", bytes: [0x09])])],
+            to: first.bytes,
+            fileLength: UInt64(first.bytes.count)
+        )
+
+        let segments = second.image.segments
+        for (a, b) in zip(segments, segments.dropFirst()) {
+            if b.fileSize != 0 { XCTAssertGreaterThanOrEqual(b.fileOffset, a.fileOffset, "\(a.name) then \(b.name)") }
+            XCTAssertGreaterThanOrEqual(b.vmAddress, a.vmAddress, "\(a.name) then \(b.name)")
+        }
+        XCTAssertNotNil(second.image.section("__DMPA", "__dmpax"), "the first pass's section survives")
+        XCTAssertNotNil(second.image.section("__DMPB", "__dmpbx"))
+        XCTAssertNoThrow(try MachO.validate(second.image, fileLength: UInt64(second.bytes.count)))
     }
 
     /// `__LINKEDIT`'s bytes are carried across the move unchanged, and the load

@@ -440,8 +440,14 @@ on two consecutive runs, once with a one-megabyte virtual gap above `__LINKEDIT`
 and once with the virtual ranges packed tight. Both explanations the project had
 offered were therefore wrong, and **no cause has been established for the refusal** —
 the in-place route removes the shape upstream refuses to produce, which is not the
-same as knowing why it was refused. The append route is still run in CI beside the
-in-place one, so the difference stays observable.
+same as knowing why it was refused. The append route is still in the code
+(`MachOWriter.append`, and `Scripts/macho-poc`'s other modes) so the measurement can be
+repeated by hand, but **no CI step runs it**; CI builds and checks the in-place route
+only. What that route used to break *is* fixed and enforced: dyld requires the load
+commands to list the segments in the order of their bytes and their addresses,
+`MachO.validate` now refuses what dyld refuses (`checkSegmentOrder`), and the writer
+holds `__LINKEDIT`'s command back so it is written last. A file from that route is
+therefore refused by the signer, which is the measurement it exists for.
 
 What is not proven: that iOS loads such an executable and that
 `getsectiondata("__TEXT", "__dmcode")` returns those bytes on the device.
