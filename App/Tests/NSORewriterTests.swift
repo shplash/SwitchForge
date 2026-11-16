@@ -258,8 +258,19 @@ final class NSORewriterTests: XCTestCase {
         for line in result.fixups.split(separator: "\n") {
             let text = String(line)
             guard text.hasPrefix("# ") else { continue }
-            let fields = text.dropFirst(2).split(separator: " ", maxSplits: 1)
-            XCTAssertEqual(fields.count, 2, "every line is a key and a value: \(text)")
+            // Split on **any** whitespace, because that is what the reader does:
+            // `gen_embed.py` parses this with `dict(l[2:].split() ...)`, and Python's
+            // bare `.split()` breaks on a run of spaces or tabs alike. This test used
+            // to split on a space alone, while `fixupsText` writes a tab — so every
+            // line came back as one field, the assertion below failed, and the next
+            // line indexed past the end of a one-element array and crashed the run.
+            let fields = text.dropFirst(2).split(
+                maxSplits: 1, whereSeparator: { $0 == " " || $0 == "\t" }
+            )
+            guard fields.count == 2 else {
+                XCTFail("every line is a key and a value, separated by whitespace: \(text)")
+                continue
+            }
             parsed[String(fields[0])] = String(fields[1])
         }
 
