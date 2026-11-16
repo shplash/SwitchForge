@@ -38,10 +38,13 @@ In one sentence each:
 
 - **7a now exists and 7c does not.** `ShaderSplitter` reads the three containers that cover
   most of what ships — the SDK's GLSLC output, NintendoWare's BNSH archives, and a bare
-  control section paired with the code area beside it — and writes the `BTCDBTCD` packages,
-  `shader_map.tsv` and `shader_facts.tsv`. It has never been run on a dump, and it does not
-  read the engine-specific archives (Unity, Unreal, CPK, PAK), so a title whose shaders live
-  only in one of those is reported as having none rather than as having been split.
+  control section paired with the code area beside it — and, because a game built on Unity or
+  Unreal keeps its shaders inside that engine's archive, `EngineArchive` opens a Unity bundle
+  (stored or LZ4) and an uncompressed Unreal pak and hands each entry to those readers. It
+  writes the `BTCDBTCD` packages, `shader_map.tsv` and `shader_facts.tsv`. It has never been
+  run on a dump. A CRI CPK and a Capcom PAK are recognised and **named** rather than read, and
+  a compressed Unreal pak entry is refused by name, so a game whose shaders are in one of
+  those says so instead of reporting that it has none.
 - **7c is the wall.** NVN machine code to Metal Shading Language is what upstream does with
   `dmsh_xlate`, a committed .NET NativeAOT binary built from Ryujinx's shader compiler. An
   iOS app cannot exec another program, and that compiler is C#/.NET rather than anything

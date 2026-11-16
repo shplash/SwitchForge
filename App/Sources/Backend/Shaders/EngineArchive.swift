@@ -333,7 +333,7 @@ enum EngineArchive {
         }
 
         let compression = Int(flags & 0x3F)
-        // Bit 6 of the flags puts the block list at the end of the file rather than after
+        // Bit 7 of the flags puts the block list at the end of the file rather than after
         // the header. Reading it from the wrong place is the one mistake that silently
         // produces nonsense, so it is honoured rather than assumed away.
         let infoAt = (flags & 0x80) != 0 ? Int(size) - compressedInfo : at

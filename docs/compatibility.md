@@ -37,7 +37,7 @@ unit-tested and CI-tested says nothing about whether a game has been through it.
 | Read an XCI game card image | Not built | — | — | — |
 | Read a game module (NSO): its segments, hashes and build ID | **In source, unit-tested** | upstream `dm/tools/nso.py`; Atmosphère `ldr_process_creation.cpp` | no | no |
 | Rewrite modules | **In source, unit-tested, CI-tested**; it ran on a real dump on a device and wrote three modules, but the sites it counts need a host | upstream `patch_nso.py` (for the instruction classes) | **yes** | **yes** — Balatro, three modules |
-| Split shaders out of a game's files | **In source, unit-tested**; **never run on a dump** | upstream `shader_split.py` (control section, GLSLC, BNSH) | no | no |
+| Split shaders out of a game's files | **In source, unit-tested**; **never run on a dump** | upstream `shader_split.py` (control section, GLSLC, BNSH); the Unity bundle and Unreal pak formats for the engine archives | no | no |
 | Translate NVN to MSL | **Not built** | upstream `dmsh_xlate`, a committed .NET binary built from Ryujinx's shader compiler | — | — |
 | Pack a shader library `b-<V>.img` | **In source, unit-tested** | upstream `shader_lib.py` | no | n/a |
 | Compile MSL on device | **In source** (self-test program) | — | yes | n/a |
