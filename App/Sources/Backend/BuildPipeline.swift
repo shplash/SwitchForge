@@ -89,9 +89,9 @@ struct BuildPipeline {
         case "metal":
             return await metalStage(context: context, report: report)
         case "link":
-            return linkStage(context: context)
+            return await linkStage(context: context, report: report)
         case "package":
-            return packageStage(context: context)
+            return await packageStage(context: context, report: report)
         case "data":
             return await dataStage(context: context, report: report)
         default:
@@ -1009,27 +1009,229 @@ struct BuildPipeline {
         )
     }
 
-    private static func linkStage(context: Context) -> StageOutcome {
-        .blocked(
-            "Not built yet, and this is the hardest stage. Upstream links the game's rewritten modules "
-                + "into the app executable as Mach-O sections with `clang` and `ld64.lld` from LLVM. "
-                + "`MachOWriter` can append those sections to an executable that is already linked and "
-                + "is proven doing it in CI, but the step before it — turning the rewritten modules into "
-                + "objects — needs a compiler toolchain that runs on the phone, and nothing in this "
-                + "project is one. It also needs the host object library to link against, which does not "
-                + "exist here yet. See docs/stages-7-10.md."
+    private static func linkStage(context: Context, report: Reporter) async -> StageOutcome {
+        let buildFolder = context.layout.builds
+            .appendingPathComponent(context.jobID.uuidString, isDirectory: true)
+        let rewrite = buildFolder.appendingPathComponent("rewrite", isDirectory: true)
+        let output = buildFolder.appendingPathComponent("linked", isDirectory: true)
+
+        let manager = FileManager.default
+        let modules = ["main", "rtld", "sdk"].filter {
+            manager.fileExists(atPath: rewrite.appendingPathComponent("\($0).fixups.tsv").path)
+        }
+        guard !modules.isEmpty else {
+            Diagnostics.error(.macho, "No rewritten module to embed", [rewrite.path])
+            return .blocked(
+                "There is no rewritten module to embed. Run the module rewrite stage first: the linker places "
+                    + "the files it published into the executable, so a folder without them cannot be linked."
+            )
+        }
+
+        guard let template = Bundle.main.executableURL else {
+            return .failed("The app's own executable could not be located, so there is no template to write into.")
+        }
+
+        let plan: EmbedPlanner.Plan
+        do {
+            plan = try EmbedPlanner.read(folder: rewrite, modules: modules)
+        } catch {
+            Diagnostics.error(.macho, "The rewritten modules do not describe a placeable layout", error)
+            return .failed(error.localizedDescription)
+        }
+
+        for module in plan.modules {
+            Diagnostics.info(.macho, "\(module.name) planned", [
+                "build \(module.buildID)",
+                "text ends at 0x\(String(module.textEnd, radix: 16))",
+                "patch area at 0x\(String(module.patchOffset, radix: 16))",
+                "sections \(module.sectionList.joined(separator: ", "))",
+                "reserves \(module.reservedBytes) byte(s)"
+            ])
+        }
+
+        let templateBytes: [UInt8]
+        let templateImage: MachO.Image
+        do {
+            templateBytes = [UInt8](try Data(contentsOf: template))
+            templateImage = try MachO.parse(templateBytes, fileLength: UInt64(templateBytes.count))
+            try MachO.validate(templateImage, fileLength: UInt64(templateBytes.count))
+        } catch {
+            Diagnostics.error(.macho, "The template executable could not be read", error)
+            return .failed("The app's own executable could not be parsed: \(error.localizedDescription)")
+        }
+
+        guard let reserved = templateImage.section("__TEXT", "__dmcode") else {
+            return .blocked(
+                "The template executable has no __TEXT,__dmcode section, so there is nowhere to write the "
+                    + "game's code. That section is reserved at link time by ExecutableReservation.c."
+            )
+        }
+
+        let payload = plan.modules.flatMap { $0.pieces }.reduce([UInt8]()) { $0 + $1.bytes }
+        Diagnostics.info(.macho, "Embedding", [
+            "template \(template.lastPathComponent), \(templateBytes.count) byte(s)",
+            "reserved \(reserved.size) byte(s) at file \(reserved.offset)",
+            "needed \(payload.count) byte(s)",
+            "sections \(plan.sectionList.joined(separator: ", "))"
+        ])
+
+        guard UInt64(payload.count) <= reserved.size else {
+            report(LogLine(
+                level: .warn,
+                text: "  The game's code needs \(ByteText.string(Int64(payload.count))) and the template reserves "
+                    + "\(ByteText.string(Int64(reserved.size)))."
+            ))
+            return .blocked(
+                "The rewritten modules need \(payload.count) byte(s) in __TEXT,__dmcode and the template reserves "
+                    + "\(reserved.size). A larger reservation is a build-time change to ExecutableReservation.c, "
+                    + "not something this stage can work around: writing past the section would put the game's "
+                    + "code on top of whatever follows it. What is embedded and what is refused is decided by "
+                    + "size alone, and this is the size."
+            )
+        }
+
+        do {
+            try manager.createDirectory(at: output, withIntermediateDirectories: true)
+        } catch {
+            return .failed("The linked folder could not be created: \(error.localizedDescription)")
+        }
+
+        let written: (bytes: [UInt8], written: MachOWriter.Written, image: MachO.Image)
+        do {
+            written = try MachOWriter.write(
+                payload,
+                toSectionIn: "__TEXT",
+                section: "__dmcode",
+                of: templateBytes,
+                fileLength: UInt64(templateBytes.count)
+            )
+        } catch {
+            Diagnostics.error(.macho, "The writer refused the embed", error)
+            return .failed("The writer refused to place the game's code: \(error.localizedDescription)")
+        }
+
+        let linked = output.appendingPathComponent(template.lastPathComponent)
+        do {
+            try Data(written.bytes).write(to: linked, options: .atomic)
+        } catch {
+            return .failed("The linked executable could not be written: \(error.localizedDescription)")
+        }
+
+        let executableSegments = written.image.segments.filter { $0.initialProtection & 0x4 != 0 }
+        Diagnostics.info(.macho, "Linked executable written", [
+            "path \(linked.path)",
+            "bytes \(written.bytes.count)",
+            "placed \(written.written.bytesWritten) byte(s) at file \(written.written.fileOffset)",
+            "address 0x\(String(written.written.address, radix: 16))",
+            "capacity \(written.written.capacity)",
+            "segments \(written.image.segments.count)",
+            "executable segments \(executableSegments.map { $0.name }.joined(separator: ", "))",
+            "signature removed \(written.written.removedCodeSignature)"
+        ])
+
+        if executableSegments.count != 1 {
+            return .failed(
+                "The linked executable has \(executableSegments.count) segments with execute permission. Apple "
+                    + "allows one, and this stage is supposed to add none."
+            )
+        }
+
+        let identities = plan.modules.map { "\($0.name)=\($0.buildID)" }.joined(separator: ", ")
+        return .done(
+            "The game's code is in the executable: \(payload.count) byte(s) written into __TEXT,__dmcode at file "
+                + "offset \(written.written.fileOffset), and the executable still has "
+                + "\(written.image.segments.count) segment(s) with exactly one able to execute "
+                + "(\(executableSegments.map { $0.name }.joined(separator: ", "))). Modules: \(identities). "
+                + "The stale signature was removed, so the sideloader signs this. "
+                + "**This is not yet a runnable game**: the code is in the app, and nothing in this app is the "
+                + "host that would answer its system calls, so it is not executed."
         )
     }
 
-    private static func packageStage(context: Context) -> StageOutcome {
-        .blocked(
-            "The packager is built; what it would put in the archive is not. `IPAPackager` assembles "
-                + "`Payload/<App>.app` from a linked executable, an `Info.plist`, `romfs.id` and the "
-                + "shader library images, writes the archive and reads it back, and refuses to carry the "
-                + "game's data at all. Until the rewrite and link stages produce an executable, the only "
-                + "app it could package is SwitchForge itself, and an IPA of this app is not a converted "
-                + "game. See docs/stages-7-10.md."
+    private static func packageStage(context: Context, report: Reporter) async -> StageOutcome {
+        let buildFolder = context.layout.builds
+            .appendingPathComponent(context.jobID.uuidString, isDirectory: true)
+        let linked = buildFolder.appendingPathComponent("linked", isDirectory: true)
+        let output = buildFolder.appendingPathComponent("ipa", isDirectory: true)
+
+        let manager = FileManager.default
+        guard let template = Bundle.main.executableURL else {
+            return .failed("The app's own executable could not be located, so there is no name to package under.")
+        }
+        let executable = linked.appendingPathComponent(template.lastPathComponent)
+        guard manager.fileExists(atPath: executable.path) else {
+            Diagnostics.error(.io, "No linked executable to package", [executable.path])
+            return .blocked(
+                "There is no linked executable to package. Run the link stage first: the packager assembles an "
+                    + "app around the executable that stage produced, so it cannot make one from nothing."
+            )
+        }
+        guard let infoPlist = Bundle.main.url(forResource: "Info.plist", withExtension: nil) else {
+            return .failed("The app's Info.plist could not be located, so the packaged app would have none.")
+        }
+
+        let appName = context.game.name.isEmpty ? "SwitchForge" : context.game.name
+        var placements: [HostBundle.Placement] = []
+        let image = buildFolder
+            .appendingPathComponent("data", isDirectory: true)
+            .appendingPathComponent("GameData", isDirectory: true)
+            .appendingPathComponent(GameDataArchive.imageName)
+
+        var identityWritten: String?
+        if manager.fileExists(atPath: image.path) {
+            do {
+                let value = try RomFSIdentity.write(
+                    image: image,
+                    to: output,
+                    title: context.game.titleID,
+                    version: context.game.version,
+                    build: context.game.buildID
+                )
+                placements.append(HostBundle.Placement(
+                    source: output.appendingPathComponent(RomFSIdentity.hostIdentityName),
+                    path: RomFSIdentity.hostIdentityName
+                ))
+                identityWritten = value.text
+            } catch {
+                Diagnostics.warn(.io, "The image identity could not be written", [error.localizedDescription])
+            }
+        }
+
+        let app = IPAPackager.App(
+            appName: appName,
+            executable: executable,
+            infoPlist: infoPlist,
+            placements: placements
         )
+        let ipa = output.appendingPathComponent("\(appName)\(IPAPackager.suffix)")
+
+        do {
+            try manager.createDirectory(at: output, withIntermediateDirectories: true)
+            let result = try IPAPackager.write(app, to: ipa)
+            Diagnostics.info(.io, "IPA written", [
+                "path \(result.path)",
+                "app \(result.appPath)",
+                "entries \(result.entryCount), files \(result.fileCount)",
+                "bytes \(result.uncompressedBytes), compressed \(result.compressedBytes)"
+            ])
+            for step in result.steps {
+                Diagnostics.info(.io, "\(step.title): \(step.detail)")
+                report(LogLine(level: .good, text: "\(step.title): \(step.detail)"))
+            }
+            return .done(
+                "Packaged \(result.appPath) as \(ipa.lastPathComponent): \(result.fileCount) file(s), "
+                    + "\(ByteText.string(result.uncompressedBytes)) uncompressed, "
+                    + "\(ByteText.string(result.compressedBytes)) in the archive. Every entry was read back out of "
+                    + "it. "
+                    + (identityWritten.map { "The image identity is \($0). " } ?? "There was no game-data image, so no romfs.id was written. ")
+                    + "The bundle is unsigned: the sideloader signs it. The game's data is deliberately not in it. "
+                    + "**This IPA installs and launches, and its executable carries the game's code, but it does "
+                    + "not run the game**: no host is vendored, so nothing answers the game's system calls."
+            )
+        } catch {
+            Diagnostics.error(.io, "Packaging failed", error)
+            return .failed(error.localizedDescription)
+        }
     }
 
     private static func dataStage(context: Context, report: Reporter) async -> StageOutcome {
