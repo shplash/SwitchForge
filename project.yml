@@ -101,7 +101,13 @@ targets:
       - path: App/Sources/Backend/PipelineRunner.swift
       # The Mach-O reader and validator are plain Swift over bytes, so the tests
       # that prove them are logic tests too.
+      #
+      # `ExecutableReservation.c` is left out: it reserves a megabyte inside `__TEXT`
+      # for the *app's* executable to be rewritten into, and a test bundle that carries
+      # a spare megabyte has no use for it.
       - path: App/Sources/Backend/MachO
+        excludes:
+          - ExecutableReservation.c
       # The game-data image is Foundation and CryptoKit only: one image file, an index
       # of 24-byte entries and a manifest that covers both, all over ordinary file I/O.
       - path: App/Sources/Backend/Archive

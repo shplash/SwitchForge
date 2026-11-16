@@ -24,16 +24,29 @@ struct BuildPipeline {
         /// signal is therefore an object passed down to the work rather than task
         /// context, and every stage asks it before it starts and at each checkpoint.
         var cancellation: CancellationToken = CancellationToken()
-        /// Told what the headers said about the game, once they have said it.
+        /// Told what the headers and the modules said about the game, once they have said it.
         ///
         /// **Why a callback and not a field on the record.** The title ID is only
         /// knowable by decrypting an NCA header, which needs keys, so it cannot be
         /// filled at import time — and reading it out of a file name would be a guess.
-        /// The keys stage is where the fact is established, and this is how it reaches
-        /// the library without the pipeline knowing about `AppModel`.
+        /// The same is true of the module build ID: it is inside the decrypted ExeFS, so
+        /// only the extract stage can read it. Those are the two stages that establish
+        /// facts, and this is how the facts reach the library without the pipeline
+        /// knowing about `AppModel`.
         ///
         /// Nil means "nobody is listening", which is what a test passes.
-        var onGameMetadata: ((String) -> Void)?
+        var onGameFacts: ((GameFacts) -> Void)?
+    }
+
+    /// The facts about a game that only its own bytes can establish.
+    ///
+    /// Each is optional because each is established by a different stage: the title ID
+    /// by the keys stage, from an NCA header, and the build ID by the extract stage,
+    /// from the ExeFS's `main`. A build that reaches neither leaves both as they were,
+    /// rather than filling them with a guess.
+    struct GameFacts {
+        var titleID: String?
+        var moduleBuildID: String?
     }
 
     enum StageOutcome {
@@ -44,6 +57,14 @@ struct BuildPipeline {
         case failed(String)
     }
 
+    /// The screen's log.
+    ///
+    /// **A line that matters must also reach `Diagnostics`.** The build screen's log is
+    /// kept in memory on the job and is not what a bug report carries: the diagnostics
+    /// file is. A line that goes only through this closure is invisible in the report a
+    /// user attaches, which is how six extracted ExeFS files came to be named nowhere in
+    /// the artifact the README tells people to send. So every line that says *what* was
+    /// done also has its own `Diagnostics` call beside it.
     typealias Reporter = (LogLine) -> Void
 
     static func run(stage: BuildStage, context: Context, report: Reporter) async -> StageOutcome {
@@ -254,6 +275,10 @@ struct BuildPipeline {
 
         var headersRead = 0
         var headersFailed = 0
+        /// How many of the headers read carry a rights ID, which is what decides *which*
+        /// key each one needs. Counted here rather than guessed at in the sentence that
+        /// reports the check, so the two cannot disagree.
+        var rightsIDHeaders = 0
         var missing = Set<String>()
         var newestRevision = -1
         var firstHeaderError: String?
@@ -275,7 +300,9 @@ struct BuildPipeline {
             missing.formUnion(scan.missingKeys(in: keys))
             if let rev = scan.newestKeyRevision { newestRevision = max(newestRevision, rev) }
             for nca in scan.ncas {
-                guard let header = nca.header, header.contentType == .program else { continue }
+                guard let header = nca.header else { continue }
+                if header.hasRightsId { rightsIDHeaders += 1 }
+                guard header.contentType == .program else { continue }
                 switch ProgramTitle.kind(of: header.programId) {
                 case .base: baseIDs.insert(header.programId)
                 case .update: updateIDs.insert(header.programId)
@@ -290,7 +317,7 @@ struct BuildPipeline {
         // picking one; the RomFS stage refuses that folder for the same reason.
         if baseIDs.count == 1, let base = baseIDs.first {
             let titleID = ProgramTitle.text(base)
-            context.onGameMetadata?(titleID)
+            context.onGameFacts?(GameFacts(titleID: titleID))
             Diagnostics.info(.package, "Titles in this folder", [
                 "base \(titleID)",
                 "updates \(updateIDs.count), add-on content \(addOnIDs.count)"
@@ -302,24 +329,34 @@ struct BuildPipeline {
                     + "The base game is \(titleID)."
             ))
         } else if baseIDs.isEmpty {
+            Diagnostics.warn(.package, "No base-game Program NCA in this folder, so no title ID was recorded")
             report(LogLine(
                 level: .warn,
                 text: "No base-game Program NCA is in this folder, so there is no title ID to record."
             ))
         } else {
+            let names = baseIDs.sorted().map(ProgramTitle.text)
+            Diagnostics.warn(.package, "Several base games in this folder, so no title ID was recorded", names)
             report(LogLine(
                 level: .warn,
                 text: "\(baseIDs.count) different base games are in this folder, so no single title ID was "
-                    + "recorded: \(baseIDs.sorted().map(ProgramTitle.text).joined(separator: ", "))."
+                    + "recorded: \(names.joined(separator: ", "))."
             ))
         }
 
         let highest = summary.highestMasterKey.map { String(format: "%02x", $0) } ?? "none"
+        Diagnostics.info(.keys, "Key file summary", [
+            "\(summary.keyCount) name(s)",
+            "highest master key \(highest)",
+            "malformed \(keys.malformedNames.count), duplicate \(keys.duplicateNames.count)"
+        ])
         report(LogLine(level: .info, text: "Key file lists \(summary.keyCount) names; highest master key \(highest)."))
 
         // Names only. A line whose value was not hex is reported by name so the
         // import can be diagnosed without ever reading a key.
         if !keys.malformedNames.isEmpty {
+            Diagnostics.warn(.keys, "Key lines whose value is not hex were skipped",
+                             keys.malformedNames.sorted())
             report(LogLine(
                 level: .warn,
                 text: "Skipped \(keys.malformedNames.count) key line(s) whose value is not hex: "
@@ -327,6 +364,8 @@ struct BuildPipeline {
             ))
         }
         if !keys.duplicateNames.isEmpty {
+            Diagnostics.info(.keys, "Key lines that appear more than once (the last one wins)",
+                             Set(keys.duplicateNames).sorted())
             report(LogLine(
                 level: .info,
                 text: "Key lines that appear more than once (the last one wins): "
@@ -361,9 +400,24 @@ struct BuildPipeline {
             )
         }
 
+        // The sentence has to name the checks that actually ran. It used to say "every
+        // key area key they name is present", which is only half true: a rights-ID NCA
+        // does not read a key area for its section key at all — its key is the title key
+        // from the ticket, encrypted under `titlekek`. A log that claims a check the code
+        // no longer makes is the exact thing this project keeps having to fix.
+        let rightsIDCount = rightsIDHeaders
+        let plainCount = headersRead - rightsIDHeaders
+        var checked: [String] = []
+        if plainCount > 0 {
+            checked.append("the \(String(format: "key_area_key_<area>_<rev>")) for the \(plainCount) without a rights ID")
+        }
+        if rightsIDCount > 0 {
+            checked.append("titlekek_<rev> and a ticket for the \(rightsIDCount) with one")
+        }
         return .done(
-            "\(headersRead) NCA header\(headersRead == 1 ? "" : "s") decrypted with header_key, and every key area "
-                + "key they name is present"
+            "\(headersRead) NCA header\(headersRead == 1 ? "" : "s") decrypted with header_key, and every key each "
+                + "one names for its section key is present"
+                + (checked.isEmpty ? "" : ": " + checked.joined(separator: ", and "))
                 + (headersFailed > 0 ? " (\(headersFailed) header(s) still unreadable)" : "")
                 + ". Values were not stored or logged."
         )
@@ -493,14 +547,36 @@ struct BuildPipeline {
             // One line per step, and only for steps that ran. The order is the
             // proof: a later line is never printed if an earlier step failed.
             for step in result.steps {
+                Diagnostics.info(.exefs, "\(step.title): \(step.detail)")
                 report(LogLine(level: .good, text: "\(step.title): \(step.detail)"))
             }
+            // One event per file, in the *detailed* log as well as on the screen.
+            //
+            // This is the gap that made a diagnostics report unable to say which modules
+            // were extracted: the six file names went through the screen's log only, and
+            // the report is built from the events file. The file list is the input the
+            // rewrite stage needs, so it has to survive into the artifact people attach.
             for file in result.files {
+                Diagnostics.info(.exefs, "ExeFS/\(file.name)", [
+                    "\(ByteText.string(Int64(file.bytes)))",
+                    "SHA-256 \(file.sha256)"
+                ])
                 report(LogLine(
                     level: .info,
                     text: "  ExeFS/\(file.name) — \(ByteText.string(Int64(file.bytes))), "
                         + "SHA-256 \(file.sha256.prefix(16))…"
                 ))
+            }
+
+            // The build ID the module reports, recorded on the game. This is the fact a
+            // per-game patch is looked up by, and it is only knowable from the decrypted
+            // ExeFS — never from a file name.
+            if let buildID = result.moduleBuildID {
+                Diagnostics.info(.exefs, "The main module's build ID", [buildID])
+                context.onGameFacts?(GameFacts(moduleBuildID: buildID))
+            } else if let problem = result.moduleProblem {
+                Diagnostics.warn(.exefs, "No module build ID could be read", [problem])
+                report(LogLine(level: .warn, text: "  No module build ID: \(problem)"))
             }
 
             return .done(
@@ -509,6 +585,8 @@ struct BuildPipeline {
                     + "using \(result.cipher) (the header declared \(result.declaredEncryption)); the master hash "
                     + "matched and all \(result.dataBlocks) data block(s) matched their own SHA-256; every written "
                     + "file was then read back and matched."
+                    + (result.moduleBuildID.map { " The main module is build \($0)." } ?? "")
+                    + (result.moduleProblem.map { " No module build ID: \($0)" } ?? "")
             )
         } catch let error as ExeFSExtractor.Error {
             return .failed(error.localizedDescription)
@@ -647,6 +725,8 @@ struct BuildPipeline {
                 )
             }
             if result.files.count > 40 {
+                Diagnostics.info(.romfs, "RomFS files not shown on screen",
+                                 ["\(result.files.count - 40) more; every one is in this log at TRACE"])
                 report(LogLine(level: .info, text: "  … and \(result.files.count - 40) more file(s)"))
             }
 

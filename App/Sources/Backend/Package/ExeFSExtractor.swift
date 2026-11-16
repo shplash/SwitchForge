@@ -39,6 +39,14 @@ enum ExeFSExtractor {
         var files: [File]
         var totalBytes: Int
         var steps: [Step]
+        /// The build ID of the `main` module, read out of its NSO header after it was
+        /// written. This is the key every per-game patch upstream keeps is indexed by.
+        ///
+        /// Nil means either that the ExeFS had no `main` or that its header did not
+        /// parse; `moduleProblem` says which, so a build never reads as "no profile
+        /// needed" when the truth is "the module could not be read".
+        var moduleBuildID: String?
+        var moduleProblem: String?
     }
 
     enum Error: LocalizedError {
@@ -263,6 +271,54 @@ enum ExeFSExtractor {
             detail: "\(output.lastPathComponent) now holds \(written.count) verified file(s)"
         ))
 
+        // The module the game starts in, read from the file that was just published.
+        //
+        // Only the 0x100-byte header is read: enough to say what build this dump is,
+        // which is the fact upstream's per-game tables are indexed by, without holding a
+        // module of tens of megabytes in memory to answer a question about 32 bytes.
+        // A refusal here is recorded rather than thrown — the extraction itself
+        // succeeded, and a build must not be told the dump is bad because one header
+        // could not be read.
+        var buildID: String?
+        var moduleProblem: String?
+        if let main = written.first(where: { $0.name == "main" }) {
+            let url = output.appendingPathComponent(main.name)
+            do {
+                let header = try NSO.readHeader(url: url)
+                buildID = header.buildID
+                // The segments are decoded too when the module is small enough to hold:
+                // that is what proves the bytes are what the header claims, and it is
+                // the first thing any rewriter has to be able to do. A large module is
+                // read by its header alone and the step says which happened, rather
+                // than quietly reporting less than it did.
+                var detail = "main is an NSO, build ID \(header.buildID), \(header.segmentSummary)"
+                if header.imageBytes <= NSO.decodeCheckBytes {
+                    do {
+                        let module = try NSO.load(url: url)
+                        detail += "; \(module.hashesVerified.count) segment hash(es) matched"
+                            + (module.decompressed.isEmpty
+                                ? ""
+                                : ", \(module.decompressed.count) decompressed")
+                    } catch {
+                        detail += "; its segments did not decode: \(error.localizedDescription)"
+                    }
+                } else {
+                    detail += "; \(ByteText.string(Int64(clamping: header.imageBytes))) is too large to "
+                        + "decode here, so its segments were not checked"
+                }
+                steps.append(Step(title: "Module identified", detail: detail))
+            } catch {
+                moduleProblem = error.localizedDescription
+                steps.append(Step(
+                    title: "Module header not read",
+                    detail: "main is \(ByteText.string(Int64(main.bytes))), and its NSO header did not parse: "
+                        + error.localizedDescription
+                ))
+            }
+        } else {
+            moduleProblem = "The ExeFS has no file named main, so there is no module build ID to record."
+        }
+
         return Result(
             packageName: package.lastPathComponent,
             moduleName: member.name,
@@ -276,7 +332,9 @@ enum ExeFSExtractor {
             verifiedBytes: verified.bytesVerified,
             files: written.sorted { $0.name < $1.name },
             totalBytes: total,
-            steps: steps
+            steps: steps,
+            moduleBuildID: buildID,
+            moduleProblem: moduleProblem
         )
     }
 

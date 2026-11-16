@@ -500,4 +500,123 @@ final class MachOWriterTests: XCTestCase {
         XCTAssertEqual((x0.size + image.size) % MachO.gameSectionAlignment, 0)
         XCTAssertNoThrow(try MachO.validate(result.image, fileLength: UInt64(result.bytes.count)))
     }
+
+    // MARK: - Writing into a section the linker reserved
+
+    /// The route the product uses: bytes go into `__TEXT,__dmcode`, nothing moves, and
+    /// **no segment is added**.
+    ///
+    /// The reason this route exists is in `loader.c`: "Apple allows an executable only
+    /// one segment with execute permission (ITMS-90999)". The append route added a
+    /// second one, which is why the test below counts them.
+    func testWritingIntoAReservedSectionAddsNoSegment() throws {
+        let built = SyntheticMachO.buildWithGameSections(textSectionNames: ["__dmcode"])
+        let before = try MachO.parse(built.bytes, fileLength: built.fileLength)
+        let reserved = try XCTUnwrap(before.section("__TEXT", "__dmcode"))
+        let marker = Array("SWFORGE".utf8)
+
+        let written = try MachOWriter.write(
+            marker,
+            toSectionIn: "__TEXT",
+            section: "__dmcode",
+            of: built.bytes,
+            fileLength: built.fileLength
+        )
+
+        XCTAssertEqual(written.written.section, "__dmcode")
+        XCTAssertEqual(written.written.fileOffset, reserved.offset)
+        XCTAssertEqual(written.written.address, reserved.address)
+        XCTAssertEqual(written.written.bytesWritten, marker.count)
+        XCTAssertEqual(written.written.capacity, reserved.size)
+        XCTAssertTrue(written.written.removedCodeSignature, "the stale signature must go")
+
+        // The marker is where the section says it is, read back out of the result.
+        let at = Int(reserved.offset)
+        XCTAssertEqual(Array(written.bytes[at..<(at + marker.count)]), marker)
+
+        // Nothing was added and nothing was lost.
+        XCTAssertEqual(
+            written.image.segments.count,
+            before.segments.count,
+            "writing in place must not add a segment"
+        )
+        XCTAssertEqual(
+            written.image.segments.map { $0.name }.sorted(),
+            before.segments.map { $0.name }.sorted()
+        )
+        let executable = written.image.segments.filter { $0.initialProtection & 0x4 != 0 }
+        XCTAssertEqual(executable.count, 1, "Apple allows one segment with execute permission")
+        XCTAssertEqual(executable.first?.name, "__TEXT")
+        XCTAssertNil(written.image.codeSignature)
+        XCTAssertNoThrow(try MachO.validate(written.image, fileLength: UInt64(written.bytes.count)))
+    }
+
+    /// A section that is not in the executable is named rather than silently skipped:
+    /// the template has to reserve it at link time, and a build that forgot will fail
+    /// here with the reason instead of writing bytes nowhere.
+    func testWritingIntoASectionThatIsNotThereNamesIt() {
+        let built = SyntheticMachO.build()
+        XCTAssertThrowsError(try MachOWriter.write(
+            Array("SWFORGE".utf8),
+            toSectionIn: "__TEXT",
+            section: "__dmcode",
+            of: built.bytes,
+            fileLength: built.fileLength
+        )) { error in
+            switch error as? MachOWriter.WriteFailure {
+            case .noSuchSection(let segment, let section)?:
+                XCTAssertEqual(segment, "__TEXT")
+                XCTAssertEqual(section, "__dmcode")
+            default:
+                XCTFail("expected noSuchSection, got \(error)")
+            }
+        }
+    }
+
+    /// More bytes than the reservation holds is refused, not truncated. Writing past
+    /// the section would put the game's code on top of whatever follows it.
+    func testWritingMoreThanTheSectionReservesIsRefused() throws {
+        let built = SyntheticMachO.buildWithGameSections(textSectionNames: ["__dmcode"])
+        let reserved = try XCTUnwrap(try MachO.parse(built.bytes, fileLength: built.fileLength)
+            .section("__TEXT", "__dmcode"))
+        let tooMany = [UInt8](repeating: 0xAA, count: Int(reserved.size) + 1)
+
+        XCTAssertThrowsError(try MachOWriter.write(
+            tooMany,
+            toSectionIn: "__TEXT",
+            section: "__dmcode",
+            of: built.bytes,
+            fileLength: built.fileLength
+        )) { error in
+            switch error as? MachOWriter.WriteFailure {
+            case .doesNotFit(let section, let wanted, let capacity)?:
+                XCTAssertEqual(section, "__TEXT,__dmcode")
+                XCTAssertEqual(wanted, Int(reserved.size) + 1)
+                XCTAssertEqual(capacity, reserved.size)
+            default:
+                XCTFail("expected doesNotFit, got \(error)")
+            }
+        }
+    }
+
+    /// Writing twice must be safe: the second call sees a file with no signature and
+    /// must not assume there is one to remove.
+    func testWritingASecondTimeIsSafe() throws {
+        let built = SyntheticMachO.buildWithGameSections(textSectionNames: ["__dmcode"])
+        let first = try MachOWriter.write(
+            Array("FIRST".utf8),
+            toSectionIn: "__TEXT", section: "__dmcode",
+            of: built.bytes, fileLength: built.fileLength
+        )
+        let second = try MachOWriter.write(
+            Array("SECOND!".utf8),
+            toSectionIn: "__TEXT", section: "__dmcode",
+            of: first.bytes, fileLength: UInt64(first.bytes.count)
+        )
+
+        XCTAssertFalse(second.written.removedCodeSignature, "the first pass already removed it")
+        let at = Int(second.written.fileOffset)
+        XCTAssertEqual(Array(second.bytes[at..<(at + 7)]), Array("SECOND!".utf8))
+        XCTAssertEqual(second.image.segments.count, first.image.segments.count)
+    }
 }

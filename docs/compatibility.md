@@ -35,11 +35,13 @@ unit-tested and CI-tested says nothing about whether a game has been through it.
 | Read a game-data image at run time | **In source, unit-tested** (the reader only) | upstream `romfs_image.py`, `romfs_image.h` | no | n/a |
 | Merge a game update (BKTR) | Not built | — | — | — |
 | Read an XCI game card image | Not built | — | — | — |
+| Read a game module (NSO): its segments, hashes and build ID | **In source, unit-tested** | upstream `dm/tools/nso.py`; Atmosphère `ldr_process_creation.cpp` | no | no |
 | Rewrite modules | Not built | — | — | — |
 | Split and translate shaders | Half built: reading a split package and packing `b-<V>.img` are **in source, unit-tested**; the splitter and the translator are not | upstream `shader_split.py`, `dmsh_build.py`, `shader_lib.py`; see [stages-7-10.md](stages-7-10.md) | partly | no |
 | Compile MSL on device | **In source** (self-test program) | — | yes | n/a |
 | Parse and validate a Mach-O | **In source, unit-tested** | Apple `loader.h`, upstream `loader.c` | n/a | n/a |
 | Append a segment and rewrite load commands | **In source, unit-tested**, and run on a real executable in CI | Apple `loader.h`, `otool` | no | n/a |
+| Write into a section reserved inside `__TEXT` | **In source, unit-tested**; the route that replaces the append above | upstream `loader.c` (ITMS-90999), `gen_embed.py` | no | n/a |
 | `getsectiondata` finds an appended section | Built, on a separate test IPA | upstream `loader.c` | **no — needs one sideloaded run** | n/a |
 | Generate the app executable | Designed, not built | upstream `loader.c`, `gen_embed.py` | — | — |
 | Write `romfs.id`, the host's identity file | **In source, unit-tested** | upstream `dm/host/romfs_identity.h` | no | n/a |
@@ -79,15 +81,32 @@ reader rather than only this project's own.
 
 ### ExeFS on a real dump
 
-One real run exists, and only one: app 0.1.0 (69), iPhone16,1, iOS 27.0.1,
+Two real runs exist. The first was app 0.1.0 (69), iPhone16,1, iOS 27.0.1,
 *The King is Watching* `[0100F2B023A26000][v0].nsp`, Program NCA at package offset
 `0xB90`, master key revision 15, rights ID present. Section 0 decrypted with the
 ticket's title key (`titlekek_15`) under AES-CTR with the NCA-relative counter; the
 section's master SHA-256 matched; all 870 ExeFS data blocks matched their hashes; six
 files (57 MB) were written and each passed read-back. Build 70 of the same app then
 carried the same run on through RomFS and the image, so the two halves are one
-continuous session against one dump. That is real-dump evidence for one title on one
-device. It says nothing about other titles, XCI, NSZ or updates.
+continuous session against one dump.
+
+The second was *Balatro* `[0100CD801CE5E000][v0]` on the same device: six ExeFS files,
+26.1 MB, master hash matched, 798 data blocks matched, every file read back; then a
+200-file, 60.2 MB RomFS over six IVFC levels and 3,687 blocks, and a
+60,191,636-byte image verified file by file. That run is also where the log defects
+below were found — see "What the diagnostics report was missing".
+
+That is real-dump evidence for two titles on one device. It says nothing about other
+titles, XCI, NSZ or updates.
+
+### What the diagnostics report was missing
+
+The report a user attaches to a bug report is built from the events file. Six extracted
+ExeFS files were named only in the screen's log, which the report does not carry — so
+the artifact could not say *which modules* were extracted, which is the input the
+rewrite stage needs. Every such line now has its own `Diagnostics` call beside it, and
+the ExeFS file list, the key file's summary and the "… and N more" line all reach the
+file.
 
 ### RomFS in detail
 

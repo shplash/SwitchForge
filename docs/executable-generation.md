@@ -10,6 +10,42 @@ Nothing here has been run on a device. It records what the upstream source actua
 does, what that forces, what has been built and proven on a Mac, and the one
 experiment that settles the rest.
 
+## The route changed, and this is why
+
+The project used to append a **second executable segment** (`__DMPOCT`) for the game's
+code, using `MachOWriter.append`. `codesign --verify --strict` refused the signed
+result on two consecutive runs:
+
+| Run | Layout | Result |
+|---|---|---|
+| `6e5fb19` | 1 MiB virtual gap above `__LINKEDIT` | strict verification failed |
+| `ba8aaa7` | virtual ranges packed tight, no gap | strict verification failed |
+
+Both explanations the project had offered — a gap that overlapped, and non-contiguous
+ranges — were therefore wrong, and nothing in Apple's published headers says why.
+
+`loader.c` answers it, in its own words, at the `TARGET_OS_IPHONE` branch:
+
+> Apple allows an executable only one segment with execute permission (ITMS-90999)
+
+and `gen_embed.py` says the same in its first line. Upstream does not append a segment
+for the game's code; the code is a section of `__TEXT`, placed there before linking.
+
+**What SwitchForge does now.** `ExecutableReservation.c` reserves
+`__TEXT,__dmcode` at link time, and `MachOWriter.write` fills it afterwards. That route
+**adds no load command and moves no byte**: the executable keeps the one executable
+segment it was linked with, and the only command that changes is `LC_CODE_SIGNATURE`,
+which is removed because the pages it described have just been overwritten.
+
+The old append route is still run in CI, on the same executable, in the same job, so
+the difference between the two stays measurable rather than remembered. CI also counts
+the segments that may execute, from Apple's own reading of the file (`otool`'s
+`initprot`), and fails if the count is not one and the name is not `__TEXT`.
+
+**Still unproven.** Whether iOS loads a bundle whose `__TEXT` bytes changed after
+linking, and whether `getsectiondata` returns them. That needs the `machotest` IPA
+sideloaded and one tap on its Executable screen. Nothing in CI can stand in for it.
+
 ## What the target actually is
 
 From upstream nxnative, read directly at the files named:

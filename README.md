@@ -15,15 +15,17 @@ will not pretend to.**
 | Read a package (NSP, XCI, NSZ, XCZ, NUP) | runs, and ran on a real dump on a phone |
 | Check a `prod.keys` file against a package | runs, names only — never values |
 | Extract ExeFS and RomFS from a Program NCA | runs, and ran on a real dump on a phone |
+| Read a game module (NSO), its segments and its build ID | in source, unit-tested; not yet run on a dump |
 | Write the game data as a separate image | runs; no host has mounted one yet |
 | Choose the base game when an update is beside it | in source, unit-tested; not yet run on a dump |
 | Merge an update (BKTR patch RomFS) | not built |
 | Rewrite modules, translate shaders, build an executable | not built |
 | Package an IPA of a converted game | not built |
 
-One title, *The King is Watching*, has been through the first five steps on a physical
-iPhone. Nothing else has. [docs/handover.md](docs/handover.md) records exactly what was
-proven, on what device, and what was not.
+Two titles have been through the first five steps on a physical iPhone: *The King is
+Watching* and *Balatro (0100CD801CE5E000, v0)* — this paragraph said "one title" until
+it was wrong. Nothing else has. [docs/handover.md](docs/handover.md) records exactly
+what was proven, on what device, and what was not.
 
 ## Your dumps and keys stay yours
 
@@ -54,11 +56,15 @@ to a bug report.
 ## Honest limitations
 
 - **No IPA for a game yet.** The steps after the game-data image do not exist.
-- **The executable gate is unproven.** Whether iOS will load an app whose executable was
-  extended after signing decides whether the product can exist. A test app,
+- **The executable gate is unproven.** Whether iOS will load an app whose bytes were
+  changed after linking decides whether the product can exist. A test app,
   `SwitchForge-machotest`, is built for exactly that check and **has never been
-  sideloaded**.
-- **One title, one device.** No update, DLC, XCI, NSZ or XCZ has been through the whole
+  sideloaded**. The route it now tests reserves a section inside `__TEXT` before the
+  executable is linked and writes into it afterwards, because Apple allows only one
+  segment with execute permission; the earlier route appended a second executable
+  segment, and `codesign --verify --strict` refused the result twice. See
+  [docs/executable-generation.md](docs/executable-generation.md).
+- **Two titles, one device.** No update, DLC, XCI, NSZ or XCZ has been through the whole
   extraction half.
 - **Merging an update is not implemented.** An update's RomFS is a patch over the base
   game, not a filesystem, so it cannot simply be extracted; an update-only folder is

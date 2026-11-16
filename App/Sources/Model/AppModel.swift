@@ -320,12 +320,13 @@ final class AppModel: ObservableObject {
             kind: kind,
             jobID: jobID,
             cancellation: cancellation,
-            // The title ID is only knowable by decrypting an NCA header, so it is
-            // recorded when the keys stage reads one — not at import, and never from
-            // the `[0100…]` tag in a file name, which is text somebody typed.
-            onGameMetadata: { [weak self] titleID in
+            // The title ID and the module's build ID are only knowable by decrypting the
+            // game's own bytes, so they are recorded when a stage reads them — not at
+            // import, and never from the `[0100…]` tag in a file name or from the
+            // `[v0]` in it, which are text somebody typed.
+            onGameFacts: { [weak self] facts in
                 Task { @MainActor [weak self] in
-                    self?.recordTitleID(titleID, forGameID: game.id)
+                    self?.record(facts, forGameID: game.id)
                 }
             }
         )
@@ -617,15 +618,23 @@ final class AppModel: ObservableObject {
         saveBuilds()
     }
 
-    /// Records a title ID the build read out of a decrypted NCA header.
+    /// Records what a stage read out of the game's own bytes.
     ///
-    /// Only ever called with a value from a header. It is saved immediately, so the
-    /// library shows it after a relaunch rather than only until the app is closed.
-    private func recordTitleID(_ titleID: String, forGameID gameID: UUID) {
-        guard !titleID.isEmpty,
-              let index = games.firstIndex(where: { $0.id == gameID }),
-              games[index].titleID != titleID else { return }
-        games[index].titleID = titleID
+    /// Only ever called with values that came from a header or a module. Each is saved
+    /// immediately, so the library shows it after a relaunch rather than only until the
+    /// app is closed.
+    private func record(_ facts: BuildPipeline.GameFacts, forGameID gameID: UUID) {
+        guard let index = games.firstIndex(where: { $0.id == gameID }) else { return }
+        var changed = false
+        if let titleID = facts.titleID, !titleID.isEmpty, games[index].titleID != titleID {
+            games[index].titleID = titleID
+            changed = true
+        }
+        if let buildID = facts.moduleBuildID, !buildID.isEmpty, games[index].buildID != buildID {
+            games[index].buildID = buildID
+            changed = true
+        }
+        guard changed else { return }
         saveGames()
     }
 
