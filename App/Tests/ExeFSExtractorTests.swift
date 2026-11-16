@@ -61,8 +61,110 @@ final class ExeFSExtractorTests: XCTestCase {
             "Data blocks verified",
             "Files written",
             "Files validated",
-            "Published"
+            "Published",
+            // The fixture's `main` is counting bytes, not an NSO, so the module step
+            // runs and reports that its header did not parse. That is the step doing
+            // its job: it is recorded, it does not throw, and the extraction is still
+            // reported as the success it was. A real module produces
+            // "Module identified" here instead, and `NSOTests` drives that path.
+            "Module header not read"
         ])
+
+        // The step is not decorative: it says which file and why.
+        let module = try XCTUnwrap(result.steps.last)
+        XCTAssertTrue(module.detail.contains("main"), module.detail)
+        XCTAssertTrue(module.detail.contains("NSO"), module.detail)
+        XCTAssertNil(result.moduleBuildID, "counting bytes cannot yield a build ID")
+        XCTAssertNotNil(result.moduleProblem, "the reason must be kept, not swallowed")
+    }
+
+    /// A module step that fails must never turn a good extraction into a failure: the
+    /// files are on disk and verified, and the build ID is a fact about them, not a
+    /// condition of their being extracted.
+    func testAModuleThatCannotBeReadStillLeavesTheExtractionSuccessful() throws {
+        let built = try SyntheticPackage.build(files: files, mode: .standardXTS)
+        let result = try extract(built)
+
+        XCTAssertEqual(result.files.count, files.count)
+        for expected in files {
+            let data = try Data(contentsOf: output.appendingPathComponent(expected.name))
+            XCTAssertEqual([UInt8](data), expected.bytes)
+        }
+        XCTAssertNil(result.moduleBuildID)
+    }
+
+    /// The path a real dump takes: an ExeFS whose `main` is an NSO, read after it is
+    /// published, so the build ID every per-game patch is keyed by reaches the build.
+    ///
+    /// The module here is synthetic and minimal — uncompressed, hash bits clear, three
+    /// tiny segments — because no game content may be in this repository. What it
+    /// proves is the join: the extractor writes `main`, reads its header back from the
+    /// published folder, and reports the ID in the step and in the result.
+    func testAnExeFSWhoseMainIsAnNSOReportsTheBuildID() throws {
+        let buildID: [UInt8] = [
+            0x29, 0x4d, 0x92, 0x09, 0x07, 0xe8, 0x88, 0x81,
+            0x4f, 0x90, 0x40, 0x55, 0x08, 0x61, 0xfd, 0xf5
+        ]
+        let module = makeNSO(buildID: buildID)
+        let built = try SyntheticPackage.build(
+            files: [
+                (name: "main", bytes: module),
+                (name: "sdk", bytes: (0..<0x80).map { _ in 0x7E })
+            ],
+            mode: .standardXTS
+        )
+        let result = try extract(built)
+
+        XCTAssertEqual(result.moduleBuildID, "294d920907e888814f9040550861fdf5")
+        XCTAssertNil(result.moduleProblem)
+        let titles = result.steps.map { $0.title }
+        XCTAssertEqual(titles.last, "Module identified", "the step must say it read the module")
+        XCTAssertTrue(try XCTUnwrap(result.steps.last).detail.contains("294d920907e88881"))
+    }
+
+    /// A minimal `NSO0`: three segments, no compression, no hashes asked for, text at 0.
+    ///
+    /// Every rule `NSO.header` checks is satisfied, because this is meant to exercise
+    /// the reader rather than the refusals — those have their own file, `NSOTests`.
+    private func makeNSO(buildID: [UInt8]) -> [UInt8] {
+        let text: [UInt8] = [0x54, 0x45, 0x58, 0x54, 0x30, 0x30, 0x30, 0x30]
+        let rodata: [UInt8] = [0x52, 0x4F, 0x21, 0x21]
+        let data: [UInt8] = [0x44, 0x41, 0x54, 0x41]
+        let textAt = 0x100
+        let rodataAt = textAt + text.count
+        let dataAt = rodataAt + rodata.count
+        var bytes = [UInt8](repeating: 0, count: dataAt + data.count)
+
+        bytes[0] = 0x4E; bytes[1] = 0x53; bytes[2] = 0x4F; bytes[3] = 0x30     // "NSO0"
+        putU32(&bytes, 0x04, 1)
+        putU32(&bytes, 0x0C, 0)                                               // no compression, no hashes
+
+        putU32(&bytes, 0x10, UInt32(textAt))
+        putU32(&bytes, 0x14, 0)
+        putU32(&bytes, 0x18, UInt32(text.count))
+        putU32(&bytes, 0x20, UInt32(rodataAt))
+        putU32(&bytes, 0x24, 0x1000)
+        putU32(&bytes, 0x28, UInt32(rodata.count))
+        putU32(&bytes, 0x30, UInt32(dataAt))
+        putU32(&bytes, 0x34, 0x2000)
+        putU32(&bytes, 0x38, UInt32(data.count))
+
+        for (index, byte) in buildID.enumerated() where index < 0x10 {
+            bytes[0x40 + index] = byte
+        }
+        for index in 0x10..<0x20 { bytes[0x40 + index] = 0xEE }
+
+        bytes.replaceSubrange(textAt..<(textAt + text.count), with: text)
+        bytes.replaceSubrange(rodataAt..<(rodataAt + rodata.count), with: rodata)
+        bytes.replaceSubrange(dataAt..<(dataAt + data.count), with: data)
+        return bytes
+    }
+
+    private func putU32(_ bytes: inout [UInt8], _ at: Int, _ value: UInt32) {
+        bytes[at] = UInt8(truncatingIfNeeded: value)
+        bytes[at + 1] = UInt8(truncatingIfNeeded: value >> 8)
+        bytes[at + 2] = UInt8(truncatingIfNeeded: value >> 16)
+        bytes[at + 3] = UInt8(truncatingIfNeeded: value >> 24)
     }
 
     func testRightsIDNCAExtractsThroughTheTicket() throws {

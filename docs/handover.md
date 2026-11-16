@@ -493,13 +493,21 @@ From `docs/reference/packing.md` and `dm/tools` at upstream `0c07813`:
   same wrong rule as the reader; every test passed; a phone failed. When a rule is
   load-bearing, check it against hactool's headers or source, not against this
   project's comments.
-- **`codesign` strict validation.** An appended segment that leaves `__LINKEDIT` not
-  last makes the main executable fail strict validation, even though `otool` reads
-  the file happily. The writer now checks the layout itself.
+- **`codesign` strict validation, and what is *not* known about it.** Appending a
+  second executable segment (`__DMPOCT`) produced a bundle that signed and then failed
+  `codesign --verify --strict` with `main executable failed strict validation`, while
+  the unrewritten app IPA signed by the same step in the same run passed. Two
+  explanations were offered and **both were measured wrong**: a one-megabyte virtual
+  gap above `__LINKEDIT` (`6e5fb19`), and virtual ranges packed with no gap at all
+  (`ba8aaa7`). The cause has never been established, and this file must not offer a
+  third one. What the project does instead is avoid the shape: the writer now fills
+  `__TEXT,__dmcode`, a section reserved at link time, so the executable keeps the one
+  segment with execute permission it was linked with.
 - **The CI concurrency group can be held by an orphaned run** that no runner will
   ever receive a cancel for, and every later push then queues behind it without
   registering a check. The escape hatch is bumping the group suffix in
-  `build.yml`; it is at `switchforge-ipa-v5`.
+  `build.yml`; it is at `switchforge-ipa-v6`, and the group is per ref so a pull
+  request cannot cancel the run that publishes from `main`.
 - **`xcodebuild test` can print failures and then hang.** Both workflows wrap it with
   a step-level timeout for that reason.
 - **Large games cannot be one IPA.** Tears of the Kingdom is 372,660 entries packed
