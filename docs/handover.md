@@ -25,9 +25,25 @@ Everything else follows from that:
 ## Where the repository stands
 
 - Repository `SwitchForge`, remote `origin`
-  (`https://github.com/shplash/SwitchForge`), branch `main`. The
-  `flash/romfs-compatibility` and `flash/stages-7-10` branches are both merged into it.
-- CI is green on `main` and was green on each branch before its merge.
+  (`https://github.com/shplash/SwitchForge`), branch `main`, working tree clean.
+  `flash/romfs-compatibility`, `flash/stages-7-10` and `fix/audit-confirmed-defects`
+  are all merged into it. `fix/macho-segment-order` (PR #3) was **closed, not merged**:
+  its documentation claimed a `codesign` result that two CI runs had already measured
+  false. The two pieces of it worth keeping — `MachO.checkSegmentOrder` and the
+  ordering of `__LINKEDIT`'s command in `MachOWriter.append` — were ported into `main`
+  before it was closed.
+- **CI has not reported green on `main` since the packaging stages landed, and the
+  cause of the last failure is now known.** Two runs produced no result at all — the
+  last was cancelled after 15 minutes with "the job was not acquired by Runner of type
+  hosted", which is GitHub's macOS capacity and not this project. The run before that
+  failed at `Run the source checks`, and the check is identified: the awk that requires
+  every `.done` to carry a note accepted only a literal on the same line, so
+  `return .done(note)` in the rewrite stage — a note, just not a literal — was counted
+  as a `.done` with nothing to say. The awk now accepts any argument, and
+  `Scripts/check-sources.sh` prints every failure under
+  `===== failed source checks =====` at the end. **Nothing in stages 9 and 10 has ever
+  been compiled**: the next run is their first compile, and a compile error there is
+  the most likely next thing to see.
 
 **Real-device, real-dump evidence — app 0.1.0 build 70, iPhone16,1, iOS 27.0.1,
 `The King is Watching [0100F2B023A26000][v0].nsp`, Program NCA at package offset
@@ -50,9 +66,10 @@ file claimed.
 **What that evidence does not reach.** No nxnative host has mounted the image. The
 format is checked against a transcription of the host's loader (see "The RomFS
 image, and whether nxnative can mount it"), which is not the same as running that
-loader — the C has never been compiled against a SwitchForge image. And nothing
-after the image exists: no module rewriting, no shaders, no executable, no IPA for
-a game.
+loader — the C has never been compiled against a SwitchForge image. And nothing after
+the image is proven: module rewriting is in source but unverified, the stages that build
+an executable and package an IPA are written and have never been compiled, and no shader
+has ever been split or translated.
 
 **Do not revisit the CTR path or the IVFC layer count.** Both are device-proven
 above; a failure in either on a new title is a new fact to investigate, not a
@@ -60,21 +77,29 @@ reason to change these rules.
 
 ## The next action, in order
 
-The extraction half is done and device-proven. The next real work is packaging, in
-this order:
+The extraction half is done and device-proven. The packaging half is written and has
+never been compiled. In this order:
 
-1. **Make the image reachable by a host.** Write it where nxnative looks
-   (`Documents/romfs.img`) and emit the `romfs.id` the host compares it against, from
-   the identity line the image stage already computes. That is the difference between
-   "the bytes are compatible" and "a host mounts it". See
-   [romfs-image-compatibility.md](romfs-image-compatibility.md) § Incompatibilities.
-2. **Compile the host's own loader against a real image.** `dm/host/romfs_image.h` is
+1. **Get `main` green again.** The source check that was failing is fixed — see "Where
+   the repository stands". What is left is the first compile of stages 9 and 10, which
+   has not happened: a compile error there is the most likely next thing to see.
+   `App/Tests/EmbedPlannerTests.swift` covers the stage-9 planner's arithmetic and its
+   four refusals, so that half is unit-tested as soon as the target builds. Until
+   `main` is green, no IPA is published.
+2. **Run the executable gate on a phone.** `SwitchForge-machotest-<version>-<build>.ipa`
+   is built and attached to the draft `builds` release; sideloading it and tapping
+   Settings › Executable › Check the executable's sections is the one question nothing
+   else can answer. See "The iPhone test the executable gate needs".
+3. **Make the image reachable by a host.** `packageStage` now writes a real `romfs.id`
+   into the packaged app, but the image itself still goes to `GameData/RomFS.img`, not
+   to `Documents/romfs.img` where nxnative looks. Moving it is a small, separate task.
+   See [romfs-image-compatibility.md](romfs-image-compatibility.md) § Incompatibilities.
+4. **Compile the host's own loader against a real image.** `dm/host/romfs_image.h` is
    header-only C with no dependencies; a CI job can compile it and run
    `romfs_image_open` over an image this project writes. Until that exists, the
    compatibility claim rests on a transcription, not on the C.
-3. **Then the rest of the pipeline**, in the order
-   [roadmap.md](roadmap.md) gives: the vendored host, module rewriting, shaders, the
-   executable, and packaging.
+5. **Then the rest of the pipeline**, in the order
+   [roadmap.md](roadmap.md) gives: the vendored host, shaders, and a game that runs.
 
 Do not reopen stage 4 to get there. If a later stage needs something from the RomFS
 extraction that is not in the manifest, add it; do not re-derive the extraction.
@@ -345,18 +370,19 @@ game's own files). A stage can be all of the first three and still useless.
 | Mount the image in a host | not built | no host vendored. `romfs.id` can now be written (`RomFSIdentity`) and the host's real paths are named (`HostBundle`), but **nothing yet moves the image to `Documents/romfs.img`** — see [stages-7-10.md](stages-7-10.md) §6.1 |
 | Merge a game update (BKTR) | not built | must be a virtual filesystem over two sections, not a rewrite. **Core Keeper's update NSP was read, not merged**, and its RomFS failure is diagnosed as update selection — see "What the real builds proved" |
 | Read an XCI game card image | not built | |
-| Rewrite modules (stage 6) | another agent's; not touched here | |
+| Rewrite modules (stage 6) | in source, merged | another agent's; its ownership is not touched here. It writes `Builds/<jobID>/rewrite/`, which `linkStage` reads. Unverified since the packaging stages landed, because CI has not run green on them |
 | **Split** shaders out of the binaries (7a) | **not built** | upstream's per-engine scanners, 3,540 lines |
 | **Read** a split package (7b) | in source, unit-tested, CI-tested | `ShaderPackage`. A parser, not a splitter |
 | **Translate** NVN to Metal (7c) | **not built**; routes analysed | the sources are in hand and the block is stage 7a, not iOS — [stages-7-10.md](stages-7-10.md) §3.4 |
 | Pack a shader library `b-<V>.img` | in source, unit-tested, CI-tested | `ShaderLibrary`; `V` is `dmsh_chain.py`'s, not this project's |
 | Compile MSL on device | in source, **device-run** | `MTLDevice.makeLibrary(source:)`, self-test program only |
 | Parse and validate a Mach-O | in source, unit-tested, CI-tested | |
-| Append a segment, rewrite load commands | in source, unit-tested, CI-tested, **proven on a real executable in CI** | `otool` and `codesign` both accept the result |
-| `getsectiondata` finds an appended section | built, packaged as a second IPA | **never sideloaded** — this is the gate |
-| Generate the app executable | designed, not built | |
-| Write `romfs.id` for the host | in source, unit-tested, CI-tested | the identity `romfs_id_same` compares, hashed as `romfs_identity.h` does |
-| Package the IPA | in source, unit-tested, CI-tested | `Payload/<App>.app`, read back and checked; the game's data refused. **Never packaged a converted game**; signing is the sideloader's step |
+| Append a segment, rewrite load commands | in source, unit-tested, CI-tested | `otool` accepts it; **`codesign --verify --strict` refuses it** on a real executable in CI, cause unknown. Kept so the measurement can be repeated by hand; **no CI step runs it** |
+| Write into the reserved `__TEXT,__dmcode` section | in source, unit-tested, CI-tested, **proven on a real executable in CI** | `otool` lists the section, the marker is at the offset it reports, and `codesign --verify --deep --strict` accepts the result |
+| `getsectiondata` finds a section in that reservation | built, packaged as a second IPA | **never sideloaded** — this is the gate |
+| Generate the app executable (stage 9) | **in source only** | `EmbedPlanner` splits a module's bytes into `__TEXT,__dm<name>x0`, `__DM<name>W,__img` and `__TEXT,__dm<name>x1` at `TEXT_END`/`PATCH_OFF`; `BuildPipeline.linkStage` writes them into the template's reserved `__TEXT,__dmcode` with `MachOWriter.write`. **Never compiled, never run**, and it refuses any game whose code exceeds the 1 MiB reservation |
+| Write `romfs.id` for the host | in source, unit-tested, CI-tested | the identity `romfs_id_same` compares, hashed as `romfs_identity.h` does. `packageStage` now writes one into the packaged app |
+| Package the game into an IPA (stage 10) | **in source only** | `packageStage` builds `Payload/<App>.app` through `IPAPackager`, rewrites the template's `Info.plist` to the game (`CFBundleExecutable`, `CFBundleDisplayName`, `com.shplash.switchforge.game.<titleid>`) and writes the executable 0755. **Never compiled, never run.** The image still lands in `GameData/RomFS.img`, not `Documents/romfs.img`, so a vendored host would not find it |
 
 ### What the real builds proved, and what they did not
 
@@ -462,6 +488,14 @@ the game's code has to live under `__TEXT`. SwitchForge reserves space there at 
 time and writes into it afterwards, which is the same place upstream puts it and
 costs a template as large as the reservation, for every game.
 
+**The reservation is 1 MiB, and that is already too small.** `SwitchForgeCodeReserve`
+in `App/Sources/Backend/MachO/ExecutableReservation.c` is `1024 * 1024`; the program
+module of the one dump measured (*Balatro*) needs roughly 3.6 MB of rewritten code.
+`linkStage` refuses rather than truncating, so stage 9 stops on that game with a size
+error until the constant is raised. 8 MB is the obvious figure and it adds 8 MB of
+zeros to every build's executable, so it is the user's decision, not a fix to make
+quietly.
+
 ## Decisions already made, not to be relitigated
 
 - **Native Swift ExeFS and RomFS.** No extraction dependency was added. The
@@ -521,7 +555,7 @@ From `docs/reference/packing.md` and `dm/tools` at upstream `0c07813`:
 - **The CI concurrency group can be held by an orphaned run** that no runner will
   ever receive a cancel for, and every later push then queues behind it without
   registering a check. The escape hatch is bumping the group suffix in
-  `build.yml`; it is at `switchforge-ipa-v6`, and the group is per ref so a pull
+  `build.yml`; it is at `switchforge-ipa-v7`, and the group is per ref so a pull
   request cannot cancel the run that publishes from `main`.
 - **`xcodebuild test` can print failures and then hang.** Both workflows wrap it with
   a step-level timeout for that reason.
@@ -546,10 +580,11 @@ From `docs/reference/packing.md` and `dm/tools` at upstream `0c07813`:
   the cancellation checkpoints, with the stage bodies passed in.
 - `App/Sources/Backend/Archive/GameDataArchive.swift` — the `DMROMFS1` writer and
   reader.
-- `App/Sources/Backend/MachO/` — `MachO` (parse and validate), `MachOWriter` (write into
-  a reserved section; `append` is kept for comparison), `ExecutableReservation.c` (the
-  `__TEXT,__dmcode` section the linker reserves), `MachOSelfTest` (the device-side
-  `getsectiondata` check).
+- `App/Sources/Backend/MachO/` — `MachO` (parse and validate, including dyld's segment
+  order), `MachOWriter` (write into a reserved section; `append` is kept for
+  comparison), `EmbedPlanner` (how a module's bytes are cut into the pieces the writer
+  fills), `ExecutableReservation.c` (the `__TEXT,__dmcode` section the linker
+  reserves), `MachOSelfTest` (the device-side `getsectiondata` check).
 - `App/Sources/Backend/Diagnostics.swift` — the build log: streaming, bounded
   (`tailLimit = 4_000`, `maxFileBytes = 64 MiB`), structured by category, never
   formats key bytes, records NSError domain and code.
@@ -589,11 +624,18 @@ here rather than deleted, so nobody re-derives them from a fragment:
   "Stopping a build, and what used to be wrong".
 - **"`PackageScanner.swift:122` can crash on a force-unwrap."** Incorrect: `ncas` is
   filtered to entries whose header decrypted, so it cannot be nil there.
+- **"Generate the app executable: designed, not built."** Superseded: it is written
+  (`EmbedPlanner`, `BuildPipeline.linkStage`), and has never been compiled.
+- **"CI is green on `main` and was green on each branch before its merge."**
+  Superseded: it was, until the packaging stages landed; see "Where the repository
+  stands".
+- **"The append route's output signs and passes `codesign --verify`."** Measured
+  false twice; see the gate section. The in-place route is the design.
 
 What has *not* been superseded, and must not be read as if it had: no host has
-mounted the image, `getsectiondata` has never been exercised on a device, no game
-has been converted to an IPA by any means, and none of the stages after the image
-exists at all.
+mounted the image, `getsectiondata` has never been exercised on a device, and no game
+has been converted to an IPA by any means. What is written after the image is code
+that has never run; nothing after the image is evidence.
 
 ## What has never been done, at all
 
@@ -601,8 +643,10 @@ exists at all.
   the host's own C loader has never been compiled against one.
 - **`getsectiondata` on a device.** `SwitchForge-machotest.ipa` has never been
   sideloaded, so the executable gate is untested.
-- **Any stage after the image.** No module rewriting, no shader extraction or
-  translation, no game executable, no IPA for a game.
+- **A game executable, or an IPA holding one, that has ever been built.** Stages 9 and
+  10 are written and have never been compiled. Stage 7 — splitting shaders out of the
+  binaries and translating them to Metal — is not written at all, and the reasons it
+  was refused twice are in [stages-7-10.md](stages-7-10.md).
 - **A re-run of Core Keeper against the selection fix.** The cause is diagnosed from the
   source; the dump has not been put through the fixed build.
 - **Any title other than the two that have been run** — *The King is Watching* and
