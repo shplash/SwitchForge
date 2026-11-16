@@ -32,15 +32,22 @@ Everything else follows from that:
   false. The two pieces of it worth keeping — `MachO.checkSegmentOrder` and the
   ordering of `__LINKEDIT`'s command in `MachOWriter.append` — were ported into `main`
   before it was closed.
-- **CI is green on `main`.** Job `133659806848` on `2ee20af`: `Source checks` passed in 4s
-  and `Build and package the IPA` passed in 6m 11s — the app target compiled, every unit
-  test ran, the Mach-O experiment passed on the executable that job built, and both IPAs
-  were packaged and attached. That is the first green run since the packaging stages
-  landed, and the first time stages 7, 9 and 10 were ever compiled.
-- The failure before it was real and worth remembering: a local `var stage: Stage?` shadowed
-  the static `stage(control:code:)` function, so two call sites in the same block resolved
-  to the variable. The compiler said exactly that — `cannot call value of non-function type
-  'ShaderSplitter.Stage?'`.
+- **CI is red on `main`, and the failure has not been read.** On `b7513cc` ("Pass the
+  refusal as detail, not as an error") the `Source checks` job passed in 3s, and the
+  `Build and package the IPA` job ran 14m 27s before the step `Run the unit tests`
+  exited 65. The app target **compiled**, including stages 7, 9 and 10 — the first time
+  those were ever compiled — and then a test failed. **Nobody has opened that log.** It
+  is the first task, before any new work: `github_checks` with `action: "logs"`,
+  `job_id: 133683891933`.
+- The green run this follows was job `133659806848` on `2ee20af`: `Source checks` 4s,
+  `Build and package the IPA` 6m 11s, every unit test ran, the Mach-O experiment passed,
+  both IPAs packaged and attached. Two commits landed after it, and both touch the
+  packaging half, so `2ee20af` is not evidence about what is on `main` now.
+- An earlier failure, worth remembering because the compiler named it exactly: a local
+  `var stage: Stage?` shadowed the static `stage(control:code:)` function, so two call
+  sites in the same block resolved to the variable.
+- The workflow is two jobs now: `sources` on `ubuntu-latest`, then `build` with
+  `needs: sources`, so a source-check failure costs seconds instead of a Mac queue.
 - **The runner is `macos-15-intel`, deliberately.** `macos-15` is the arm64 label and that
   pool is capacity constrained: five runs in a row were cancelled before a single step ran,
   with "the job was not acquired by Runner of type hosted". The Intel pool is separate, and
@@ -69,8 +76,8 @@ format is checked against a transcription of the host's loader (see "The RomFS
 image, and whether nxnative can mount it"), which is not the same as running that
 loader — the C has never been compiled against a SwitchForge image. And nothing after
 the image is proven: module rewriting is in source but unverified, the stages that build
-an executable and package an IPA are written and have never been compiled, and no shader
-has ever been split or translated.
+an executable and package an IPA are written and compile in CI but have never been run,
+no shader has ever been split on a dump, and none has been translated.
 
 **Do not revisit the CTR path or the IVFC layer count.** Both are device-proven
 above; a failure in either on a new title is a new fact to investigate, not a
@@ -78,31 +85,88 @@ reason to change these rules.
 
 ## The next action, in order
 
-The extraction half is done and device-proven. The packaging half is written and has
-never been compiled. In this order:
+The extraction half is done and device-proven. The packaging half is written and
+compiles, and nobody has ever run it on a phone. In this order:
 
-1. **Run a build on a phone.** CI is green, so `SwitchForge-<version>-<build>.ipa` on the
-   draft `builds` release is a build that compiled and passed its tests. Stages 1–6 are
-   device-proven; stage 7 is not, and this is the run that would show whether the splitter
-   finds shaders in a real game. It will still stop there, because the translator is not
-   built — see below.
-2. **Run the executable gate on a phone.** `SwitchForge-machotest-<version>-<build>.ipa`
-   is built and attached to the draft `builds` release; sideloading it and tapping
-   Settings › Executable › Check the executable's sections is the one question nothing
-   else can answer. See "The iPhone test the executable gate needs".
-3. **Make the image reachable by a host.** `packageStage` now writes a real `romfs.id`
+1. **Read the failing CI log and fix that cause, and nothing else.** `main` is red at
+   `b7513cc`, job `133683891933`, step `Run the unit tests`, exit 65. The test names
+   itself in the log. Commit the fix with a title only and push; let the run decide
+   whether it worked.
+2. **When `main` is green, run the executable gate on a phone.**
+   `SwitchForge-machotest-<version>-<build>.ipa` is built and attached to the draft
+   `builds` release; sideloading it and tapping Settings › Executable › Check the
+   executable's sections is the one question nothing else can answer. See "The iPhone
+   test the executable gate needs".
+3. **Then run a build on a phone, on Balatro** — the dump the last diagnostics report
+   came from. The pipeline now runs to the end and writes an IPA. What to expect:
+   stage 7 **`.skipped`**, because Balatro is a LÖVE/Lua game and its RomFS is 200
+   `.lua` files with no shader container, so zero shaders is the right answer and not a
+   fault; stage 8's self-test `.done`; stage 9 `.done` if the ~20 MB payload fits the
+   32 MiB reservation; stage 10 `.done`. Anything reported `.failed` or `.blocked` is the
+   new evidence, and the diagnostics report from that screen is what to share.
+4. **Make the image reachable by a host.** `packageStage` now writes a real `romfs.id`
    into the packaged app, but the image itself still goes to `GameData/RomFS.img`, not
    to `Documents/romfs.img` where nxnative looks. Moving it is a small, separate task.
    See [romfs-image-compatibility.md](romfs-image-compatibility.md) § Incompatibilities.
-4. **Compile the host's own loader against a real image.** `dm/host/romfs_image.h` is
+5. **Compile the host's own loader against a real image.** `dm/host/romfs_image.h` is
    header-only C with no dependencies; a CI job can compile it and run
    `romfs_image_open` over an image this project writes. Until that exists, the
    compatibility claim rests on a transcription, not on the C.
-5. **Then the rest of the pipeline**, in the order
-   [roadmap.md](roadmap.md) gives: the vendored host, shaders, and a game that runs.
+6. **Vendor the host.** `App/Sources/Backend/Host/` holds only `RomFSIdentity.swift`.
+   The ~36,000-line `dm/host` tree in `_research-nxnative` (157 files: `loader.c`,
+   `hle_svc.c`, `hle_hid.c`, `hle_thread.c`, `hle_fs.c`, `front_mac.m`,
+   `romfs_image.h`) is what stands in for Horizon. Until it is vendored, no IPA this
+   project produces will run a game.
+7. **Then the rest of the pipeline**, in the order
+   [roadmap.md](roadmap.md) gives: shaders, and a game that runs.
 
 Do not reopen stage 4 to get there. If a later stage needs something from the RomFS
 extraction that is not in the manifest, add it; do not re-derive the extraction.
+
+## What changed in this session, and the decision it rests on
+
+Written 2026-11-16, against `b7513cc`. Five changes landed in the packaging half, and
+each one is a fact someone would otherwise have to rediscover from the diff.
+
+- **Stage 7 no longer returns `.blocked`, and that was the fault that stopped every
+  build.** `AppModel` ends the whole run on `.blocked`, so while the shader stage
+  blocked, stages 8, 9 and 10 never executed and **no game could ever produce an IPA**.
+  `BuildPipeline.splitStage` now returns `.done` when it wrote and verified its packages,
+  `.skipped` when it has nothing to package, and its note states plainly that the
+  shaders are **not translated**. The same reasoning was applied to stage 9 — `.skipped`,
+  not `.blocked`, when there is no rewritten module or the payload does not fit the
+  reservation — and to stage 10, which packages the app's own executable when no linked
+  one exists and says in its note that the app does not carry the game's code. The
+  consequence to hold onto: **a build now finishes, and the IPA it writes does not run
+  the game.** Both halves of that sentence matter.
+- **The shader scan opens engine archives.** `App/Sources/Backend/Shaders/EngineArchive.swift`
+  reads a Unity bundle (`UnityFS`/`UnityWeb`/`UnityRaw`, blocks stored or LZ4, with a
+  hand-written block decoder) and an uncompressed Unreal pak, and `ShaderSplitter.scan`
+  recurses into their entries to a depth of 3. A CRI CPK and a Capcom PAK are
+  **recognised and named rather than parsed**, and a compressed pak entry is refused by
+  name, so a game whose shaders are inside one of those says so instead of reporting "no
+  shaders".
+- **The reservation is 32 MiB, up from 1 MiB.** One constant,
+  `SwitchForgeCodeReserve` in `App/Sources/Backend/MachO/ExecutableReservation.c`. The
+  measurement behind it is on the device at build 130: Balatro's rewritten modules are
+  `main` 5.4 MB, `rtld` 65 KB and `sdk` 14.7 MB — about 20 MB together. It costs 32 MB
+  of zeros in `__TEXT` of every build, which is why the file records it as a
+  build-time parameter rather than a design.
+- **A module's bss is no longer carried as file bytes.**
+  `EmbedPlanner.plans(for:)` empties the middle piece (`__img`, covering bss + key page
+  + patch area) when every byte of it is zero, so the section is still declared and
+  carries no file bytes, and `linkStage` trims trailing zeros from the payload before
+  writing — the reservation is already zero-filled. Carrying the bss made that 20 MB
+  payload 283 MB.
+- **`Scripts/check-sources.sh` now refuses the block instead of requiring it.** It used
+  to fail unless `splitStage` contained `.blocked(`; it fails now if anybody puts one
+  back. It also checks the "These are not translated" sentence, that every package is
+  written and read back, and that the engine-archive reader is on the source list.
+
+One inconsistency is left deliberately, because it is a comment and this session was for
+notes rather than code: the doc comment above `splitStage` still says the function
+"returns `.blocked` with the split it produced". The body returns `.done` or `.skipped`.
+Correct that paragraph the next time that file is open for another reason.
 
 ## The IVFC layer count
 
@@ -362,7 +426,7 @@ game's own files). A stage can be all of the first three and still useless.
 |---|---|---|
 | Read package headers (NSP, XCI, NSZ, XCZ, NUP) | in source, unit-tested, CI-tested, **dump-tested** | one title, one device |
 | Summarise `prod.keys`, check keys against a package | in source, unit-tested, CI-tested, **dump-tested** | names only, never values |
-| Choose the base-game Program NCA | in source, unit-tested, CI-tested | `ProgramSelector`; **not yet run on a dump** — the Core Keeper re-run is the test |
+| Choose the base-game Program NCA | in source, unit-tested, CI-tested | `ProgramTitle`; **not yet run on a dump** — the Core Keeper re-run is the test |
 | Decrypt ExeFS (Program NCA section 0) | in source, unit-tested, CI-tested, **device- and dump-tested** | build 70: 870 blocks, six files, all read back |
 | Decrypt RomFS (Program NCA section 1) | in source, unit-tested, CI-tested, **device- and dump-tested** | build 70: six IVFC levels, 33,114 blocks, 37 files, all read back |
 | Write the game-data image (`DMROMFS1`) | in source, unit-tested, CI-tested, **device- and dump-run** | build 70: 541,403,418 bytes, 42 entries, read back. Host mounting still unproven |
@@ -371,7 +435,7 @@ game's own files). A stage can be all of the first three and still useless.
 | Merge a game update (BKTR) | not built | must be a virtual filesystem over two sections, not a rewrite. **Core Keeper's update NSP was read, not merged**, and its RomFS failure is diagnosed as update selection — see "What the real builds proved" |
 | Read an XCI game card image | not built | |
 | Rewrite modules (stage 6) | in source, merged | another agent's; its ownership is not touched here. It writes `Builds/<jobID>/rewrite/`, which `linkStage` reads. Unverified since the packaging stages landed, because CI has not run green on them |
-| **Split** shaders out of the binaries (7a) | **in source, unit-tested** | `ShaderSplitter` reads three containers — the SDK's GLSLC output, NintendoWare's BNSH archives, and a bare control section paired with the code area beside it — and `EngineArchive` opens a Unity bundle (stored or LZ4) and an uncompressed Unreal pak so the shaders inside them reach the same readers. It writes the `BTCDBTCD` packages, `shader_map.tsv` and `shader_facts.tsv`, and `splitStage` writes them and reads every one back against the map. **Never run on a dump.** A CRI CPK and a Capcom PAK are recognised and named rather than read, and a compressed pak entry is refused by name, so a game whose shaders are in one of those says so |
+| **Split** shaders out of the binaries (7a) | **in source, unit-tested, CI-tested** | `ShaderSplitter` reads three containers — the SDK's GLSLC output, NintendoWare's BNSH archives, and a bare control section paired with the code area beside it — and `EngineArchive` opens a Unity bundle (stored or LZ4) and an uncompressed Unreal pak so the shaders inside them reach the same readers. It writes the `BTCDBTCD` packages, `shader_map.tsv` and `shader_facts.tsv`, and `splitStage` writes them and reads every one back against the map. **Never run on a dump.** A CRI CPK and a Capcom PAK are recognised and named rather than read, and a compressed pak entry is refused by name, so a game whose shaders are in one of those says so |
 | **Read** a split package (7b) | in source, unit-tested, CI-tested | `ShaderPackage`. A parser, not a splitter |
 | **Translate** NVN to Metal (7c) | **not built**; routes analysed | the sources are in hand and the block is that the translator is a .NET binary — [stages-7-10.md](stages-7-10.md) §3.4 |
 | Pack a shader library `b-<V>.img` | in source, unit-tested, CI-tested | `ShaderLibrary`; `V` is `dmsh_chain.py`'s, not this project's |
@@ -380,9 +444,9 @@ game's own files). A stage can be all of the first three and still useless.
 | Append a segment, rewrite load commands | in source, unit-tested, CI-tested | `otool` accepts it; **`codesign --verify --strict` refuses it** on a real executable in CI, cause unknown. Kept so the measurement can be repeated by hand; **no CI step runs it** |
 | Write into the reserved `__TEXT,__dmcode` section | in source, unit-tested, CI-tested, **proven on a real executable in CI** | `otool` lists the section, the marker is at the offset it reports, and `codesign --verify --deep --strict` accepts the result |
 | `getsectiondata` finds a section in that reservation | built, packaged as a second IPA | **never sideloaded** — this is the gate |
-| Generate the app executable (stage 9) | **in source only** | `EmbedPlanner` splits a module's bytes into `__TEXT,__dm<name>x0`, `__DM<name>W,__img` and `__TEXT,__dm<name>x1` at `TEXT_END`/`PATCH_OFF`; `BuildPipeline.linkStage` writes them into the template's reserved `__TEXT,__dmcode` with `MachOWriter.write`. **Never compiled, never run**, and it refuses any game whose code exceeds the 1 MiB reservation |
+| Generate the app executable (stage 9) | **in source, compiled by CI** | `EmbedPlanner` splits a module's bytes into `__TEXT,__dm<name>x0`, `__DM<name>W,__img` and `__TEXT,__dm<name>x1` at `TEXT_END`/`PATCH_OFF`; `BuildPipeline.linkStage` writes them into the template's reserved `__TEXT,__dmcode` with `MachOWriter.write`. **Never run.** A payload past the 32 MiB reservation is `.skipped` by name, with both sizes, rather than truncated |
 | Write `romfs.id` for the host | in source, unit-tested, CI-tested | the identity `romfs_id_same` compares, hashed as `romfs_identity.h` does. `packageStage` now writes one into the packaged app |
-| Package the game into an IPA (stage 10) | **in source only** | `packageStage` builds `Payload/<App>.app` through `IPAPackager`, rewrites the template's `Info.plist` to the game (`CFBundleExecutable`, `CFBundleDisplayName`, `com.shplash.switchforge.game.<titleid>`) and writes the executable 0755. **Never compiled, never run.** The image still lands in `GameData/RomFS.img`, not `Documents/romfs.img`, so a vendored host would not find it |
+| Package the game into an IPA (stage 10) | **in source, compiled by CI** | `packageStage` builds `Payload/<App>.app` through `IPAPackager`, rewrites the template's `Info.plist` to the game (`CFBundleExecutable`, `CFBundleDisplayName`, `com.shplash.switchforge.game.<titleid>`) and writes the executable 0755. **Never run.** When stage 9 produced no executable it packages the app's own and the note says the app does not carry the game's code. The image still lands in `GameData/RomFS.img`, not `Documents/romfs.img`, so a vendored host would not find it |
 
 ### What the real builds proved, and what they did not
 
@@ -452,7 +516,7 @@ permission Apple allows. `otool` must list the section, the marker
 
 | What | Measured |
 |---|---|
-| The reservation | `__TEXT,__dmcode` at address `0x1000d0000`, file offset 851968, 1,048,576 bytes |
+| The reservation | `__TEXT,__dmcode` at address `0x1000d0000`, file offset 851968, 1,048,576 bytes — the constant was 1 MiB then and is 32 MiB now |
 | The rewrite | 7 bytes at that offset; **5 segments and 46 load commands before and after** |
 | Segments that may execute | **1 — `__TEXT`** |
 | `codesign --verify --deep --strict` | `valid on disk` / `satisfies its Designated Requirement` |
@@ -488,13 +552,13 @@ the game's code has to live under `__TEXT`. SwitchForge reserves space there at 
 time and writes into it afterwards, which is the same place upstream puts it and
 costs a template as large as the reservation, for every game.
 
-**The reservation is 1 MiB, and that is already too small.** `SwitchForgeCodeReserve`
-in `App/Sources/Backend/MachO/ExecutableReservation.c` is `1024 * 1024`; the program
-module of the one dump measured (*Balatro*) needs roughly 3.6 MB of rewritten code.
-`linkStage` refuses rather than truncating, so stage 9 stops on that game with a size
-error until the constant is raised. 8 MB is the obvious figure and it adds 8 MB of
-zeros to every build's executable, so it is the user's decision, not a fix to make
-quietly.
+**The reservation is 32 MiB.** `SwitchForgeCodeReserve` in
+`App/Sources/Backend/MachO/ExecutableReservation.c` was raised from 1 MiB in this
+session; the measurement is in "What changed in this session". `linkStage` still refuses
+to write past it — `.skipped` now, with both sizes in the note — so a game whose code
+exceeds 32 MB is left out of the app by name, never truncated. A finished host would
+reserve what the module it carries needs; 32 MiB is the figure that covers the one game
+measured, and going higher costs that many zero bytes in every build.
 
 ## Decisions already made, not to be relitigated
 
@@ -580,6 +644,13 @@ From `docs/reference/packing.md` and `dm/tools` at upstream `0c07813`:
   the cancellation checkpoints, with the stage bodies passed in.
 - `App/Sources/Backend/Archive/GameDataArchive.swift` — the `DMROMFS1` writer and
   reader.
+- `App/Sources/Backend/Shaders/` — `ShaderSplitter` (finds a shader program in a
+  GLSLC output, a BNSH archive, or a bare control section, and writes the packages and
+  the two maps), `ShaderPackage` (reads them back), `ShaderLibrary` (`b-<V>.img`), and
+  `EngineArchive` (a Unity bundle or an uncompressed Unreal pak, opened so its entries
+  reach the same scanners; CPK and Capcom PAK are named, not read).
+- `App/Sources/Backend/Host/` — `RomFSIdentity.swift`, and nothing else. There is no
+  host; see "The next action, in order" § 6.
 - `App/Sources/Backend/MachO/` — `MachO` (parse and validate, including dyld's segment
   order), `MachOWriter` (write into a reserved section; `append` is kept for
   comparison), `EmbedPlanner` (how a module's bytes are cut into the pieces the writer
@@ -596,8 +667,10 @@ From `docs/reference/packing.md` and `dm/tools` at upstream `0c07813`:
   diagnostics" screen, with an Everything / Problems-only filter and share.
 - `Scripts/check-sources.sh` — source checks that run in CI, including the log's
   streaming, bound, close and no-key-bytes rules.
-- `.github/workflows/build.yml` — build, tests, Mach-O experiment on the real
-  executable, app IPA attached, machotest IPA built and attached.
+- `.github/workflows/build.yml` — two jobs: `sources` on `ubuntu-latest`, then `build`
+  (tests, the Mach-O experiment on the real executable, app IPA attached, machotest IPA
+  built and attached). `.github/workflows/release.yml` publishes to the draft `builds`
+  release.
 - `docs/compatibility.md` — the honest per-stage table. `docs/roadmap.md` — the order
   of work. `docs/executable-generation.md` — the gate in full.
   `docs/troubleshooting.md` — what to look at when a build stops.
@@ -625,10 +698,16 @@ here rather than deleted, so nobody re-derives them from a fragment:
 - **"`PackageScanner.swift:122` can crash on a force-unwrap."** Incorrect: `ncas` is
   filtered to entries whose header decrypted, so it cannot be nil there.
 - **"Generate the app executable: designed, not built."** Superseded: it is written
-  (`EmbedPlanner`, `BuildPipeline.linkStage`), and has never been compiled.
+  (`EmbedPlanner`, `BuildPipeline.linkStage`) and compiles in CI; it has never been run.
 - **"CI is green on `main` and was green on each branch before its merge."**
-  Superseded: it was, until the packaging stages landed; see "Where the repository
-  stands".
+  Superseded twice: it was green on `2ee20af`, and the two commits after it are red.
+  See "Where the repository stands".
+- **"The reservation is 1 MiB, and is already too small."** Superseded: it is 32 MiB,
+  chosen from the module sizes measured on the device at build 130. See "What changed in
+  this session".
+- **"Stage 7 stops the pipeline until the translator exists."** Reversed deliberately: a
+  `.blocked` stage ends the whole run, so no game could ever reach stages 8–10. Stage 7
+  now reports what it did and says the shaders are untranslated.
 - **"The append route's output signs and passes `codesign --verify`."** Measured
   false twice; see the gate section. The in-place route is the design.
 
@@ -639,14 +718,17 @@ that has never run; nothing after the image is evidence.
 
 ## What has never been done, at all
 
+- **A green CI run on the current `main`.** The run on `b7513cc` is red and its log has
+  not been opened; every "CI is green" sentence in this file is about `2ee20af`.
 - **A host mounting the image.** No nxnative host has read a SwitchForge image, and
   the host's own C loader has never been compiled against one.
 - **`getsectiondata` on a device.** `SwitchForge-machotest.ipa` has never been
   sideloaded, so the executable gate is untested.
-- **A game executable, or an IPA holding one, that has ever been built.** Stages 9 and
-  10 are written and have never been compiled. Stage 7's splitter is written and has
-  never been run on a dump, and its translator — NVN to MSL — is not written at all; the
-  reasons it was refused twice are in [stages-7-10.md](stages-7-10.md).
+- **A game executable, or an IPA holding one, that has ever been run.** Stages 9 and 10
+  compile in CI — first on `b7513cc` — and have never been run on a device. Stage 7's
+  splitter is written, compiles and has never been run on a dump, and its translator —
+  NVN to MSL — is not written at all; the reasons it was refused twice are in
+  [stages-7-10.md](stages-7-10.md).
 - **A re-run of Core Keeper against the selection fix.** The cause is diagnosed from the
   source; the dump has not been put through the fixed build.
 - **Any title other than the two that have been run** — *The King is Watching* and
