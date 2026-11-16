@@ -50,8 +50,33 @@ env:
   HOMEBREW_NO_ANALYTICS: "1"
 
 jobs:
+  # The source checks are bash, grep and awk over the tree: no compiler, no
+  # simulator, no Xcode. They run on Linux, in seconds, on a runner that is
+  # always available.
+  #
+  # **Why this is its own job.** For three pushes in a row the only job in this
+  # workflow was cancelled before it started with "the job was not acquired by
+  # Runner of type hosted", because macOS arm64 runners are capacity constrained.
+  # That made every failure unreadable: a broken check and an unavailable runner
+  # looked the same, and neither produced a log line naming a cause. On Linux the
+  # cheap half always reports, and when it fails it names the check.
+  #
+  # It is also first, so a broken check fails in under a minute and never spends
+  # one of the scarce macOS runners to find out.
+  sources:
+    name: Source checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7
+
+      - name: Run the source checks
+        run: bash Scripts/check-sources.sh
+
   build:
     name: Build and package the IPA
+    needs: sources
     runs-on: macos-15
     timeout-minutes: 30
     steps:
@@ -92,9 +117,6 @@ jobs:
                    docs/architecture.md; do
             test -f "$f" || { echo "ERROR: $f is missing."; exit 1; }
           done
-
-      - name: Run the source checks
-        run: bash Scripts/check-sources.sh
 
       - name: Generate the Xcode project
         run: xcodegen generate

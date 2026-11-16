@@ -158,6 +158,7 @@ missing_notes=$(awk '
     # just as well — was reported as a .done with nothing to say.
     rest = $0
     sub(/.*return \.done\(/, "", rest)
+    gsub(/[[:space:]]+$/, "", rest)
     if (rest != "" && rest != ")") next
     getline nxt
     if (nxt ~ /^[[:space:]]*"/) next
