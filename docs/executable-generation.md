@@ -22,14 +22,23 @@ result on two consecutive runs:
 | `ba8aaa7` | virtual ranges packed tight, no gap | strict verification failed |
 
 Both explanations the project had offered — a gap that overlapped, and non-contiguous
-ranges — were therefore wrong, and nothing in Apple's published headers says why.
+ranges — were therefore wrong, and **nothing in Apple's published headers says why**.
 
-`loader.c` answers it, in its own words, at the `TARGET_OS_IPHONE` branch:
+What `loader.c` does say, in its own words at the `TARGET_OS_IPHONE` branch, is a rule
+about the *shape* of the executable:
 
 > Apple allows an executable only one segment with execute permission (ITMS-90999)
 
-and `gen_embed.py` says the same in its first line. Upstream does not append a segment
-for the game's code; the code is a section of `__TEXT`, placed there before linking.
+and `gen_embed.py` says the same in its first line. Upstream therefore does not append
+a segment for the game's code; the code is a section of `__TEXT`, placed there before
+linking.
+
+**That is a constraint upstream builds under, not an explanation of the refusal.** The
+two runs above are evidence that the append route fails to sign; they are not evidence
+about which rule it broke. Treating the quoted rule as the cause would be the third
+guess in a row, and the previous two were both wrong. The honest statement is: the
+append route was refused twice, its cause is unknown, and the in-place route removes
+the shape upstream refuses to produce.
 
 **What SwitchForge does now.** `ExecutableReservation.c` reserves
 `__TEXT,__dmcode` at link time, and `MachOWriter.write` fills it afterwards. That route

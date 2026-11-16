@@ -164,7 +164,12 @@ enum StageCatalog {
                 BuildStage(id: "split", title: "Split and translate shaders", detail: "Find every shader program and translate its GPU code to SPIR-V, then to MSL."),
                 BuildStage(id: "metal", title: "Compile Metal libraries", detail: "Compile each MSL source into a Metal library on the device."),
                 BuildStage(id: "link", title: "Link the host executable", detail: "Write the game's code into a Mach-O and link the host against it."),
-                BuildStage(id: "package", title: "Package the IPA", detail: "Write Payload/SwitchForge.app, ad-hoc sign the executable and zip the IPA.")
+                // "ad-hoc sign the executable" used to be in this line, and the
+                // packager does not sign anything: `IPAPackager` writes the bundle and
+                // reads it back, and signing is the sideloader's step. A stage
+                // description is what a person reads on the build screen, so it must
+                // not promise a step the code does not perform.
+                BuildStage(id: "package", title: "Package the IPA", detail: "Write Payload/<App>.app and zip it, then read the archive back to prove it holds what was written.")
             ]
         case .shaderLab:
             return [
