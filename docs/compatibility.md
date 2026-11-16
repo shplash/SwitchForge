@@ -243,24 +243,26 @@ not need a game, and its state is worth spelling out the same way:
   numbers rather than overwritten.
 - **Run on a real executable, in CI.** The workflow builds a small Swift harness
   from the same two source files, runs it over the `SwitchForge` executable that
-  same job produced, and then reads the result with Apple's own `otool`: the two
-  new segments and all three sections must be listed, the four original segments
-  must still be there, `LC_CODE_SIGNATURE` must be gone, and the seven marker bytes
-  must be at the offset `otool` reports for `__dmpocx0`.
-- **Signs, and the layout that once failed is fixed and proven in CI.** The first
-  layout put the appended segments after `__LINKEDIT`; `codesign` accepted the rewrite
-  and `codesign --verify --deep --strict` then refused it with `main executable failed
-  strict validation`, while the unrewritten app IPA signed by the same step in the
-  same run passed. The writer now opens the gap before `__LINKEDIT` and moves it after
-  the new segments, patching every load-command offset into it, and CI now reports
-  `valid on disk` / `satisfies its Designated Requirement` for the rewritten
-  executable. [docs/executable-generation.md](executable-generation.md) has the
-  measurement and the change.
+  same job produced, and then reads the result with Apple's own `otool`: the reserved
+  `__TEXT,__dmcode` section must be listed, every original segment must still be
+  there, the segment count must be unchanged, `LC_CODE_SIGNATURE` must be gone, and
+  the seven marker bytes must be at the offset `otool` reports for `__dmcode`.
+- **The append route was measured and abandoned.** The first layout appended a second
+  executable segment, `__DMPOCT`. Two runs failed `codesign --verify --deep --strict`
+  with `main executable failed strict validation` — once with a one-megabyte virtual
+  gap above `__LINKEDIT`, once with the virtual ranges packed tight — while the
+  unrewritten app IPA signed by the same step in the same run passed. Neither of the
+  two explanations the project had offered survived. `loader.c` gives the rule the
+  design had missed: Apple allows one segment with execute permission. The writer now
+  fills a section the linker reserved inside `__TEXT`, adding no load command at all,
+  and CI counts the executable segments and fails if the count is not one.
+  [docs/executable-generation.md](executable-generation.md) has the measurement and
+  the change.
 - **Not device-tested.** The separate `machotest` IPA carries the same rewritten
   executable and is built and signed by CI, but nothing has yet confirmed that iOS
   launches a rewritten executable or that `getsectiondata` returns the marker.
   Settings › Executable runs that check, and it reports plainly when the running build
-  has no such section, which is the ordinary IPA's case.
+  carries no marker, which is the ordinary IPA's case.
 
 What it does not do: rewrite a real game's modules into sections. It takes bytes
 and a name; producing those bytes is the module-rewriting stage, which is not built.

@@ -414,15 +414,26 @@ Whether an app can append its own code to a signed, already-linked executable an
 still be loaded by iOS decides whether the product can exist. Everything else is
 worthless if that fails.
 
-What is already proven, in CI, on the executable that job built: the writer appends
-`__DMPOCT,__dmpocx0` (`53 57 46 4F 52 47 45`, "SWFORGE"), `__DMPOCT,__dmpocx1` and
-`__DMPOCW,__img`; `__LINKEDIT` is kept last in the file by moving its bytes up by the
-gap the new segments occupy and patching every load command that points into it; and
-`otool` and `codesign --verify --deep --strict` both accept the result
-(`valid on disk`, `satisfies its Designated Requirement`).
+What is already proven, in CI, on the executable that job built: the writer
+**writes the marker into `__TEXT,__dmcode`**, a section the linker reserves
+(`App/Sources/Backend/MachO/ExecutableReservation.c`). That route adds no load
+command and moves no byte, so the executable keeps the one segment with execute
+permission Apple allows. `otool` must list the section, the marker
+(`53 57 46 4F 52 47 45`, "SWFORGE") must be at the offset it reports, and
+`codesign --verify --deep --strict` must accept the result.
+
+**The route this replaced did not work, and that is measured rather than argued.**
+The writer used to append a second executable segment, `__DMPOCT`, with
+`__DMPOCW,__img` beside it; `codesign --verify --strict` refused the signed result
+on two consecutive runs, once with a one-megabyte virtual gap above `__LINKEDIT`
+and once with the virtual ranges packed tight. Both explanations the project had
+offered were therefore wrong. `loader.c` states the rule the design had missed:
+"Apple allows an executable only one segment with execute permission
+(ITMS-90999)". The append route is still run in CI beside the in-place one, so the
+difference stays observable.
 
 What is not proven: that iOS loads such an executable and that
-`getsectiondata("__DMPOCT", "__dmpocx0")` returns those bytes on the device.
+`getsectiondata("__TEXT", "__dmcode")` returns those bytes on the device.
 `SwitchForge-machotest.ipa` exists for exactly that run, and Settings › Executable
 performs the check. **Nobody has sideloaded it.** Until someone does, the gate stays
 closed.
@@ -569,38 +580,38 @@ exists at all.
   translation, no game executable, no IPA for a game.
 - **A re-run of Core Keeper against the selection fix.** The cause is diagnosed from the
   source; the dump has not been put through the fixed build.
-- **Any title other than *The King is Watching*, and no update, DLC, XCI, NSZ or
-  XCZ.** One dump, one device, one run.
+- **Any title other than the two that have been run** — *The King is Watching* and
+  *Balatro* — **and no update, DLC, XCI, NSZ or XCZ.** Two dumps, one device.
 
 ## The iPhone test the executable gate needs
 
-The gate is one question: will iOS load an app whose executable was extended after
-signing, and will `getsectiondata("__DMPOCT", "__dmpocx0")` return the bytes written
+The gate is one question: will iOS load an app whose `__TEXT` bytes were changed after
+signing, and will `getsectiondata("__TEXT", "__dmcode")` return the bytes written
 there? CI already proves the file is structurally valid — `otool` and
-`codesign --verify --deep --strict` both accept it. Only a device can prove it loads.
+`codesign --verify --deep --strict` both accept it, and it counts the segments that
+may execute to confirm there is exactly one. Only a device can prove it loads.
 
 Everything needed is built by CI, so no Mac is involved:
 
 1. **The artifact.** On the `builds` draft release, the asset named
-   `SwitchForge-machotest-<version>-<build>.ipa`. Not the main app IPA: that one has no
-   appended segment. The machotest build's bundle id is
+   `SwitchForge-machotest-<version>-<build>.ipa`. Not the main app IPA: that one has
+   the reserved section but no marker in it. The machotest build's bundle id is
    `com.shplash.switchforge.machotest`, so it installs beside the normal app.
 2. **Sideload it** with SideStore, AltStore or LiveContainer, as usual. Turn on
    **Increased Memory Limit** if the sideloader offers it.
 3. **Where to look.** Open the app, go to **Settings**, find the **Executable** section,
    and tap **Check the executable's sections**. That runs the check and reports what it
    found.
-4. **What proves success.** The report says the section `__DMPOCT,__dmpocx0` is present
-   and that `getsectiondata` returned bytes matching `53 57 46 4F 52 47 45` ("SWFORGE"),
-   in the file and in the loaded image. That is the gate open.
+4. **What proves success.** The report says the section `__TEXT,__dmcode` holds bytes
+   matching `53 57 46 4F 52 47 45` ("SWFORGE"), in the file and in the loaded image.
+   That is the gate open.
 5. **If it fails,** the screen says which part failed. Share the diagnostics report from
    that screen — it records the Mach-O header fields the lookup used and the error, and
    contains no key material and no game data.
 
-**What it means either way.** Success proves an app can carry its own appended code, so
-the product is possible. Failure is equally useful: it says the game's code has to live
-in a reserved region inside `__TEXT` at template-build time instead, which changes the
-template and nothing else in the pipeline.
+**What it means either way.** Success proves an app can carry its own code in `__TEXT`
+after linking, so the product is possible. Failure says the write has to happen where
+nothing is signed yet, which changes the template and nothing else in the pipeline.
 
 **Status: not run.** Nobody has sideloaded it. Until someone reports back, the gate is
 closed and nothing in this file should be read as saying otherwise.
