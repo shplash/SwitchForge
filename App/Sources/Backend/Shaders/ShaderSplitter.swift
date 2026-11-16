@@ -326,11 +326,42 @@ enum ShaderSplitter {
 
     // MARK: - The containers
 
-    /// Every shader in one buffer, from all three containers.
-    static func scan(_ input: Input, into out: inout Scan) {
+    /// The most files an archive may be opened through. A Unity bundle holding a bundle is
+    /// ordinary; a chain of them is not, and an unbounded descent through a damaged header
+    /// would never end.
+    static let maxArchiveDepth = 3
+
+    /// Every shader in one buffer, from all three containers — and from inside any engine
+    /// archive the buffer turns out to be.
+    ///
+    /// **Why an archive is opened first.** A game built on Unity or Unreal keeps its shaders
+    /// inside that engine's archive, and the archive's bytes are compressed: the three
+    /// readers below see nothing in them. So a recognised archive is unpacked, each entry is
+    /// scanned as if it were its own file, and the archive's own refusals are carried into
+    /// the scan. A container that is recognised and cannot be read is reported by name, which
+    /// is the difference between "this game has no shaders" and "this game's shaders are in a
+    /// CPK, and that reader is not built".
+    static func scan(_ input: Input, into out: inout Scan, depth: Int = 0) {
         if input.bytes.count > maxScannedBytes {
             out.skipped.append("\(input.label): \(ByteText.string(Int64(input.bytes.count))), past the "
                 + "\(ByteText.string(Int64(maxScannedBytes))) this scans")
+            return
+        }
+        if let kind = EngineArchive.recognise(input.bytes) {
+            guard depth < maxArchiveDepth else {
+                out.refusals.append("\(input.label): it is a \(kind.rawValue) nested more than "
+                    + "\(maxArchiveDepth) deep, which is not a shape this opens")
+                return
+            }
+            let listing = EngineArchive.unpack(input.bytes, kind: kind)
+            out.refusals.append(contentsOf: listing.refusals)
+            for entry in listing.entries {
+                scan(
+                    Input(label: "\(input.label)/\(entry.name)", bytes: entry.bytes),
+                    into: &out,
+                    depth: depth + 1
+                )
+            }
             return
         }
         var taken = Set<Int>()
@@ -788,17 +819,19 @@ enum ShaderSplitter {
             case .noShaders(let refusals, let skipped):
                 var text = "No shader program was found in this game's files. The readers for the "
                     + "SDK's own shader compiler output, NintendoWare's BNSH archives and a bare "
-                    + "control section all came back empty."
+                    + "control section all came back empty, and so did the engine archives that "
+                    + "were opened: Unity bundles and uncompressed Unreal paks."
                 if !skipped.isEmpty {
                     text += " Files too large to scan: " + skipped.joined(separator: "; ") + "."
                 }
                 if !refusals.isEmpty {
                     text += " Candidates that did not pass the check: "
-                        + refusals.prefix(5).joined(separator: "; ") + "."
+                        + refusals.prefix(8).joined(separator: "; ") + "."
                 }
-                text += " A game whose shaders live only in an engine-specific archive — Unity's "
-                    + "bundles, Unreal's paks, CRI's CPK, Capcom's PAK — cannot be read yet: those "
-                    + "need each engine's own container reader."
+                text += " What is still not read: a CRI CPK and a Capcom PAK are recognised and "
+                    + "named, but their entry tables are not parsed, and a Unreal pak whose entries "
+                    + "are compressed is refused by name rather than unpacked. A game whose shaders "
+                    + "are in one of those needs that container's own reader."
                 return text
             case .conflictingCopies(let conflicts):
                 return "Two shaders were found with the same key and different bytes: "

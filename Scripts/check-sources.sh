@@ -48,6 +48,7 @@ for f in App/Sources/SwitchForgeApp.swift \
          App/Sources/Backend/Shaders/ShaderPackage.swift \
          App/Sources/Backend/Shaders/ShaderLibrary.swift \
          App/Sources/Backend/Shaders/ShaderSplitter.swift \
+         App/Sources/Backend/Shaders/EngineArchive.swift \
          App/Sources/Backend/Host/RomFSIdentity.swift \
          App/Sources/Backend/IPA/ZipWriter.swift \
          App/Sources/Backend/IPA/IPAPackager.swift \
@@ -70,6 +71,7 @@ for f in App/Sources/SwitchForgeApp.swift \
          App/Tests/ShaderPackageTests.swift \
          App/Tests/ShaderLibraryTests.swift \
          App/Tests/ShaderSplitterTests.swift \
+         App/Tests/EngineArchiveTests.swift \
          App/Tests/RomFSIdentityTests.swift \
          App/Tests/IPAPackagingTests.swift \
          App/Tests/ProgramSelectionTests.swift \
@@ -604,6 +606,33 @@ if grep -q 'case badKey' App/Sources/Backend/Shaders/ShaderSplitter.swift; then
   ok "a key that cannot be written into a record is a refusal"
 else
   bad "nothing refuses a malformed shader key, so a record could be written under a zeroed one"
+fi
+# A game built on Unity or Unreal keeps its shaders inside that engine's archive, and the
+# three container readers see nothing in one. The archive readers must exist, must be
+# reached from the splitter, and must name what they cannot read rather than skip it.
+if grep -q 'static func recognise' App/Sources/Backend/Shaders/EngineArchive.swift; then
+  ok "an engine archive is recognised by its own bytes"
+else
+  bad "nothing recognises an engine archive, so a Unity or Unreal game reports having no shaders"
+fi
+if grep -q 'EngineArchive.recognise' App/Sources/Backend/Shaders/ShaderSplitter.swift; then
+  ok "the splitter opens an engine archive before reading a buffer as a shader container"
+else
+  bad "the splitter never opens an engine archive"
+fi
+# Recognised and not read has to be a named refusal, not a silent miss: that is the whole
+# difference between "no shaders" and "the shaders are in a CPK".
+if grep -q 'case .cpk' App/Sources/Backend/Shaders/EngineArchive.swift \
+   && grep -q 'missing' App/Sources/Backend/Shaders/EngineArchive.swift; then
+  ok "a container that is recognised and not read says what it needs"
+else
+  bad "a recognised container with no reader would be reported as a game with no shaders"
+fi
+# A descent through nested archives has to stop.
+if grep -q 'maxArchiveDepth' App/Sources/Backend/Shaders/ShaderSplitter.swift; then
+  ok "a nested archive is followed only so far"
+else
+  bad "nothing bounds the descent through nested archives"
 fi
 # The linker and the packager do real work now, so what has to hold is that each one
 # either produces its file or says why not. A stage that returns .done without writing
