@@ -1113,6 +1113,10 @@ struct BuildPipeline {
         let linked = output.appendingPathComponent(template.lastPathComponent)
         do {
             try Data(written.bytes).write(to: linked, options: .atomic)
+            try manager.setAttributes(
+                [.posixPermissions: NSNumber(value: Int16(0o755))],
+                ofItemAtPath: linked.path
+            )
         } catch {
             return .failed("The linked executable could not be written: \(error.localizedDescription)")
         }
@@ -1177,6 +1181,19 @@ struct BuildPipeline {
             .appendingPathComponent("GameData", isDirectory: true)
             .appendingPathComponent(GameDataArchive.imageName)
 
+        let plist: URL
+        do {
+            try manager.createDirectory(at: output, withIntermediateDirectories: true)
+            plist = try renamedInfoPlist(
+                from: infoPlist,
+                to: output,
+                appName: appName,
+                titleID: context.game.titleID
+            )
+        } catch {
+            return .failed("The app's property list could not be prepared: \(error.localizedDescription)")
+        }
+
         var identityWritten: String?
         if manager.fileExists(atPath: image.path) {
             do {
@@ -1200,7 +1217,7 @@ struct BuildPipeline {
         let app = IPAPackager.App(
             appName: appName,
             executable: executable,
-            infoPlist: infoPlist,
+            infoPlist: plist,
             placements: placements
         )
         let ipa = output.appendingPathComponent("\(appName)\(IPAPackager.suffix)")
@@ -1231,6 +1248,43 @@ struct BuildPipeline {
         } catch {
             Diagnostics.error(.io, "Packaging failed", error)
             return .failed(error.localizedDescription)
+        }
+    }
+
+    private static func renamedInfoPlist(
+        from source: URL,
+        to folder: URL,
+        appName: String,
+        titleID: String
+    ) throws -> URL {
+        let data = try Data(contentsOf: source)
+        guard var plist = try PropertyListSerialization.propertyList(
+            from: data, options: [], format: nil
+        ) as? [String: Any] else {
+            throw BuildPipeline.Failure.notAPropertyList(source.lastPathComponent)
+        }
+        plist["CFBundleExecutable"] = appName
+        plist["CFBundleDisplayName"] = appName
+        if !titleID.isEmpty {
+            plist["CFBundleIdentifier"] = "com.shplash.switchforge.game.\(titleID.lowercased())"
+        }
+        let written = try PropertyListSerialization.data(
+            fromPropertyList: plist, format: .xml, options: 0
+        )
+        let destination = folder.appendingPathComponent(IPAPackager.infoPlistName)
+        try written.write(to: destination, options: .atomic)
+        return destination
+    }
+
+    enum Failure: LocalizedError {
+        case notAPropertyList(String)
+
+        var errorDescription: String? {
+            switch self {
+            case .notAPropertyList(let name):
+                return "\(name) is not a property list this app can read, so the packaged bundle would have no "
+                    + "executable name in it."
+            }
         }
     }
 
