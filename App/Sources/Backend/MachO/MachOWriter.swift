@@ -6,12 +6,19 @@ import Foundation
 /// purpose, because every rule it breaks is a rule that only shows up when dyld
 /// loads the result:
 ///
-/// - **`__LINKEDIT` stays last in the file.** The signer appends its signature at the
-///   end of the file and extends `__LINKEDIT` to cover it, so content placed after
-///   `__LINKEDIT` would end up inside that segment's file range and a strict
-///   verification rejects the result. The new content therefore goes into a gap
-///   opened just before `__LINKEDIT`, whose bytes move up by that gap and whose
-///   internal offsets are all patched. Nothing else in the file moves.
+/// - **`__LINKEDIT` stays last in the file, and last in the load commands.** The
+///   signer appends its signature at the end of the file and extends `__LINKEDIT` to
+///   cover it, so content placed after `__LINKEDIT` would end up inside that segment's
+///   file range and a strict verification rejects the result. The new content
+///   therefore goes into a gap opened just before `__LINKEDIT`, whose bytes move up by
+///   that gap and whose internal offsets are all patched. Nothing else in the file
+///   moves.
+/// - **The commands are listed in the same order as the file and the memory.** dyld's
+///   `validSemanticsSegments` refuses a segment whose `fileoff`, or whose `vmaddr`, is
+///   below the segment listed before it — and `codesign` does not check that at all. So
+///   the new segments' commands go **before** `__LINKEDIT`'s rather than at the end of
+///   the list, and `__LINKEDIT`'s address moves up with its bytes. Moving only the file
+///   offset would trade one dyld refusal for the other.
 /// - **The stale signature goes.** `LC_CODE_SIGNATURE` is removed and the file is
 ///   truncated where the blob started, because a signature describes the pages it
 ///   was made for and those pages are about to change. The sideloader signs the
@@ -304,6 +311,18 @@ enum MachOWriter {
         let fileEnd = insertAt + gap + UInt64(tail.count)
         let contentOffset = laid.first?.sections.first?.fileOffset ?? insertAt
 
+        // __LINKEDIT moves above the new segments in memory as well as in the file.
+        //
+        // dyld checks **both** orders in one loop: a segment the load commands list
+        // after another may not have a lower `fileoff` and may not have a lower
+        // `vmaddr`. Moving only the file offset trades "segment '__LINKEDIT' file
+        // offset out of order" for "segment '__LINKEDIT' vm address out of order", so
+        // its address has to move with it — above the appended segments, with the same
+        // gap the file layout keeps, because the signer grows its vmsize when it adds
+        // its blob.
+        let appendedVMEnd = laid.map { $0.address + $0.size }.max() ?? 0
+        let linkeditAddress = try roundUp(appendedVMEnd + vmGapAfterLinkedit, MachO.pageAlignment)
+
         // 4. Write the file: everything before __LINKEDIT, the gap the new segments
         //    occupy, then __LINKEDIT's own bytes where they now live.
         var output = Array(trimmed[0..<Int(insertAt)])
@@ -318,9 +337,18 @@ enum MachOWriter {
         }
 
         // 5. Write the load commands: every existing one, in order, minus the
-        //    signature, with __LINKEDIT shortened, then one per new segment.
+        //    signature, with __LINKEDIT shortened; then one per new segment; then
+        //    __LINKEDIT's own command last.
+        //
+        //    __LINKEDIT goes last because the load commands must list the segments in
+        //    the same order as their bytes in the file. Its bytes now sit after the new
+        //    segments', so its command has to as well. Appending the new commands at the
+        //    end instead — which is what this did first — produced a file that signed
+        //    cleanly and that dyld then refused with "segment '__LINKEDIT' file offset
+        //    out of order".
         var commands: [UInt8] = []
         commands.reserveCapacity(Int(keptCommandBytes + addedCommandBytes))
+        var linkeditRecord: [UInt8]?
         for command in image.commands {
             if command.command == MachO.codeSignatureCommand { continue }
             var record = Array(bytes[command.offset..<(command.offset + Int(command.size))])
@@ -328,11 +356,14 @@ enum MachOWriter {
                name(in: record, at: 0x08) == "__LINKEDIT" {
                 // The file size shrinks to what is left after the stale signature came
                 // off, and the offset moves past the gap the new segments occupy. The
-                // virtual size is left alone so the address range stays reserved and
-                // nothing new can be placed inside it; a segment whose vmsize exceeds
-                // its filesize is ordinary, and is how __bss already works.
+                // virtual size is left alone — a segment whose vmsize exceeds its
+                // filesize is ordinary and is how __bss already works — but the address
+                // moves up with the bytes, so the two orders agree.
                 if let shrunk = linkeditFileSize { writeU64(&record, 0x30, shrunk) }
                 writeU64(&record, 0x28, insertAt + gap)
+                writeU64(&record, 0x18, linkeditAddress)
+                linkeditRecord = record
+                continue
             } else if shift > 0 {
                 try shiftLinkeditOffsets(&record, command: command.command, by: shift)
             }
@@ -372,6 +403,9 @@ enum MachOWriter {
             }
             commands.append(contentsOf: record)
         }
+
+        // __LINKEDIT's own command last, so the list ends where the file does.
+        if let linkeditRecord { commands.append(contentsOf: linkeditRecord) }
 
         guard UInt64(commands.count) == keptCommandBytes + addedCommandBytes else {
             throw Failure.arithmeticOverflow

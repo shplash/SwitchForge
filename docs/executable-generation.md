@@ -46,10 +46,12 @@ the shape upstream refuses to produce.
 segment it was linked with, and the only command that changes is `LC_CODE_SIGNATURE`,
 which is removed because the pages it described have just been overwritten.
 
-The old append route is still run in CI, on the same executable, in the same job, so
-the difference between the two stays measurable rather than remembered. CI also counts
-the segments that may execute, from Apple's own reading of the file (`otool`'s
-`initprot`), and fails if the count is not one and the name is not `__TEXT`.
+**CI runs the in-place route only.** The append route is still reachable —
+`MachOWriter.append` and `Scripts/macho-poc`'s `append`, `nopayload`, `harmless` and
+`dataonly` modes are kept — but no workflow step invokes them, so nothing in CI
+measures the old shape any more. CI does count the segments that may execute, from
+Apple's own reading of the file (`otool`'s `initprot`), and fails if the count is not
+one and the name is not `__TEXT`.
 
 **Still unproven.** Whether iOS loads a bundle whose `__TEXT` bytes changed after
 linking, and whether `getsectiondata` returns them. That needs the `machotest` IPA
@@ -216,9 +218,21 @@ sx0, &z0)` matches a segment name exactly, so a section under a new segment name
 one the vendored host cannot find without being edited.
 
 - Benefit, had it worked: no size limit, no oversized template.
-- Status: **kept, not used.** `MachOWriter.append` and `Scripts/macho-poc`'s
-  `append`, `nopayload`, `harmless` and `dataonly` modes still run, so the
-  difference between the two routes stays observable rather than remembered.
+- Status: **kept in the code, not exercised by CI.** `MachOWriter.append` and
+  `Scripts/macho-poc`'s `append`, `nopayload`, `harmless` and `dataonly` modes are
+  still there and can be run by hand against a built executable, which is what they
+  were for; no workflow step calls them. They are kept because the measurement that
+  abandoned the route should be repeatable, not because the route is a fallback.
+- **The dyld rule this route broke is now enforced.** The first version of `append`
+  put the new content in the gap before `__LINKEDIT` and then listed the new segments'
+  commands *after* `__LINKEDIT`'s, so the commands did not follow the file.
+  `dyld3::UnsafeHeader::validSemanticsSegments` refuses that, naming the earlier
+  segment — `segment '__LINKEDIT' file offset out of order` — while `codesign` accepted
+  the file. `MachO.validate` now checks both orders in one pass
+  (`checkSegmentOrder`), transcribed from dyld's own loop and tested in `MachOTests`,
+  and `append` holds `__LINKEDIT`'s command back so it is written last with its address
+  moved above the new segments. A file from this route is therefore refused by the
+  signer, not by dyld, which is the measurement it is kept for.
 
 The proof-of-concept marker is written into `__TEXT,__dmcode` under (A), which is
 also where upstream puts a module's code. A successful device run therefore proves
