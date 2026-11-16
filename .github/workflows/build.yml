@@ -77,7 +77,21 @@ jobs:
   build:
     name: Build and package the IPA
     needs: sources
-    runs-on: macos-15
+    # **Intel, deliberately, and not `macos-15`.**
+    #
+    # `macos-15` is the arm64 label, and that is the pool GitHub says is capacity
+    # constrained ("jobs targeting macOS arm64 runners may experience longer queue
+    # times"). Five runs in a row were cancelled before a single step ran, at exactly
+    # 15 minutes, with "the job was not acquired by Runner of type hosted even after
+    # multiple attempts". Nothing in the code was ever reached, so every failure read
+    # the same and none of them could be diagnosed.
+    #
+    # `macos-15-intel` is a different, standard x64 runner (`actions/runner-images`
+    # lists it beside `macos-15-large`), so it queues in its own pool. The output is
+    # unchanged by the host's architecture: this builds for the `iphoneos` SDK, so
+    # the app and the tests are arm64 whatever the runner is. The simulator the tests
+    # use is x86_64 here, which is fine — they are logic tests that start no app.
+    runs-on: macos-15-intel
     timeout-minutes: 30
     steps:
       - name: Check out the repository
