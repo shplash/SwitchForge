@@ -9,8 +9,9 @@ set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
 
 fail=0
+failures=()
 ok()   { echo "  ok   $*"; }
-bad()  { echo "  FAIL $*"; fail=1; }
+bad()  { echo "  FAIL $*"; failures+=("$*"); fail=1; }
 
 echo "Files"
 for f in App/Sources/SwitchForgeApp.swift \
@@ -709,6 +710,11 @@ echo
 if [ "$fail" -eq 0 ]; then
   echo "All source checks passed."
 else
+  echo "===== failed source checks ====="
+  for message in "${failures[@]}"; do
+    echo "  $message"
+  done
+  echo "===== end of failed source checks ====="
   echo "Source checks failed."
 fi
 exit "$fail"
