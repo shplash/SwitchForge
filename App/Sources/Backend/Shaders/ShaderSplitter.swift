@@ -333,7 +333,7 @@ enum ShaderSplitter {
                 + "\(ByteText.string(Int64(maxScannedBytes))) this scans")
             return
         }
-        var taken = Set<String>()
+        var taken = Set<Int>()
         scanBNSH(input, into: &out, taken: &taken)
         scanGLSLCOutputs(input, into: &out, taken: &taken)
         scanBareControlSections(input, into: &out, taken: &taken)
@@ -354,7 +354,7 @@ enum ShaderSplitter {
     /// The magic is four bytes, so false hits are certain and only outputs that pass the
     /// whole triple check are kept: the control magic, a control length that is a multiple
     /// of four and at least `0x760`, and `+0x704` agreeing with the code area's length.
-    static func scanGLSLCOutputs(_ input: Input, into out: inout Scan, taken: inout Set<String>) {
+    static func scanGLSLCOutputs(_ input: Input, into out: inout Scan, taken: inout Set<Int>) {
         let bytes = input.bytes
         var search = 0
         while search < bytes.count - 4 {
@@ -368,12 +368,13 @@ enum ShaderSplitter {
             // Several stages compiled as one program: every GPU code section is read
             // through the header, and they must all be distinguishable.
             if count(of: controlMagic, in: bytes, from: start, to: end) > 1 {
-                for (control, code) in glslcSections(bytes, at: start, size: layout.size) ?? [] {
-                    guard let stage = stage(control: control, code: code),
-                          disagreement(stage: stage, control: control, code: code) == nil else { continue }
-                    record(stage: stage, control: control, code: code,
+                for section in glslcSections(bytes, at: start, size: layout.size) ?? [] {
+                    guard let stage = stage(control: section.control, code: section.code),
+                          disagreement(stage: stage, control: section.control, code: section.code) == nil
+                    else { continue }
+                    record(stage: stage, control: section.control, code: section.code,
                            source: "\(input.label)#GLSLC@0x\(String(start, radix: 16))#var",
-                           into: &out, taken: &taken)
+                           controlOffset: section.controlOffset, into: &out, taken: &taken)
                 }
                 continue
             }
@@ -383,6 +384,7 @@ enum ShaderSplitter {
             var control: [UInt8] = []
             var code: [UInt8] = []
             var stage: Stage?
+            var usedControlOffset = controlAt
             if controlAt + 0x708 <= end {
                 let controlLength = Int(u32(bytes, controlAt + 0x20))
                 let codeLength = Int(u32(bytes, controlAt + 0x704))
@@ -406,6 +408,7 @@ enum ShaderSplitter {
                 guard sections.count == 1 else { continue }
                 control = sections[0].control
                 code = sections[0].code
+                usedControlOffset = sections[0].controlOffset
                 guard let found = stage(control: control, code: code),
                       disagreement(stage: found, control: control, code: code) == nil else { continue }
                 stage = found
@@ -413,7 +416,7 @@ enum ShaderSplitter {
             guard let stage else { continue }
             record(stage: stage, control: control, code: code,
                    source: "\(input.label)#GLSLC@0x\(String(start, radix: 16))",
-                   into: &out, taken: &taken)
+                   controlOffset: usedControlOffset, into: &out, taken: &taken)
         }
     }
 
@@ -429,11 +432,16 @@ enum ShaderSplitter {
     }
 
     /// Every GPU code section of a GLSLC output, from its section headers.
-    static func glslcSections(_ bytes: [UInt8], at start: Int, size: Int) -> [(control: [UInt8], code: [UInt8])]? {
+    ///
+    /// `controlOffset` is where the section's control bytes sit in the whole file, so the
+    /// bare reader knows this control section is already accounted for.
+    static func glslcSections(
+        _ bytes: [UInt8], at start: Int, size: Int
+    ) -> [(control: [UInt8], code: [UInt8], controlOffset: Int)]? {
         let layout = glslcLayout(bytes, at: start)
         guard layout.count > 0, layout.count <= 16 else { return nil }
         guard start + layout.first + layout.stride * layout.count <= bytes.count else { return nil }
-        var out: [(control: [UInt8], code: [UInt8])] = []
+        var out: [(control: [UInt8], code: [UInt8], controlOffset: Int)] = []
         for index in 0..<layout.count {
             let header = start + layout.first + layout.stride * index
             guard header + 0x40 <= bytes.count else { return nil }
@@ -455,7 +463,8 @@ enum ShaderSplitter {
                   codeStart + codeLength <= bytes.count else { return nil }
             out.append((
                 control: Array(bytes[controlStart..<(controlStart + controlLength)]),
-                code: Array(bytes[codeStart..<(codeStart + codeLength)])
+                code: Array(bytes[codeStart..<(codeStart + codeLength)]),
+                controlOffset: controlStart
             ))
         }
         return out
@@ -475,7 +484,7 @@ enum ShaderSplitter {
     ///
     /// Every offset is relative to the archive's start, which is why a BNSH embedded in a
     /// larger file needs no unpacking: the archive is read where it lies.
-    static func scanBNSH(_ input: Input, into out: inout Scan, taken: inout Set<String>) {
+    static func scanBNSH(_ input: Input, into out: inout Scan, taken: inout Set<Int>) {
         let bytes = input.bytes
         var search = 0
         while search < bytes.count - 8 {
@@ -502,7 +511,7 @@ enum ShaderSplitter {
                     if let pair = bnshPair(bytes, base: base, descriptor: descriptor) {
                         record(stage: stage, control: pair.control, code: pair.code,
                                source: "\(input.label)#BNSH@0x\(String(base, radix: 16))#var\(index)",
-                               into: &out, taken: &taken)
+                               controlOffset: pair.controlOffset, into: &out, taken: &taken)
                     } else {
                         out.refusals.append(
                             "\(input.label) BNSH @0x\(String(base, radix: 16)) variation \(index) \(stage.rawValue): "
@@ -517,7 +526,7 @@ enum ShaderSplitter {
     /// One BNSH stage descriptor's two halves, or nil when its offsets leave the file.
     private static func bnshPair(
         _ bytes: [UInt8], base: Int, descriptor: Int
-    ) -> (control: [UInt8], code: [UInt8])? {
+    ) -> (control: [UInt8], code: [UInt8], controlOffset: Int)? {
         guard descriptor + 0x20 <= bytes.count else { return nil }
         let controlAt = Int(u64(bytes, base + descriptor + 8))
         let codeAt = Int(u64(bytes, base + descriptor + 0x10))
@@ -533,7 +542,7 @@ enum ShaderSplitter {
         let control = Array(bytes[controlStart..<(controlStart + controlLength)])
         let code = Array(bytes[codeStart..<(codeStart + codeLength)])
         guard Array(control.prefix(4)) == controlMagic else { return nil }
-        return (control, code)
+        return (control, code, controlStart)
     }
 
     /// Control sections in no known container: `raw_shaders` in `shader_split.py`.
@@ -546,12 +555,17 @@ enum ShaderSplitter {
     /// control section an earlier reader already used: a code area that passes every check
     /// can still be the neighbour's, and pairing it here would produce a record that is
     /// internally consistent and translated from the wrong bytes.
-    static func scanBareControlSections(_ input: Input, into out: inout Scan, taken: inout Set<String>) {
+    static func scanBareControlSections(_ input: Input, into out: inout Scan, taken: inout Set<Int>) {
         let bytes = input.bytes
         var search = 0
         while search < bytes.count - 4 {
             guard let at = find(controlMagic, in: bytes, from: search, to: bytes.count) else { break }
             search = at + 4
+            // A control section a container reader already paired is not paired again: its
+            // neighbour would pass the same checks and produce a second shader that is not
+            // one. This is the check the comment above promises, and it needs the offset,
+            // which is why `taken` holds offsets and not keys.
+            guard !taken.contains(at) else { continue }
             guard at % 4 == 0 else { continue }
             guard at + 0x708 <= bytes.count else { continue }
             let controlLength = Int(u32(bytes, at + 0x20))
@@ -574,12 +588,9 @@ enum ShaderSplitter {
                 guard find(controlMagic, in: code, from: 0, to: code.count) == nil else { continue }
                 guard let stage = stage(control: control, code: code),
                       disagreement(stage: stage, control: control, code: code) == nil else { continue }
-                let signature = "\(at):\(codeAt)"
-                guard !taken.contains(signature) else { placed = true; break }
                 record(stage: stage, control: control, code: code,
                        source: "\(input.label)#RAW@0x\(String(at, radix: 16))",
-                       into: &out, taken: &taken)
-                taken.insert(signature)
+                       controlOffset: at, into: &out, taken: &taken)
                 placed = true
                 break
             }
@@ -596,19 +607,22 @@ enum ShaderSplitter {
 
     /// Files one shader, or notes that the same key was found with different bytes.
     ///
-    /// A key is a content hash, so two copies of one shader collapse to one record by
-    /// construction. Two copies that do **not** match mean the key rule and the pairing
-    /// disagree, and picking one would translate the wrong bytes for whoever asked for the
-    /// other. That is a refusal, not a choice.
+    /// `controlOffset` is where the control section sits in the file being scanned. It is
+    /// recorded in `taken` so the bare reader, which runs last, does not pair a control
+    /// section a container reader already accounted for: re-pairing one with a different
+    /// neighbour's code area would produce a second, internally consistent shader that is
+    /// not one.
     private static func record(
         stage: Stage,
         control: [UInt8],
         code: [UInt8],
         source: String,
+        controlOffset: Int,
         into out: inout Scan,
-        taken: inout Set<String>
+        taken: inout Set<Int>
     ) {
         let key = key(control: control, code: code)
+        taken.insert(controlOffset)
         if let existing = out.shaders.firstIndex(where: { $0.key == key }) {
             // The key hashes the control section's first bytes and the whole code area, so
             // two shaders share a key only when those bytes are identical — which is what
@@ -621,11 +635,9 @@ enum ShaderSplitter {
                         + "two hold different code under it"
                 )
             }
-            taken.insert(key)
             return
         }
         out.shaders.append(Found(key: key, stage: stage, control: control, code: code, source: source))
-        taken.insert(key)
         if stage == .compute {
             if let group = threadGroup(control), group.allSatisfy({ $0 > 0 }) {
                 let shared = sharedMemory(control) ?? 0
