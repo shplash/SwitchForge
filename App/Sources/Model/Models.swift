@@ -161,7 +161,7 @@ enum StageCatalog {
                 // archive is imported through Files, not carried inside the IPA.
                 BuildStage(id: "data", title: "Write the game data image", detail: "Pack the extracted game data into one indexed image, verify every file against it and publish it for import through Files."),
                 BuildStage(id: "rewrite", title: "Rewrite game modules", detail: "Patch the Switch modules so they run on the host in place of Horizon."),
-                BuildStage(id: "split", title: "Split and translate shaders", detail: "Find every shader program and translate its GPU code to SPIR-V, then to MSL."),
+                BuildStage(id: "split", title: "Split and translate shaders", detail: "Find the game's shader programs in its own files and package them for translation. The translation itself is not built: turning NVN machine code into MSL needs a C#/.NET compiler this app cannot run."),
                 BuildStage(id: "metal", title: "Compile Metal libraries", detail: "Compile each MSL source into a Metal library on the device."),
                 BuildStage(id: "link", title: "Link the host executable", detail: "Write the game's code into a Mach-O and link the host against it."),
                 // "ad-hoc sign the executable" used to be in this line, and the

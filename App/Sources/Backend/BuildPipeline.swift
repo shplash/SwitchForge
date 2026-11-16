@@ -85,7 +85,7 @@ struct BuildPipeline {
         case "rewrite":
             return await rewriteStage(context: context, report: report)
         case "split":
-            return splitStage(context: context)
+            return await splitStage(context: context, report: report)
         case "metal":
             return await metalStage(context: context, report: report)
         case "link":
@@ -1011,15 +1011,229 @@ struct BuildPipeline {
         return .done(note)
     }
 
-    private static func splitStage(context: Context) -> StageOutcome {
-        .blocked(
-            "Half of this stage is built and half is not, and the half that is not is the one that "
-                + "starts it. Reading a split package is done (`ShaderPackage`: the `BTCDBTCD` records, "
-                + "indexed by key the way `dmsh_build.py` does, never by position). Producing one needs "
-                + "upstream's per-engine scanners in `shader_split.py` — 3,540 lines over about two dozen "
-                + "engines — and then the translation from NVN to Metal, which upstream does with "
-                + "`dmsh_xlate`, a committed .NET NativeAOT binary. An iOS app cannot exec another "
-                + "program, so that binary cannot run here at all. See docs/stages-7-10.md."
+    // MARK: - Stage 7: the shaders
+
+    /// The most of one file the shader scan reads into memory.
+    ///
+    /// A shader container is kilobytes to a few megabytes, and the largest module a game
+    /// ships is tens. Reading a multi-gigabyte RomFS file whole would be the allocation that
+    /// gets the app killed on a phone, so a file past this is reported as not scanned rather
+    /// than read.
+    static let maxShaderInputBytes = 64 * 1024 * 1024
+
+    /// How much of the RomFS the scan reads in total, across all its files.
+    ///
+    /// The ExeFS is always scanned whole: it is tens of megabytes and it is where a game's
+    /// own code, and most of its shaders, live. A RomFS can be fifteen gigabytes, so its
+    /// files are read in path order until this budget is spent and the note says how many
+    /// were read and how many were not. A budget that ran out is a measurement, not a
+    /// silent miss.
+    static let maxShaderRomFSBytes = 512 * 1024 * 1024
+
+    /// Real work: find the game's shader programs and package them for translation.
+    ///
+    /// **What is built, and what is not.** The extraction half is here: the game's own bytes
+    /// are scanned for shader programs, each one's control section is paired with its code
+    /// area, and the `BTCDBTCD` packages, `shader_map.tsv` and `shader_facts.tsv` that
+    /// `dmsh_build.py` reads are written and then read back. The translation half is not
+    /// built, and this returns `.blocked` with the split it produced rather than a `.done`
+    /// it did not earn: NVN machine code to Metal Shading Language is what upstream does
+    /// with `dmsh_xlate`, a committed .NET NativeAOT binary built from Ryujinx's shader
+    /// compiler, and an iOS app can neither exec it nor link a C# compiler.
+    private static func splitStage(context: Context, report: Reporter) async -> StageOutcome {
+        let buildFolder = context.layout.builds
+            .appendingPathComponent(context.jobID.uuidString, isDirectory: true)
+        let extract = buildFolder.appendingPathComponent("extract", isDirectory: true)
+        let exefs = extract.appendingPathComponent("ExeFS", isDirectory: true)
+        let romfs = extract.appendingPathComponent("RomFS", isDirectory: true)
+        let output = buildFolder.appendingPathComponent("shaders", isDirectory: true)
+
+        let manager = FileManager.default
+        guard manager.fileExists(atPath: exefs.path) else {
+            Diagnostics.error(.split, "No extracted ExeFS to scan for shaders", [exefs.path])
+            return .blocked(
+                "There is no extracted ExeFS to scan for shaders. Run the module extraction stage "
+                    + "first: a game's own code is where most of its shaders are, so a folder without "
+                    + "it cannot be split."
+            )
+        }
+
+        var inputs: [ShaderSplitter.Input] = []
+        var notScanned: [String] = []
+        var romfsScanned = 0
+        var romfsBytes = 0
+        var romfsNotRead = 0
+
+        /// Reads one file, or records why it was not read. Nothing here is allowed to fail the
+        /// stage: a file that cannot be read is one file's worth of shaders missing, and the
+        /// note says so.
+        func add(_ url: URL, label: String) {
+            let attributes = (try? manager.attributesOfItem(atPath: url.path)) ?? [:]
+            let size = (attributes[.size] as? NSNumber)?.intValue ?? 0
+            guard size > 0 else { return }
+            guard size <= maxShaderInputBytes else {
+                notScanned.append("\(label): \(ByteText.string(Int64(size))), past the "
+                    + "\(ByteText.string(Int64(maxShaderInputBytes))) this reads")
+                return
+            }
+            guard let data = try? Data(contentsOf: url) else {
+                notScanned.append("\(label): could not be read")
+                return
+            }
+            inputs.append(ShaderSplitter.Input(label: label, bytes: [UInt8](data)))
+        }
+
+        // The ExeFS first and whole: a game's own code is small and it is where its shaders
+        // usually are.
+        let modules = ((try? manager.contentsOfDirectory(atPath: exefs.path)) ?? []).sorted()
+        for name in modules {
+            add(exefs.appendingPathComponent(name), label: name)
+        }
+
+        // Then the RomFS, in path order, until its budget is spent. Its files sit under
+        // `files/`, which is where `RomFSExtractor` publishes them and where
+        // `GameDataArchive` reads them back from.
+        let extraction = try? RomFSExtractor.loadManifest(at: romfs)
+        if let extraction {
+            let root = romfs.appendingPathComponent(RomFSExtractor.filesFolderName, isDirectory: true)
+            for file in extraction.files {
+                if romfsBytes >= maxShaderRomFSBytes {
+                    romfsNotRead += 1
+                    continue
+                }
+                romfsScanned += 1
+                romfsBytes += file.bytes
+                add(root.appendingPathComponent(file.path), label: "RomFS/\(file.path)")
+            }
+        }
+
+        Diagnostics.info(.split, "Files to scan for shaders", [
+            "ExeFS \(modules.count) file(s)",
+            "RomFS \(romfsScanned) scanned of \(romfsScanned + romfsNotRead), "
+                + "\(ByteText.string(Int64(romfsBytes)))",
+            "not scanned \(notScanned.count)"
+        ])
+        for line in notScanned.prefix(20) { Diagnostics.warn(.split, line) }
+        report(LogLine(level: .info, text: "Scanning \(inputs.count) file(s) for shader programs."))
+
+        var scan = ShaderSplitter.Scan()
+        for input in inputs {
+            if context.cancellation.isCancelled {
+                return .failed("The build was stopped before the shader scan finished.")
+            }
+            ShaderSplitter.scan(input, into: &scan)
+        }
+        Diagnostics.info(.split, "Scan finished", [
+            "shaders \(scan.shaders.count)",
+            "compute answers \(scan.facts.count)",
+            "conflicts \(scan.conflicts.count)",
+            "refusals \(scan.refusals.count)"
+        ])
+
+        let produced: ShaderSplitter.Output
+        do {
+            produced = try ShaderSplitter.output(from: scan) { ShaderSplitter.groupName(for: $0) }
+        } catch let failure as ShaderSplitter.Failure {
+            Diagnostics.error(.split, "The shaders could not be packaged", failure)
+            if case .noShaders = failure { return .blocked(failure.localizedDescription) }
+            return .failed(failure.localizedDescription)
+        } catch {
+            Diagnostics.error(.split, "The shaders could not be packaged", error)
+            return .failed(error.localizedDescription)
+        }
+
+        do {
+            try manager.createDirectory(at: output, withIntermediateDirectories: true)
+            for package in produced.packages {
+                try Data(package.bytes).write(
+                    to: output.appendingPathComponent(package.name), options: .atomic
+                )
+            }
+            try Data(produced.map.utf8).write(
+                to: output.appendingPathComponent("shader_map.tsv"), options: .atomic
+            )
+            try Data(produced.facts.utf8).write(
+                to: output.appendingPathComponent("shader_facts.tsv"), options: .atomic
+            )
+        } catch {
+            Diagnostics.error(.split, "The split shaders could not be written", error)
+            return .failed("The split shaders could not be written: \(error.localizedDescription)")
+        }
+
+        // Read every package back the way stage 8 will: parse its records and check that the
+        // map names exactly the keys the package holds. A package written but unreadable is
+        // worse than none, because the next stage would translate from a file it cannot parse
+        // — and a record is found by its key, so a key the map does not name is a shader no
+        // stage will ever ask for.
+        let mapRows: [ShaderPackage.MapRow]
+        do {
+            mapRows = try ShaderPackage.map(from: produced.map)
+        } catch {
+            Diagnostics.error(.split, "The shader map does not read back", error)
+            return .failed("The shader map was written and does not read back: \(error.localizedDescription)")
+        }
+        var verified = 0
+        for package in produced.packages {
+            let url = output.appendingPathComponent(package.name)
+            let records: [ShaderPackage.Record]
+            do { records = try ShaderPackage.records(in: [UInt8](try Data(contentsOf: url))) }
+            catch {
+                Diagnostics.error(.split, "\(package.name) does not read back", error)
+                return .failed("The shader package \(package.name) was written and does not read back: "
+                    + error.localizedDescription)
+            }
+            let expected = Set(mapRows.filter { $0.package == package.name }.map { $0.key })
+            let actual = Set(records.map { $0.key })
+            guard expected == actual else {
+                return .failed(
+                    "The shader package \(package.name) holds \(actual.count) record(s) and the map "
+                        + "names \(expected.count) for it, so the two disagree about what is in it."
+                )
+            }
+            verified += records.count
+            report(LogLine(
+                level: .good,
+                text: "  \(package.name) — \(records.count) record(s), \(ByteText.string(Int64(package.bytes.count))), "
+                    + "read back and matched against the map"
+            ))
+        }
+
+        let stagesText = ShaderSplitter.Stage.allCases
+            .compactMap { stage -> String? in
+                guard let count = produced.perStage[stage], count > 0 else { return nil }
+                return "\(count) \(stage.label)"
+            }
+            .joined(separator: ", ")
+        for line in produced.refusals.prefix(10) { Diagnostics.warn(.split, line) }
+        for line in produced.skipped { Diagnostics.warn(.split, line) }
+
+        Diagnostics.info(.split, "Split finished", [
+            "shaders \(produced.count)",
+            "packages \(produced.packages.map { "\($0.name) (\($0.bytes.count) bytes)" }.joined(separator: ", "))",
+            "verified records \(verified)",
+            "stages \(stagesText)"
+        ])
+
+        let readBack = "\(verified) record(s) over \(produced.packages.count) package(s) were read back "
+            + "and every key matched the map"
+        let romfsText = romfsNotRead > 0
+            ? " The RomFS budget ran out with \(romfsNotRead) file(s) not read, so a shader kept only "
+                + "in one of those is not in this package set."
+            : ""
+
+        return .blocked(
+            "Split \(produced.count) shader program(s) into \(produced.packages.count) package(s) in "
+                + "\(output.lastPathComponent)/"
+                + (stagesText.isEmpty ? "" : " (\(stagesText))")
+                + ", with shader_map.tsv and shader_facts.tsv beside them; \(readBack)."
+                + romfsText
+                + " **The translation half of this stage is not built, so this stops here.** Turning "
+                + "NVN machine code into Metal Shading Language is what upstream does with "
+                + "`dmsh_xlate`, a committed .NET NativeAOT binary built from Ryujinx's shader "
+                + "compiler; an iOS app cannot exec another program, and that compiler is C#/.NET "
+                + "rather than anything this app can link. So the game's shaders are found and "
+                + "packaged, and none of them is translated: stage 8 has no MSL to compile, and "
+                + "nothing downstream can render."
         )
     }
 

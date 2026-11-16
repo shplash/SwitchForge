@@ -42,6 +42,7 @@ enum Diagnostics {
         case ivfc        // the IVFC chain
         case romfs       // RomFS metadata and files
         case archive     // the DMROMFS1 image
+        case split       // finding and packaging the game's shader programs
         case macho       // Mach-O reading and rewriting
         case metal       // on-device Metal compilation
         case io          // files, folders, space

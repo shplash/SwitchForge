@@ -47,6 +47,7 @@ for f in App/Sources/SwitchForgeApp.swift \
          App/Sources/Backend/Archive/GameDataArchive.swift \
          App/Sources/Backend/Shaders/ShaderPackage.swift \
          App/Sources/Backend/Shaders/ShaderLibrary.swift \
+         App/Sources/Backend/Shaders/ShaderSplitter.swift \
          App/Sources/Backend/Host/RomFSIdentity.swift \
          App/Sources/Backend/IPA/ZipWriter.swift \
          App/Sources/Backend/IPA/IPAPackager.swift \
@@ -68,6 +69,7 @@ for f in App/Sources/SwitchForgeApp.swift \
          App/Tests/ExeFSExtractorTests.swift \
          App/Tests/ShaderPackageTests.swift \
          App/Tests/ShaderLibraryTests.swift \
+         App/Tests/ShaderSplitterTests.swift \
          App/Tests/RomFSIdentityTests.swift \
          App/Tests/IPAPackagingTests.swift \
          App/Tests/ProgramSelectionTests.swift \
@@ -567,13 +569,41 @@ for stage in splitStage linkStage packageStage; do
   fi
 done
 # Stage 7's extraction half is upstream's per-engine scanners and its translator is a
-# committed native binary an iOS app cannot run. That gap has not closed, so the stage
-# has to keep reporting it rather than returning a .done it cannot back.
+# committed native binary an iOS app cannot run. The splitter is now built, so what has to
+# hold is that the stage writes what it reports and still refuses to call the shaders
+# translated.
 split_body=$(sed -n '/private static func splitStage/,/^    }$/p' App/Sources/Backend/BuildPipeline.swift)
 if printf '%s' "$split_body" | grep -q '\.blocked('; then
   ok "the shader splitter still reports the capability gap it has"
 else
   bad "splitStage no longer reports a blocker, so it may be claiming shaders it did not produce"
+fi
+# A stage that writes nothing and says it split shaders is the failure this project keeps
+# having to fix, so the write and the read-back are both required by name.
+if grep -q 'Data(package.bytes).write(' App/Sources/Backend/BuildPipeline.swift; then
+  ok "the split stage writes the packages it reports"
+else
+  bad "the split stage reports shader packages without writing any"
+fi
+if grep -q 'ShaderPackage.records(in:' App/Sources/Backend/BuildPipeline.swift; then
+  ok "the split stage reads every package back the way the next stage will"
+else
+  bad "the split stage never reads its own packages back"
+fi
+# The three containers the splitter reads, and the bound that stops it reading a whole game.
+for name in controlMagic glslcMagic bnshMagic maxScannedBytes; do
+  if grep -q "static let $name" App/Sources/Backend/Shaders/ShaderSplitter.swift; then
+    ok "ShaderSplitter defines $name"
+  else
+    bad "ShaderSplitter does not define $name"
+  fi
+done
+# A record is found by its key, so a key that is not the format's 16 hex digits would make
+# a record nothing can find. The writer must refuse it rather than write a zeroed key.
+if grep -q 'case badKey' App/Sources/Backend/Shaders/ShaderSplitter.swift; then
+  ok "a key that cannot be written into a record is a refusal"
+else
+  bad "nothing refuses a malformed shader key, so a record could be written under a zeroed one"
 fi
 # The linker and the packager do real work now, so what has to hold is that each one
 # either produces its file or says why not. A stage that returns .done without writing
