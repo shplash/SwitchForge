@@ -383,7 +383,9 @@ enum ShaderSplitter {
             guard let controlAt = find(controlMagic, in: bytes, from: start, to: end) else { continue }
             var control: [UInt8] = []
             var code: [UInt8] = []
-            var stage: Stage?
+            // Named `readStage`, not `stage`: a local called `stage` would shadow the
+            // `stage(control:code:)` function this block has to call.
+            var readStage: Stage?
             var usedControlOffset = controlAt
             if controlAt + 0x708 <= end {
                 let controlLength = Int(u32(bytes, controlAt + 0x20))
@@ -396,14 +398,14 @@ enum ShaderSplitter {
                     code = Array(bytes[codeStart..<(codeStart + codeLength)])
                     if let found = stage(control: control, code: code),
                        disagreement(stage: found, control: control, code: code) == nil {
-                        stage = found
+                        readStage = found
                     }
                 }
             }
             // SDK 4's GLSLC writes control sections whose `+0x20` runs twelve bytes short,
             // so the code area is not right after them; the output's own section header
             // says where both are. Only an output the rule above rejected is read this way.
-            if stage == nil {
+            if readStage == nil {
                 let sections = glslcSections(bytes, at: start, size: layout.size) ?? []
                 guard sections.count == 1 else { continue }
                 control = sections[0].control
@@ -411,10 +413,10 @@ enum ShaderSplitter {
                 usedControlOffset = sections[0].controlOffset
                 guard let found = stage(control: control, code: code),
                       disagreement(stage: found, control: control, code: code) == nil else { continue }
-                stage = found
+                readStage = found
             }
-            guard let stage else { continue }
-            record(stage: stage, control: control, code: code,
+            guard let readStage else { continue }
+            record(stage: readStage, control: control, code: code,
                    source: "\(input.label)#GLSLC@0x\(String(start, radix: 16))",
                    controlOffset: usedControlOffset, into: &out, taken: &taken)
         }
