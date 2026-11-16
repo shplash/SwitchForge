@@ -32,18 +32,19 @@ Everything else follows from that:
   false. The two pieces of it worth keeping — `MachO.checkSegmentOrder` and the
   ordering of `__LINKEDIT`'s command in `MachOWriter.append` — were ported into `main`
   before it was closed.
-- **CI has not reported green on `main` since the packaging stages landed, and the
-  cause of the last failure is now known.** Two runs produced no result at all — the
-  last was cancelled after 15 minutes with "the job was not acquired by Runner of type
-  hosted", which is GitHub's macOS capacity and not this project. The run before that
-  failed at `Run the source checks`, and the check is identified: the awk that requires
-  every `.done` to carry a note accepted only a literal on the same line, so
-  `return .done(note)` in the rewrite stage — a note, just not a literal — was counted
-  as a `.done` with nothing to say. The awk now accepts any argument, and
-  `Scripts/check-sources.sh` prints every failure under
-  `===== failed source checks =====` at the end. **Nothing in stages 9 and 10 has ever
-  been compiled**: the next run is their first compile, and a compile error there is
-  the most likely next thing to see.
+- **CI is green on `main`.** Job `133659806848` on `2ee20af`: `Source checks` passed in 4s
+  and `Build and package the IPA` passed in 6m 11s — the app target compiled, every unit
+  test ran, the Mach-O experiment passed on the executable that job built, and both IPAs
+  were packaged and attached. That is the first green run since the packaging stages
+  landed, and the first time stages 7, 9 and 10 were ever compiled.
+- The failure before it was real and worth remembering: a local `var stage: Stage?` shadowed
+  the static `stage(control:code:)` function, so two call sites in the same block resolved
+  to the variable. The compiler said exactly that — `cannot call value of non-function type
+  'ShaderSplitter.Stage?'`.
+- **The runner is `macos-15-intel`, deliberately.** `macos-15` is the arm64 label and that
+  pool is capacity constrained: five runs in a row were cancelled before a single step ran,
+  with "the job was not acquired by Runner of type hosted". The Intel pool is separate, and
+  the `iphoneos` output is identical.
 
 **Real-device, real-dump evidence — app 0.1.0 build 70, iPhone16,1, iOS 27.0.1,
 `The King is Watching [0100F2B023A26000][v0].nsp`, Program NCA at package offset
@@ -80,14 +81,11 @@ reason to change these rules.
 The extraction half is done and device-proven. The packaging half is written and has
 never been compiled. In this order:
 
-1. **Get `main` green again.** The source check that was failing is fixed — see "Where
-   the repository stands". What is left is the first compile of stages 9 and 10, which
-   has not happened: a compile error there is the most likely next thing to see.
-   `App/Tests/EmbedPlannerTests.swift` covers the stage-9 planner's arithmetic and every
-   refusal it makes — an unaligned patch area, a text end that is not a whole
-   instruction, a patch area inside the text, a missing field, a value that is not
-   hexadecimal, and a folder with no fixups file — so that half is unit-tested as soon
-   as the target builds. Until `main` is green, no IPA is published.
+1. **Run a build on a phone.** CI is green, so `SwitchForge-<version>-<build>.ipa` on the
+   draft `builds` release is a build that compiled and passed its tests. Stages 1–6 are
+   device-proven; stage 7 is not, and this is the run that would show whether the splitter
+   finds shaders in a real game. It will still stop there, because the translator is not
+   built — see below.
 2. **Run the executable gate on a phone.** `SwitchForge-machotest-<version>-<build>.ipa`
    is built and attached to the draft `builds` release; sideloading it and tapping
    Settings › Executable › Check the executable's sections is the one question nothing
