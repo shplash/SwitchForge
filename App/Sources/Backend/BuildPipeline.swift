@@ -83,7 +83,7 @@ struct BuildPipeline {
         case "romfs":
             return await romfsStage(context: context, report: report)
         case "rewrite":
-            return rewriteStage(context: context)
+            return await rewriteStage(context: context, report: report)
         case "split":
             return splitStage(context: context)
         case "metal":
@@ -854,18 +854,147 @@ struct BuildPipeline {
         ProgramSelector.blockedReason(for: decision, unreadable: unreadable)
     }
 
-    // MARK: - Stages that are not built yet
-    //
-    // Each of these names the specific missing component and the evidence for
-    // it. They are deliberately not stubs that pretend to run: a stage that
-    // cannot produce its output must not report that it did.
+    // MARK: - Stage 6: rewriting the modules
 
-    private static func rewriteStage(context: Context) -> StageOutcome {
-        .blocked(
-            "Not built yet. The module rewriter is upstream nxnative's `patch_nso.py`, which is not "
-                + "vendored here. It also depends on a game profile (a table of build IDs, cuts and "
-                + "hooks) that has to exist before a build can start."
-        )
+    /// Rewrites the game's own code so it can run on an Apple chip.
+    ///
+    /// **This is not upstream's `patch_nso.py`.** That is 2,069 lines of Python over the
+    /// Capstone disassembler, and an iOS app can run neither. `NSORewriter` is a Swift
+    /// rewriter for the instruction classes whose encoding is fixed enough to recognise
+    /// without a decoder, and it says which classes it changed and which it only counted.
+    /// Both halves of that are in the note this stage returns, so a build never reads as
+    /// "the module is ready" when part of it is not.
+    ///
+    /// What it writes is the pair `dm/ios/tools/gen_embed.py` reads — `<name>.patched.bin`
+    /// and `<name>.fixups.tsv` — so a module this produces can be embedded by upstream's
+    /// own toolchain unchanged.
+    private static func rewriteStage(context: Context, report: Reporter) async -> StageOutcome {
+        let buildFolder = context.layout.builds
+            .appendingPathComponent(context.jobID.uuidString, isDirectory: true)
+        let exefs = buildFolder.appendingPathComponent("extract", isDirectory: true)
+            .appendingPathComponent("ExeFS", isDirectory: true)
+        let output = buildFolder.appendingPathComponent("rewrite", isDirectory: true)
+
+        let manager = FileManager.default
+        guard manager.fileExists(atPath: exefs.path) else {
+            Diagnostics.error(.rewrite, "No extracted ExeFS to rewrite", [exefs.path])
+            return .blocked(
+                "There is no extracted ExeFS to rewrite. Run the module extraction stage first: the "
+                    + "rewriter works on the files it published, so a folder without them cannot be "
+                    + "rewritten."
+            )
+        }
+
+        // The modules a game's own executable is made of. `subsdk*` are the GPU drivers,
+        // which the host replaces rather than runs, and `main.npdm` is metadata rather
+        // than code — rewriting either would be work with nothing to show for it.
+        let candidates = ["main", "rtld", "sdk"]
+        let present = candidates.filter { manager.fileExists(atPath: exefs.appendingPathComponent($0).path) }
+        guard !present.isEmpty else {
+            Diagnostics.error(.rewrite, "The ExeFS holds none of the modules a rewrite applies to")
+            return .failed(
+                "The ExeFS holds no file named main, rtld or sdk, so there is nothing to rewrite. "
+                    + "The extraction may not have completed."
+            )
+        }
+
+        do {
+            try manager.createDirectory(at: output, withIntermediateDirectories: true)
+        } catch {
+            return .failed("The rewrite folder could not be created: \(error.localizedDescription)")
+        }
+
+        var rewritten: [(name: String, result: NSORewriter.Result)] = []
+        var skipped: [(name: String, why: String)] = []
+
+        for name in present {
+            let url = exefs.appendingPathComponent(name)
+            let module: NSO.Module
+            do {
+                module = try NSO.load(url: url)
+            } catch {
+                // A module this cannot read is reported and skipped, not a failed build:
+                // the others are still worth rewriting, and the note says which one was
+                // left alone and why.
+                Diagnostics.warn(.rewrite, "\(name) was not rewritten", [error.localizedDescription])
+                skipped.append((name, error.localizedDescription))
+                continue
+            }
+
+            if context.cancellation.isCancelled {
+                return .failed("The build was stopped before the module rewrite finished.")
+            }
+
+            do {
+                let result = try NSORewriter.rewrite(module: module, name: name)
+                try Data(result.patched).write(to: output.appendingPathComponent("\(name).patched.bin"))
+                try Data(result.fixups.utf8).write(to: output.appendingPathComponent("\(name).fixups.tsv"))
+                rewritten.append((name, result))
+
+                Diagnostics.info(.rewrite, "\(name) rewritten", [
+                    "build \(module.header.buildID)",
+                    "image \(result.image.count) byte(s), file \(result.patched.count) byte(s)",
+                    "text ends at 0x\(String(result.textEnd, radix: 16))",
+                    "patch area at 0x\(String(result.patchOffset, radix: 16))",
+                    "exclusive accesses given ordering \(result.rewrites.count)",
+                    "already ordered \(result.alreadyOrdered)"
+                ])
+                for outstanding in result.outstanding {
+                    Diagnostics.warn(.rewrite, "\(name): \(outstanding.kind) left for the host", [
+                        "\(outstanding.count) site(s)",
+                        "first at " + outstanding.firstOffsets.map { "0x" + String($0, radix: 16) }.joined(separator: ", ")
+                    ])
+                }
+            } catch {
+                Diagnostics.error(.rewrite, "\(name) could not be rewritten", error)
+                skipped.append((name, error.localizedDescription))
+            }
+        }
+
+        guard !rewritten.isEmpty else {
+            let why = skipped.map { "\($0.name): \($0.why)" }.joined(separator: " ")
+            return .failed("No module could be rewritten. \(why)")
+        }
+
+        let changes = rewritten.reduce(0) { $0 + $1.result.rewrites.count }
+        let outstanding = rewritten.flatMap { entry in
+            entry.result.outstanding.map { "\(entry.name): \($0.count) \($0.kind)" }
+        }
+        for entry in rewritten {
+            report(LogLine(
+                level: entry.result.rewrites.isEmpty ? .warn : .good,
+                text: "  \(entry.name).patched.bin — \(entry.result.rewrites.count) instruction(s) changed, "
+                    + "\(entry.result.alreadyOrdered) already ordered, patch area at "
+                    + "0x\(String(entry.result.patchOffset, radix: 16))"
+            ))
+        }
+        for entry in skipped {
+            report(LogLine(level: .warn, text: "  \(entry.name) was not rewritten: \(entry.why)"))
+        }
+
+        // The stage is done when it has produced its files, and the note says exactly
+        // what it did and what it left. It does not claim the modules are ready to run:
+        // the sites it counted need a host that answers them, and no host is vendored.
+        let note = "Rewrote \(rewritten.count) module(s) into \(output.lastPathComponent)/ as "
+            + rewritten.map { "\($0.name).patched.bin" }.joined(separator: ", ")
+            + " with a .fixups.tsv beside each, in the layout `gen_embed.py` reads. "
+            + "\(changes) exclusive access instruction(s) were given acquire/release ordering, which is "
+            + "what Apple's cores need and the Switch's did not; \(rewritten.reduce(0) { $0 + $1.result.alreadyOrdered }) "
+            + "already had it. "
+            + (outstanding.isEmpty
+                ? "Every site this class of rewrite covers was handled. "
+                : "Left for the host, counted rather than changed: \(outstanding.joined(separator: "; ")). ")
+            + (skipped.isEmpty ? "" : "Not rewritten: \(skipped.map { $0.name }.joined(separator: ", ")). ")
+            + "This is not upstream's `patch_nso.py`: that is 2,069 lines over a disassembler this app "
+            + "cannot run, and the sites above are the difference. The modules cannot be run without a "
+            + "host, and no host is vendored."
+
+        Diagnostics.info(.rewrite, "Rewrite finished", [
+            "modules \(rewritten.map { $0.name }.joined(separator: ", "))",
+            "instructions changed \(changes)",
+            "sites left for the host \(outstanding.count)"
+        ])
+        return .done(note)
     }
 
     private static func splitStage(context: Context) -> StageOutcome {

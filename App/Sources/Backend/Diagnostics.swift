@@ -38,6 +38,7 @@ enum Diagnostics {
         case keys        // key file inspection (names only)
         case crypto      // NCA header, key area, section keys
         case exefs       // ExeFS section and its HierarchicalSha256 chain
+        case rewrite     // the module rewriter: what it changed and what it left
         case ivfc        // the IVFC chain
         case romfs       // RomFS metadata and files
         case archive     // the DMROMFS1 image
