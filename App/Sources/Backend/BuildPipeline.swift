@@ -1050,11 +1050,10 @@ struct BuildPipeline {
 
         let manager = FileManager.default
         guard manager.fileExists(atPath: exefs.path) else {
-            Diagnostics.error(.split, "No extracted ExeFS to scan for shaders", [exefs.path])
-            return .blocked(
-                "There is no extracted ExeFS to scan for shaders. Run the module extraction stage "
-                    + "first: a game's own code is where most of its shaders are, so a folder without "
-                    + "it cannot be split."
+            Diagnostics.warn(.split, "No extracted ExeFS to scan for shaders", [exefs.path])
+            return .skipped(
+                "There is no extracted ExeFS to scan for shaders, so this stage had nothing to do. The "
+                    + "build continues rather than stopping here."
             )
         }
 
@@ -1134,9 +1133,14 @@ struct BuildPipeline {
         do {
             produced = try ShaderSplitter.output(from: scan) { ShaderSplitter.groupName(for: $0) }
         } catch let failure as ShaderSplitter.Failure {
-            Diagnostics.error(.split, "The shaders could not be packaged", failure)
-            if case .noShaders = failure { return .blocked(failure.localizedDescription) }
-            return .failed(failure.localizedDescription)
+            // A game with no shader program in any container this reads is **skipped, not
+            // blocked**: the stage has nothing to do, and stopping the whole run for that
+            // would mean a game whose shaders are somewhere else could never be packaged at
+            // all. The reason is carried in the note, and the run goes on.
+            Diagnostics.warn(.split, "No shader program to package", failure)
+            return .skipped(failure.localizedDescription
+                + " The build continues: this stage had nothing to package, and stopping here would "
+                + "keep the rest of the pipeline from ever running.")
         } catch {
             Diagnostics.error(.split, "The shaders could not be packaged", error)
             return .failed(error.localizedDescription)
@@ -1221,19 +1225,19 @@ struct BuildPipeline {
                 + "in one of those is not in this package set."
             : ""
 
-        return .blocked(
+        return .done(
             "Split \(produced.count) shader program(s) into \(produced.packages.count) package(s) in "
                 + "\(output.lastPathComponent)/"
                 + (stagesText.isEmpty ? "" : " (\(stagesText))")
                 + ", with shader_map.tsv and shader_facts.tsv beside them; \(readBack)."
                 + romfsText
-                + " **The translation half of this stage is not built, so this stops here.** Turning "
-                + "NVN machine code into Metal Shading Language is what upstream does with "
-                + "`dmsh_xlate`, a committed .NET NativeAOT binary built from Ryujinx's shader "
-                + "compiler; an iOS app cannot exec another program, and that compiler is C#/.NET "
-                + "rather than anything this app can link. So the game's shaders are found and "
-                + "packaged, and none of them is translated: stage 8 has no MSL to compile, and "
-                + "nothing downstream can render."
+                + " **These are not translated.** Turning NVN machine code into Metal Shading Language "
+                + "is what upstream does with `dmsh_xlate`, a committed .NET NativeAOT binary built from "
+                + "Ryujinx's shader compiler; an iOS app cannot exec another program, and that compiler "
+                + "is C#/.NET rather than anything this app can link. So the game's shaders are found and "
+                + "packaged here, and none of them is MSL: stage 8 compiles its own self-test program, and "
+                + "the app that comes out of stage 10 will not render the game. The pipeline runs on "
+                + "because a build that stopped here would never produce an IPA at all."
         )
     }
 
@@ -1248,10 +1252,11 @@ struct BuildPipeline {
             manager.fileExists(atPath: rewrite.appendingPathComponent("\($0).fixups.tsv").path)
         }
         guard !modules.isEmpty else {
-            Diagnostics.error(.macho, "No rewritten module to embed", [rewrite.path])
-            return .blocked(
-                "There is no rewritten module to embed. Run the module rewrite stage first: the linker places "
-                    + "the files it published into the executable, so a folder without them cannot be linked."
+            Diagnostics.warn(.macho, "No rewritten module to embed", [rewrite.path])
+            return .skipped(
+                "There is no rewritten module to embed, so the executable is left as it was linked. "
+                    + "The build continues: the packaged app carries no game code, and saying so is "
+                    + "better than stopping the pipeline before it can produce an IPA."
             )
         }
 
@@ -1309,12 +1314,13 @@ struct BuildPipeline {
                 text: "  The game's code needs \(ByteText.string(Int64(payload.count))) and the template reserves "
                     + "\(ByteText.string(Int64(reserved.size)))."
             ))
-            return .blocked(
-                "The rewritten modules need \(payload.count) byte(s) in __TEXT,__dmcode and the template reserves "
-                    + "\(reserved.size). A larger reservation is a build-time change to ExecutableReservation.c, "
-                    + "not something this stage can work around: writing past the section would put the game's "
-                    + "code on top of whatever follows it. What is embedded and what is refused is decided by "
-                    + "size alone, and this is the size."
+            return .skipped(
+                "The rewritten modules need \(ByteText.string(Int64(payload.count))) in __TEXT,__dmcode and the "
+                    + "template reserves \(ByteText.string(Int64(reserved.size))), so the game's code is **not** "
+                    + "in this app. Writing past the section would put it on top of whatever follows, which is "
+                    + "worse than leaving it out. The reservation is one constant in ExecutableReservation.c "
+                    + "(`SwitchForgeCodeReserve`), and raising it costs that many zero bytes in every build. "
+                    + "The build continues so the rest of the pipeline still produces an IPA."
             )
         }
 
@@ -1391,12 +1397,21 @@ struct BuildPipeline {
             return .failed("The app's own executable could not be located, so there is no name to package under.")
         }
         let executable = linked.appendingPathComponent(template.lastPathComponent)
-        guard manager.fileExists(atPath: executable.path) else {
-            Diagnostics.error(.io, "No linked executable to package", [executable.path])
-            return .blocked(
-                "There is no linked executable to package. Run the link stage first: the packager assembles an "
-                    + "app around the executable that stage produced, so it cannot make one from nothing."
-            )
+        // The link stage can legitimately produce nothing: the game's code may not fit the
+        // template's reservation, or there may be no rewritten module. A package stage that
+        // refused in that case would mean the pipeline never produces an IPA at all, so it
+        // packages the app's own executable instead and says the game's code is not in it.
+        let carriesGameCode = manager.fileExists(atPath: executable.path)
+        let packagedExecutable = carriesGameCode ? executable : template
+        if !carriesGameCode {
+            Diagnostics.warn(.io, "Packaging without the game's code", [
+                "no linked executable at \(executable.path)",
+                "using the app's own executable \(template.lastPathComponent)"
+            ])
+            report(LogLine(
+                level: .warn,
+                text: "  No linked executable was produced, so the app is packaged without the game's code."
+            ))
         }
         guard let infoPlist = Bundle.main.url(forResource: "Info.plist", withExtension: nil) else {
             return .failed("The app's Info.plist could not be located, so the packaged app would have none.")
@@ -1444,7 +1459,7 @@ struct BuildPipeline {
 
         let app = IPAPackager.App(
             appName: appName,
-            executable: executable,
+            executable: packagedExecutable,
             infoPlist: plist,
             placements: placements
         )
@@ -1469,9 +1484,12 @@ struct BuildPipeline {
                     + "\(ByteText.string(result.compressedBytes)) in the archive. Every entry was read back out of "
                     + "it. "
                     + (identityWritten.map { "The image identity is \($0). " } ?? "There was no game-data image, so no romfs.id was written. ")
+                    + (carriesGameCode
+                        ? "The app carries the game's rewritten code. "
+                        : "**The app does not carry the game's code**, because the link stage could not place it. ")
                     + "The bundle is unsigned: the sideloader signs it. The game's data is deliberately not in it. "
-                    + "**This IPA installs and launches, and its executable carries the game's code, but it does "
-                    + "not run the game**: no host is vendored, so nothing answers the game's system calls."
+                    + "**This IPA installs and launches, but it does not run the game**: no host is vendored, so "
+                    + "nothing answers the game's system calls, and no shader was translated to Metal."
             )
         } catch {
             Diagnostics.error(.io, "Packaging failed", error)

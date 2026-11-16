@@ -570,15 +570,19 @@ for stage in splitStage linkStage packageStage; do
     bad "$stage has disappeared from BuildPipeline"
   fi
 done
-# Stage 7's extraction half is upstream's per-engine scanners and its translator is a
-# committed native binary an iOS app cannot run. The splitter is now built, so what has to
-# hold is that the stage writes what it reports and still refuses to call the shaders
-# translated.
+# Stage 7's extraction half is built; its translator is not, and that must be stated. What
+# must **not** happen is the stage stopping the run: a `.blocked` here means stages 8, 9 and
+# 10 never execute and no IPA is ever produced, whatever the game.
 split_body=$(sed -n '/private static func splitStage/,/^    }$/p' App/Sources/Backend/BuildPipeline.swift)
 if printf '%s' "$split_body" | grep -q '\.blocked('; then
-  ok "the shader splitter still reports the capability gap it has"
+  bad "splitStage blocks the run, so no game can ever reach the packaging stages"
 else
-  bad "splitStage no longer reports a blocker, so it may be claiming shaders it did not produce"
+  ok "the shader stage does not stop the pipeline"
+fi
+if printf '%s' "$split_body" | grep -q 'These are not translated'; then
+  ok "the shader stage says plainly that its output is not translated"
+else
+  bad "the shader stage does not say that its output is not translated"
 fi
 # A stage that writes nothing and says it split shaders is the failure this project keeps
 # having to fix, so the write and the read-back are both required by name.
