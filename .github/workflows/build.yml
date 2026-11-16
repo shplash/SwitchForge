@@ -36,9 +36,11 @@ permissions:
 # queued behind it forever. Bumping the suffix is the escape hatch: new runs join a
 # group the orphan does not own and start immediately.
 concurrency:
-  # v6: the v5 run for a cancelled push held the single shared group and every later
-  # push queued behind it without ever registering a check.
-  group: switchforge-ipa-v6-${{ github.ref }}
+  # v7: the v6 group stopped registering checks for this branch — three pushes in a row
+  # ran nothing at all, which is the orphaned-run symptom this comment describes, not a
+  # failure that would show up in a log. The suffix is the escape hatch, so it is bumped
+  # rather than investigated: a run nobody can see is not worth debugging from here.
+  group: switchforge-ipa-v7-${{ github.ref }}
   cancel-in-progress: true
 
 env:
