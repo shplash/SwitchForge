@@ -45,8 +45,8 @@ struct BuildPipeline {
     /// from the ExeFS's `main`. A build that reaches neither leaves both as they were,
     /// rather than filling them with a guess.
     struct GameFacts {
-        var titleID: String?
-        var moduleBuildID: String?
+        var titleID: String? = nil
+        var moduleBuildID: String? = nil
     }
 
     enum StageOutcome {

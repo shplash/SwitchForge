@@ -176,48 +176,45 @@ end of file would overlap them, which is not a valid Mach-O. So appending into
 two ways out, and they differ in what they cost:
 
 **(A) Reserve the tail of `__TEXT` inside the template.** The template carries a
-placeholder section of a fixed maximum size, placed inside `__TEXT` before
-`__LINKEDIT`, with spare `section_64` slots and spare `sizeofcmds` room in the
-header. At patch time SwitchForge rewrites the placeholder's `sectname` and
-`sectname`-adjacent fields, writes the module's bytes into the reserved file
-region, and adds the `__DM…W` segment at the end of the file.
+placeholder section of a fixed maximum size, placed inside `__TEXT`, with the
+alignment `loader.c` demands. At patch time SwitchForge writes the module's bytes
+into the reserved file region. **This is the route the code takes**:
+`App/Sources/Backend/MachO/ExecutableReservation.c` reserves `__TEXT,__dmcode` at
+16 KB alignment, and `MachOWriter.write(_:toSectionIn:section:of:fileLength:)` fills
+it, adding no load command and moving no byte.
 
-- Cost: the template is as large as the reservation, for every game, whether or
-  not it needs it. A game whose text is larger than the reservation cannot be
-  built, and that is a hard failure the app must report rather than a limit to
-  work around.
-- Nothing else in the file moves, so every existing offset stays valid.
+- Cost: the template is as large as the reservation, for every game, whether or not
+  it needs it. A game whose text is larger than the reservation cannot be built, and
+  that is a hard failure the app reports rather than a limit to work around. The gate
+  experiment reserves one megabyte; a finished template reserves what the module it
+  carries needs.
+- Nothing else in the file moves, so every existing offset stays valid, and the
+  executable keeps the one segment with execute permission it was linked with.
 
-**(B) Append a new executable segment at the end of the file, and teach the host
-to find the sections there.** The appended segment carries `x0`, `x1` and `x2` as
-well as `__img`… except that it cannot: `x0` must be found under `__TEXT`. So the
-host's lookup has to change.
+**(B) Append a new executable segment at the end of the file, and teach the host to
+find the sections there.** This was built first, and it was measured twice:
+`codesign --verify --deep --strict` refused the signed result on two consecutive
+runs — once with a one-megabyte virtual gap above `__LINKEDIT`, once with every
+virtual range packed tight — while the unrewritten app IPA, signed by the same step
+in the same run, passed. Both explanations the project had offered for that refusal
+were therefore wrong, and **the cause of the refusal has never been established**.
 
-The host's lookup is `getsectiondata(IMAGE_MH, "__TEXT", sx0, &z0)`, which matches
-a segment name exactly. Since SwitchForge builds the template from its own vendored
-host sources, it can replace that call with its own function that scans the load
-commands for a section by *sectname*, accepting `__TEXT` or a SwitchForge-specific
-segment name. The executable-segment requirement is then met by giving the new
-segment `initprot = r-x`.
+Two things are true about (B) regardless of that cause. Upstream's own generator
+states the constraint it works under: *"code going into the single executable
+segment `__TEXT` only (Apple ITMS-90999: only one segment with execute permission is
+allowed)"*. And (B) requires a host change — `getsectiondata(IMAGE_MH, "__TEXT",
+sx0, &z0)` matches a segment name exactly, so a section under a new segment name is
+one the vendored host cannot find without being edited.
 
-- Cost: a small, explicit deviation from upstream's loader, in code this project
-  owns and builds. Two executable segments are fine for sideloading; ITMS-90999 is
-  an App Store submission rule, not a loader rule.
-- Benefit: no size limit, no oversized template, and nothing in the file moves.
+- Benefit, had it worked: no size limit, no oversized template.
+- Status: **kept, not used.** `MachOWriter.append` and `Scripts/macho-poc`'s
+  `append`, `nopayload`, `harmless` and `dataonly` modes still run, so the
+  difference between the two routes stays observable rather than remembered.
 
-**(B) is the route that scales**, and it is the one worth testing first. (A) stays
-as the fallback that keeps upstream's loader untouched.
-
-**`MachOWriter` implements (B).** It creates one new `LC_SEGMENT_64` per planned
-segment, each holding only sections whose `segname` is that segment's name, with
-`initprot` of `r-x` for the module's code and `rw` for `__img`. Nothing in the file
-moves. The cost that (B) names — a host lookup that does not assume `__TEXT` — is
-paid later, when the host is vendored; it is not paid by the writer.
-
-The proof of concept deliberately uses a segment name of its own, `__DMPOCT`, rather
-than `__TEXT`, so that a successful device run also proves the new segment is
-reachable at all. If the marker came back only from `__TEXT` and never from a new
-segment, route (B) would be dead and (A) would be the only option.
+The proof-of-concept marker is written into `__TEXT,__dmcode` under (A), which is
+also where upstream puts a module's code. A successful device run therefore proves
+the thing the product needs: that bytes written into `__TEXT` after linking are
+mapped and reachable through `getsectiondata`.
 
 ### What upstream's own linker output contains
 
@@ -239,10 +236,14 @@ Three facts follow, and two of them change what this document assumed:
    has to be this project's own — which is why (B) below costs a host change.
 2. **Upstream is limited to one executable segment, deliberately.** `gen_embed.py`
    line 1: *"code going into the single executable segment `__TEXT` only (Apple
-   ITMS-90999: only one segment with execute permission is allowed)"*. That rule is
-   App Store submission validation, not a dyld rule, and a sideloaded IPA never goes
-   through it — but it is the reason upstream cannot do what (B) does, and it is
-   worth knowing before assuming the two designs are interchangeable.
+   ITMS-90999: only one segment with execute permission is allowed)"*. That is the
+   constraint upstream builds under, and it is the constraint the in-place route
+   keeps. It is **not** offered here as the explanation for the `codesign --verify
+   --strict` refusals this project measured: that cause was never established, and
+   asserting one from reasoning is what produced two wrong explanations already.
+   What is established is narrower and sufficient — the append route was refused
+   twice on a signed bundle, and the in-place route removes the second executable
+   segment entirely.
 3. **The whole image is remapped at run time.** The pieces are not adjacent in the
    executable; `loader.c` reserves one contiguous address range and `vm_remap`s them
    back at their original relative offsets, so PC-relative addressing inside the game
@@ -393,17 +394,19 @@ and a list of segments to add, it produces a new file in which:
 
 `MachOSelfTest` (`MachO/MachOSelfTest.swift`) is the device half: it reads this
 build's own executable, and asks `getsectiondata` for the section a patcher would
-add. On the ordinary IPA it reports that the section is absent, which is correct
-rather than a failure.
+write into. On the ordinary IPA it reports that the section is present and holds no
+marker, which is correct rather than a failure: the section is space the linker
+reserved, and only the machotest build has bytes written into it.
 
 ### What has been run
 
 | Check | Where | Result |
 |---|---|---|
 | The writer on synthetic executables, in both directions | `App/Tests/MachOWriterTests.swift` | passes in CI |
-| The writer on the **real** `SwitchForge` executable | `.github/workflows/build.yml` | runs in CI |
-| The result read by Apple's `otool` (segments, sections, no `LC_CODE_SIGNATURE`, marker at the reported offset) | same workflow step | runs in CI |
-| The rewritten bundle re-signed and verified with `codesign` | same workflow step | runs in CI |
+| The writer on the **real** `SwitchForge` executable, in place | `.github/workflows/build.yml` | runs in CI |
+| The result read by Apple's `otool` (`__TEXT,__dmcode` present, segment count unchanged, no `LC_CODE_SIGNATURE`, marker at the reported offset) | same workflow step | runs in CI |
+| The rewritten bundle re-signed and verified with `codesign --verify --deep --strict` | same workflow step | runs in CI |
+| Exactly one segment may execute, counted from `otool`'s `initprot` | same workflow step | runs in CI |
 | iOS launches a rewritten executable | `machotest` IPA on a device | **not yet** |
 | `getsectiondata` returns the marker | Settings › Executable on a device | **not yet** |
 
@@ -413,19 +416,19 @@ The last two are the whole remaining question. Everything up to them is answered
 
 1. Download `SwitchForge-machotest-<version>-<build>.ipa` from the `builds` draft
    release. Its executable is the ordinary build's, rewritten by `MachOWriter` and
-   then ad-hoc signed, and it carries `__DMPOCT,__dmpocx0` holding `53 57 46 4F 52
-   47 45`.
+   then ad-hoc signed, and it carries `__TEXT,__dmcode` holding `53 57 46 4F 52 47
+   45`.
 2. Sideload it beside the ordinary build (it has its own bundle identifier,
    `com.shplash.switchforge.machotest`, so it installs rather than replaces).
 3. Open Settings › Executable and tap **Check the executable's sections**.
 4. If it launches and reports "Section in file: yes, Section in memory: yes, Marker
-   matches: yes", the architecture is proven: iOS accepted a load-command table
-   written after linking, and `getsectiondata` returned the appended bytes.
+   matches: yes", the architecture is proven: iOS accepted a `__TEXT` whose bytes
+   were changed after linking, and `getsectiondata` returned them.
 
 If it fails, the failure is specific and each case has a next step: an app that
 does not install points at the signature; one that installs and does not launch
-points at the layout dyld validates; one that launches and finds the section in the
-file but not in memory points at the segment's protection or the page mapping. The
+points at the layout dyld validates; one that launches and finds the marker in the
+file but not in memory points at the page mapping or the section's protection. The
 report says which of those happened, so the next change is a response to evidence
 rather than a guess.
 

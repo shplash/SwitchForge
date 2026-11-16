@@ -454,6 +454,10 @@ enum MachOWriter {
         case sectionHasNoFileContent(String)
         case doesNotFit(section: String, wanted: Int, capacity: UInt64)
         case readBackMismatch(section: String)
+        /// `LC_CODE_SIGNATURE` was still in the result after the rewrite. A stale blob
+        /// describes pages that have just changed, so it has to go before anyone signs
+        /// the bundle again.
+        case staleCodeSignature(section: String)
 
         var errorDescription: String? {
             switch self {
@@ -469,6 +473,9 @@ enum MachOWriter {
             case .readBackMismatch(let section):
                 return "The bytes written into \(section) are not the bytes read back, so the file is not what "
                     + "was intended."
+            case .staleCodeSignature(let section):
+                return "The rewrite of \(section) left LC_CODE_SIGNATURE in the load commands. A signature that "
+                    + "describes pages which have just changed would be handed to whoever signs the bundle next."
             }
         }
     }
@@ -596,12 +603,12 @@ enum MachOWriter {
         let at = Int(placed.offset)
         guard at + bytes.count <= output.count,
               Array(output[at..<(at + bytes.count)]) == bytes else {
-            throw WriteFailure.readBackMismatch("\(segmentName),\(sectionName)")
+            throw WriteFailure.readBackMismatch(section: "\(segmentName),\(sectionName)")
         }
         // The command that described the old signature must be gone. A stale one would
         // hand whoever signs the result a blob describing pages that have changed.
         guard result.codeSignature == nil else {
-            throw WriteFailure.readBackMismatch("\(segmentName),\(sectionName)")
+            throw WriteFailure.staleCodeSignature(section: "\(segmentName),\(sectionName)")
         }
 
         return (

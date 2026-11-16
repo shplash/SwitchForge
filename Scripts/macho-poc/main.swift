@@ -166,24 +166,27 @@ if mode == "inplace" {
 }
 
 // The lookup `getsectiondata` makes, done again here so a placement that changed
-// after validation cannot slip through.
-do {
-    let image = try MachO.parse(result, fileLength: UInt64(result.count))
-    try MachO.validate(image, fileLength: UInt64(result.count))
-    guard let section = image.section(reservedSegment, reservedSection) else {
-        fail("\(reservedSegment),\(reservedSection) is not in the rewritten executable")
+// after validation cannot slip through. Only the in-place route writes into the
+// reserved section, so only it is held to the marker.
+if mode == "inplace" {
+    do {
+        let image = try MachO.parse(result, fileLength: UInt64(result.count))
+        try MachO.validate(image, fileLength: UInt64(result.count))
+        guard let section = image.section(reservedSegment, reservedSection) else {
+            fail("\(reservedSegment),\(reservedSection) is not in the rewritten executable")
+        }
+        let start = Int(section.offset)
+        guard start + marker.count <= result.count,
+              Array(result[start..<(start + marker.count)]) == marker else {
+            fail("the bytes at \(reservedSegment),\(reservedSection) are not the marker; they are "
+                + "\(Array(result[start..<min(start + marker.count, result.count)]))")
+        }
+        guard image.codeSignature == nil else {
+            fail("a code signature survived the rewrite")
+        }
+    } catch {
+        fail("the rewritten executable does not validate: \(error.localizedDescription)")
     }
-    let start = Int(section.offset)
-    guard start + marker.count <= result.count,
-          Array(result[start..<(start + marker.count)]) == marker else {
-        fail("the bytes at \(reservedSegment),\(reservedSection) are not the marker; they are "
-            + "\(Array(result[start..<min(start + marker.count, result.count)]))")
-    }
-    guard image.codeSignature == nil else {
-        fail("a code signature survived the rewrite")
-    }
-} catch {
-    fail("the rewritten executable does not validate: \(error.localizedDescription)")
 }
 
 do {
