@@ -86,10 +86,10 @@ final class NSORewriterTests: XCTestCase {
 
     func testTheSystemRegisterMasksRecogniseTheFourForms() {
         let cases: [(word: UInt32, value: UInt32)] = [
-            (Self.mrsTPIDR, NSORewriter.mrsTPIDR),
-            (Self.mrsTPIDRRO, NSORewriter.mrsTPIDRRO),
-            (Self.msrTPIDR, NSORewriter.msrTPIDR),
-            (Self.mrsCNTPCT, NSORewriter.mrsCNTPCT)
+            (Self.mrsTPIDR, NSORewriter.mrsThreadPointer),
+            (Self.mrsTPIDRRO, NSORewriter.mrsThreadLocalRegion),
+            (Self.msrTPIDR, NSORewriter.msrThreadPointer),
+            (Self.mrsCNTPCT, NSORewriter.mrsCounter)
         ]
         for entry in cases {
             XCTAssertEqual(
@@ -100,12 +100,12 @@ final class NSORewriterTests: XCTestCase {
         // The register field is the low five bits, so another destination is the same
         // instruction and must still be recognised.
         XCTAssertEqual(
-            (Self.mrsTPIDR | 7) & NSORewriter.systemRegisterMask, NSORewriter.mrsTPIDR,
+            (Self.mrsTPIDR | 7) & NSORewriter.systemRegisterMask, NSORewriter.mrsThreadPointer,
             "mrs x7, tpidr_el0 is the same read into a different register"
         )
         // `mrs x0, tpidr_el1` is a different register and must not match.
         XCTAssertNotEqual(
-            0xD53B_D020 & NSORewriter.systemRegisterMask, NSORewriter.mrsTPIDR
+            0xD53B_D020 & NSORewriter.systemRegisterMask, NSORewriter.mrsThreadPointer
         )
     }
 
@@ -272,7 +272,9 @@ final class NSORewriterTests: XCTestCase {
         XCTAssertEqual(parsed["TEXT_END"], "0x" + String(result.textEnd, radix: 16))
         XCTAssertEqual(parsed["RO_OFF"], "0x1000")
         XCTAssertEqual(parsed["DATA_OFF"], "0x2000")
-        XCTAssertEqual(parsed["BUILD_ID"], String(repeating: "11", count: 32))
+        // The build ID is the first 0x10 bytes of the 0x20-byte module ID, two hex
+        // digits each: 16 bytes of 0x11 is 32 characters, not 64.
+        XCTAssertEqual(parsed["BUILD_ID"], String(repeating: "11", count: 16))
     }
 
     // MARK: - Arithmetic
