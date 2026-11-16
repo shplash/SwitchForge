@@ -1301,21 +1301,29 @@ struct BuildPipeline {
         }
 
         let payload = plan.modules.flatMap { $0.pieces }.reduce([UInt8]()) { $0 + $1.bytes }
+        // **Trailing zeros are trimmed.** The section this is written into is a reservation of
+        // zeros in the template, so writing N bytes and leaving the rest alone produces exactly
+        // the same section as writing N plus a tail of zeros. A module's bss is the tail of its
+        // payload, and Balatro's is 277 MB of zeros: carrying them as file bytes made a 5.4 MB
+        // module refuse to fit any sane reservation. What is written is what is not already
+        // there, and the log records both sizes.
+        var writable = payload
+        while let last = writable.last, last == 0 { writable.removeLast() }
         Diagnostics.info(.macho, "Embedding", [
             "template \(template.lastPathComponent), \(templateBytes.count) byte(s)",
             "reserved \(reserved.size) byte(s) at file \(reserved.offset)",
-            "needed \(payload.count) byte(s)",
+            "needed \(payload.count) byte(s), \(writable.count) after trimming trailing zeros",
             "sections \(plan.sectionList.joined(separator: ", "))"
         ])
 
-        guard UInt64(payload.count) <= reserved.size else {
+        guard UInt64(writable.count) <= reserved.size else {
             report(LogLine(
                 level: .warn,
-                text: "  The game's code needs \(ByteText.string(Int64(payload.count))) and the template reserves "
+                text: "  The game's code needs \(ByteText.string(Int64(writable.count))) and the template reserves "
                     + "\(ByteText.string(Int64(reserved.size)))."
             ))
             return .skipped(
-                "The rewritten modules need \(ByteText.string(Int64(payload.count))) in __TEXT,__dmcode and the "
+                "The rewritten modules need \(ByteText.string(Int64(writable.count))) in __TEXT,__dmcode and the "
                     + "template reserves \(ByteText.string(Int64(reserved.size))), so the game's code is **not** "
                     + "in this app. Writing past the section would put it on top of whatever follows, which is "
                     + "worse than leaving it out. The reservation is one constant in ExecutableReservation.c "
@@ -1333,7 +1341,7 @@ struct BuildPipeline {
         let written: (bytes: [UInt8], written: MachOWriter.Written, image: MachO.Image)
         do {
             written = try MachOWriter.write(
-                payload,
+                writable,
                 toSectionIn: "__TEXT",
                 section: "__dmcode",
                 of: templateBytes,
