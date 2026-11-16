@@ -7,15 +7,16 @@
 // inside `__TEXT` at link time, so the game's bytes have somewhere to go that is already
 // part of the one executable segment the executable is allowed.
 //
-// **What it costs.** Eight megabytes of zeros in `__TEXT` of every build. The size is a
+// **What it costs.** Thirty-two megabytes of zeros in `__TEXT` of every build. The size is a
 // build-time parameter: a finished host would reserve what the module it carries needs, and
 // `MachOWriter.write` refuses to place more than a section holds rather than running past it.
 //
-// **Why eight, and not one.** One megabyte was chosen for the gate experiment, where the
-// marker is seven bytes. A real game's rewritten `main` is not: Balatro's is 5.4 MB, measured
-// on the device at build 130 (`image 5432328 byte(s)`), and with the bss carried as file bytes
-// it was 283 MB. `EmbedPlanner` no longer carries the bss, so 8 MB covers Balatro with room
-// for a larger module. A game past it is refused by name, not truncated.
+// **Why thirty-two, and not one.** One megabyte was chosen for the gate experiment, where the
+// marker is seven bytes. A real game's rewritten modules are not: measured on the device at
+// build 130, Balatro's are `main` 5.4 MB, `rtld` 65 KB and `sdk` 14.7 MB — about 20 MB
+// together — and with each module's bss carried as file bytes it was 283 MB instead.
+// `EmbedPlanner` no longer carries the bss, so 32 MB covers that game with room for a larger
+// `main`. A game past it is refused by name, not truncated.
 //
 // **Why a C file and not Swift.** The section has to exist in the *linked* image with a
 // fixed address and alignment, and `__TEXT` is written before any Swift code runs. An
@@ -32,4 +33,4 @@
 #define SWITCHFORGE_RESERVE
 #endif
 
-SWITCHFORGE_RESERVE const unsigned char SwitchForgeCodeReserve[8 * 1024 * 1024] = { 0 };
+SWITCHFORGE_RESERVE const unsigned char SwitchForgeCodeReserve[32 * 1024 * 1024] = { 0 };
