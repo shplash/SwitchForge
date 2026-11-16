@@ -975,19 +975,33 @@ struct BuildPipeline {
         // The stage is done when it has produced its files, and the note says exactly
         // what it did and what it left. It does not claim the modules are ready to run:
         // the sites it counted need a host that answers them, and no host is vendored.
-        let note = "Rewrote \(rewritten.count) module(s) into \(output.lastPathComponent)/ as "
-            + rewritten.map { "\($0.name).patched.bin" }.joined(separator: ", ")
-            + " with a .fixups.tsv beside each, in the layout `gen_embed.py` reads. "
-            + "\(changes) exclusive access instruction(s) were given acquire/release ordering, which is "
-            + "what Apple's cores need and the Switch's did not; \(rewritten.reduce(0) { $0 + $1.result.alreadyOrdered }) "
-            + "already had it. "
-            + (outstanding.isEmpty
-                ? "Every site this class of rewrite covers was handled. "
-                : "Left for the host, counted rather than changed: \(outstanding.joined(separator: "; ")). ")
-            + (skipped.isEmpty ? "" : "Not rewritten: \(skipped.map { $0.name }.joined(separator: ", ")). ")
-            + "This is not upstream's `patch_nso.py`: that is 2,069 lines over a disassembler this app "
-            + "cannot run, and the sites above are the difference. The modules cannot be run without a "
-            + "host, and no host is vendored."
+        let modulesText = rewritten.map { "\($0.name).patched.bin" }.joined(separator: ", ")
+        let alreadyOrdered = rewritten.reduce(0) { $0 + $1.result.alreadyOrdered }
+        let outstandingText: String
+        if outstanding.isEmpty {
+            outstandingText = "Every site this class of rewrite covers was handled. "
+        } else {
+            outstandingText = "Left for the host, counted rather than changed: "
+                + outstanding.joined(separator: "; ") + ". "
+        }
+        let skippedText: String
+        if skipped.isEmpty {
+            skippedText = ""
+        } else {
+            skippedText = "Not rewritten: " + skipped.map { $0.name }.joined(separator: ", ") + ". "
+        }
+        let note = [
+            "Rewrote \(rewritten.count) module(s) into \(output.lastPathComponent)/ as ",
+            modulesText,
+            " with a .fixups.tsv beside each, in the layout `gen_embed.py` reads. ",
+            "\(changes) exclusive access instruction(s) were given acquire/release ordering, which is ",
+            "what Apple's cores need and the Switch's did not; \(alreadyOrdered) already had it. ",
+            outstandingText,
+            skippedText,
+            "This is not upstream's `patch_nso.py`: that is 2,069 lines over a disassembler this app ",
+            "cannot run, and the sites above are the difference. The modules cannot be run without a ",
+            "host, and no host is vendored."
+        ].joined()
 
         Diagnostics.info(.rewrite, "Rewrite finished", [
             "modules \(rewritten.map { $0.name }.joined(separator: ", "))",
