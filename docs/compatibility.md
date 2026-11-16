@@ -36,8 +36,10 @@ unit-tested and CI-tested says nothing about whether a game has been through it.
 | Merge a game update (BKTR) | Not built | — | — | — |
 | Read an XCI game card image | Not built | — | — | — |
 | Read a game module (NSO): its segments, hashes and build ID | **In source, unit-tested** | upstream `dm/tools/nso.py`; Atmosphère `ldr_process_creation.cpp` | no | no |
-| Rewrite modules | Not built | — | — | — |
-| Split and translate shaders | Half built: reading a split package and packing `b-<V>.img` are **in source, unit-tested**; the splitter and the translator are not | upstream `shader_split.py`, `dmsh_build.py`, `shader_lib.py`; see [stages-7-10.md](stages-7-10.md) | partly | no |
+| Rewrite modules | **In source, unit-tested, CI-tested**; it ran on a real dump on a device and wrote three modules, but the sites it counts need a host | upstream `patch_nso.py` (for the instruction classes) | **yes** | **yes** — Balatro, three modules |
+| Split shaders out of a game's files | **In source, unit-tested**; **never run on a dump** | upstream `shader_split.py` (control section, GLSLC, BNSH) | no | no |
+| Translate NVN to MSL | **Not built** | upstream `dmsh_xlate`, a committed .NET binary built from Ryujinx's shader compiler | — | — |
+| Pack a shader library `b-<V>.img` | **In source, unit-tested** | upstream `shader_lib.py` | no | n/a |
 | Compile MSL on device | **In source** (self-test program) | — | yes | n/a |
 | Parse and validate a Mach-O | **In source, unit-tested** | Apple `loader.h`, upstream `loader.c` | n/a | n/a |
 | Append a segment and rewrite load commands | **In source, unit-tested**, and run on a real executable in CI | Apple `loader.h`, `otool` | no | n/a |

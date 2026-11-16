@@ -373,9 +373,9 @@ game's own files). A stage can be all of the first three and still useless.
 | Merge a game update (BKTR) | not built | must be a virtual filesystem over two sections, not a rewrite. **Core Keeper's update NSP was read, not merged**, and its RomFS failure is diagnosed as update selection — see "What the real builds proved" |
 | Read an XCI game card image | not built | |
 | Rewrite modules (stage 6) | in source, merged | another agent's; its ownership is not touched here. It writes `Builds/<jobID>/rewrite/`, which `linkStage` reads. Unverified since the packaging stages landed, because CI has not run green on them |
-| **Split** shaders out of the binaries (7a) | **not built** | upstream's per-engine scanners, 3,540 lines |
+| **Split** shaders out of the binaries (7a) | **in source, unit-tested** | `ShaderSplitter` reads three containers — the SDK's GLSLC output, NintendoWare's BNSH archives, and a bare control section paired with the code area beside it — and writes the `BTCDBTCD` packages, `shader_map.tsv` and `shader_facts.tsv` that `dmsh_build.py` reads. `splitStage` writes them and reads every one back against the map. **Never run on a dump**, and it does not read the engine-specific archives (Unity, Unreal, CPK, PAK), so a title whose shaders live only in one of those is reported as having none |
 | **Read** a split package (7b) | in source, unit-tested, CI-tested | `ShaderPackage`. A parser, not a splitter |
-| **Translate** NVN to Metal (7c) | **not built**; routes analysed | the sources are in hand and the block is stage 7a, not iOS — [stages-7-10.md](stages-7-10.md) §3.4 |
+| **Translate** NVN to Metal (7c) | **not built**; routes analysed | the sources are in hand and the block is that the translator is a .NET binary — [stages-7-10.md](stages-7-10.md) §3.4 |
 | Pack a shader library `b-<V>.img` | in source, unit-tested, CI-tested | `ShaderLibrary`; `V` is `dmsh_chain.py`'s, not this project's |
 | Compile MSL on device | in source, **device-run** | `MTLDevice.makeLibrary(source:)`, self-test program only |
 | Parse and validate a Mach-O | in source, unit-tested, CI-tested | |
@@ -646,9 +646,9 @@ that has never run; nothing after the image is evidence.
 - **`getsectiondata` on a device.** `SwitchForge-machotest.ipa` has never been
   sideloaded, so the executable gate is untested.
 - **A game executable, or an IPA holding one, that has ever been built.** Stages 9 and
-  10 are written and have never been compiled. Stage 7 — splitting shaders out of the
-  binaries and translating them to Metal — is not written at all, and the reasons it
-  was refused twice are in [stages-7-10.md](stages-7-10.md).
+  10 are written and have never been compiled. Stage 7's splitter is written and has
+  never been run on a dump, and its translator — NVN to MSL — is not written at all; the
+  reasons it was refused twice are in [stages-7-10.md](stages-7-10.md).
 - **A re-run of Core Keeper against the selection fix.** The cause is diagnosed from the
   source; the dump has not been put through the fixed build.
 - **Any title other than the two that have been run** — *The King is Watching* and
