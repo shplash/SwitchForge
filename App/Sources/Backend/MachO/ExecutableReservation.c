@@ -9,7 +9,7 @@
 //
 // **What it costs.** One megabyte of zeros in `__TEXT` of every build. The size is a
 // build-time parameter: a finished host would reserve what the module it carries needs,
-// and `MachOWriter.writeInto` refuses to place more than a section holds rather than
+// and `MachOWriter.write` refuses to place more than a section holds rather than
 // running past it. For the gate experiment one megabyte is far more than the marker needs.
 //
 // **Why a C file and not Swift.** The section has to exist in the *linked* image with a

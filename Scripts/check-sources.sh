@@ -41,6 +41,7 @@ for f in App/Sources/SwitchForgeApp.swift \
          App/Sources/Backend/Package/RomFSExtractor.swift \
          App/Sources/Backend/MachO/MachO.swift \
          App/Sources/Backend/MachO/MachOWriter.swift \
+         App/Sources/Backend/MachO/EmbedPlanner.swift \
          App/Sources/Backend/MachO/MachOSelfTest.swift \
          App/Sources/Backend/MachO/ExecutableReservation.c \
          App/Sources/Backend/Archive/GameDataArchive.swift \
@@ -59,6 +60,7 @@ for f in App/Sources/SwitchForgeApp.swift \
          App/Tests/RomFSExtractorTests.swift \
          App/Tests/MachOTests.swift \
          App/Tests/MachOWriterTests.swift \
+         App/Tests/EmbedPlannerTests.swift \
          App/Tests/NSOTests.swift \
          App/Tests/GameDataArchiveTests.swift \
          App/Tests/HostImageCompatibilityTests.swift \
@@ -151,7 +153,12 @@ stages=$(grep -c 'case "' App/Sources/Backend/BuildPipeline.swift || true)
 # longer ones are written. Grepping for `done("` alone reports those as missing.
 missing_notes=$(awk '
   /return \.done\(/ {
-    if ($0 ~ /"/) next
+    # An argument on the same line is a note, whether it is a literal or a variable.
+    # This used to require a literal, so `return .done(note)` — which carries a note
+    # just as well — was reported as a .done with nothing to say.
+    rest = $0
+    sub(/.*return \.done\(/, "", rest)
+    if (rest != "" && rest != ")") next
     getline nxt
     if (nxt ~ /^[[:space:]]*"/) next
     count++

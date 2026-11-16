@@ -200,7 +200,7 @@ enum EmbedPlanner {
                 grouped[piece.segment]?.append(piece)
             }
         }
-        return order.compactMap { segment in
+        return order.compactMap { segment -> MachOWriter.SegmentPlan? in
             guard let pieces = grouped[segment], !pieces.isEmpty else { return nil }
             let sections = pieces.map {
                 MachOWriter.SectionPlan(name: $0.section, bytes: $0.bytes)
