@@ -146,6 +146,17 @@ enum RomFSIdentity {
         return value
     }
 
+    @discardableResult
+    static func publish(image: URL, in documents: URL) throws -> URL {
+        let manager = FileManager.default
+        let link = documents.appendingPathComponent(hostImageName)
+        if (try? manager.destinationOfSymbolicLink(atPath: link.path)) != nil || manager.fileExists(atPath: link.path) {
+            try manager.removeItem(at: link)
+        }
+        try manager.createSymbolicLink(at: link, withDestinationURL: image)
+        return link
+    }
+
     // MARK: - Reading
 
     /// Parses a line the way `romfs_id_parse` does.

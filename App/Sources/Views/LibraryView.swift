@@ -176,7 +176,12 @@ struct GameDetailView: View {
 
             Section {
                 Button {
-                    playing = true
+                    if HostRuntime.prepare() {
+                        playing = true
+                    } else {
+                        model.lastError = HostRuntime.gameFilesMessage
+                            ?? "The runtime could not find this game's files."
+                    }
                 } label: {
                     Label("Play", systemImage: "play.fill")
                 }

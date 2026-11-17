@@ -8,26 +8,24 @@ struct HostRuntimeView: UIViewControllerRepresentable {
     func updateUIViewController(_ controller: UIViewController, context: Context) {}
 }
 
-/// What the app has to do before the runtime's root view appears: `dm_ios_main` is the boot
-/// half of upstream's `main.m` (directories, log, environment, module preload), split out of
-/// `main` so a SwiftUI app provides the entry point instead of a second `UIApplicationMain`.
+/// What has to happen before the runtime's root view appears: `dm_ios_main` is the boot half
+/// of upstream's `main.m` (directories, log, environment, module preload), split out of `main`
+/// so a SwiftUI app provides the entry point instead of a second `UIApplicationMain`.
+///
+/// It runs on Play and not at launch: it looks for the game's files, so a link this app has
+/// not made yet — a build that finishes after launch — is found by the next Play, and a build
+/// that publishes nothing leaves the reason for the player rather than a dead screen.
 enum HostRuntime {
     private static var booted = false
 
-    @discardableResult
-    static func boot() -> Bool {
-        if booted { return front_ios_boot_ok() != 0 }
-        booted = true
-        return dm_ios_main() != 0
+    static func prepare() -> Bool {
+        if booted { return true }
+        booted = dm_ios_main() != 0
+        return booted
     }
 
     static var gameFilesMessage: String? {
-        guard let text = front_ios_boot_message() else { return nil }
-        return String(cString: text)
-    }
-
-    static var deviceMessage: String? {
-        guard let text = front_ios_device_check() else { return nil }
+        guard booted == false, let text = front_ios_boot_message() else { return nil }
         return String(cString: text)
     }
 }

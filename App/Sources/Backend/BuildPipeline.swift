@@ -974,7 +974,7 @@ struct BuildPipeline {
 
         // The stage is done when it has produced its files, and the note says exactly
         // what it did and what it left. It does not claim the modules are ready to run:
-        // the sites it counted need a host that answers them, and no host is vendored.
+        // the sites it counted need a host that answers them, which the app now carries.
         let modulesText = rewritten.map { "\($0.name).patched.bin" }.joined(separator: ", ")
         let alreadyOrdered = rewritten.reduce(0) { $0 + $1.result.alreadyOrdered }
         let outstandingText: String
@@ -999,8 +999,8 @@ struct BuildPipeline {
             outstandingText,
             skippedText,
             "This is not upstream's `patch_nso.py`: that is 2,069 lines over a disassembler this app ",
-            "cannot run, and the sites above are the difference. The modules cannot be run without a ",
-            "host, and no host is vendored."
+            "cannot run, and the sites above are the difference. The host is in the app, but nothing yet ",
+            "loads these modules into it."
         ].joined()
 
         Diagnostics.info(.rewrite, "Rewrite finished", [
@@ -1755,27 +1755,40 @@ struct BuildPipeline {
                 Diagnostics.info(.io, "\(step.title): \(step.detail)")
                 report(LogLine(level: .good, text: "\(step.title): \(step.detail)"))
             }
+            var published: String?
+            if manager.fileExists(atPath: image.path),
+               let documents = manager.urls(for: .documentDirectory, in: .userDomainMask).first {
+                do {
+                    published = try RomFSIdentity.publish(image: image, in: documents).lastPathComponent
+                    Diagnostics.info(.io, "Game data linked for the runtime", [image.path])
+                } catch {
+                    Diagnostics.warn(.io, "The game data could not be linked for the runtime",
+                                     [error.localizedDescription])
+                }
+            }
             return .done(
                 "Packaged \(result.appPath) as \(ipa.lastPathComponent): \(result.fileCount) file(s), "
                     + "\(ByteText.string(result.uncompressedBytes)) uncompressed, "
                     + "\(ByteText.string(result.compressedBytes)) in the archive. Every entry was read back out of "
                     + "it. "
                     + (identityWritten.map { "The image identity is \($0). " } ?? "There was no game-data image, so no romfs.id was written. ")
+                    + (published.map { "The image is linked at Documents/\($0), where the runtime's Play screen looks for it. " } ?? "")
                     + (carriesGameCode
                         ? "The app carries the game's rewritten code. "
                         : "**The app does not carry the game's code**, because the link stage could not place it. ")
                     + "The bundle is unsigned: the sideloader signs it. The game's data is deliberately not in it. "
                     + (recovered == nil
                         ? "**This IPA is built from the app's own executable, so it is the app again**: one that "
-                            + "carries no game code and does not run the game. No host is vendored, so nothing "
-                            + "answers the game's system calls, and no shader was translated to Metal."
+                            + "carries no game code and does not run the game. The app carries the host, so the game's "
+                            + "system calls have an answer; no shader has been translated to Metal yet, so a game "
+                            + "whose shaders matter still stops at its first pipeline."
                         : "**This IPA's executable had its header field read as MH_EXECUTE**, because the copy "
                             + "this build ran in had been relabelled \(MachO.fileTypeName(MachO.fileTypeDylib)) by "
                             + "the tool that installed it. No other byte is changed, and the file is one iOS "
                             + "launches from a bundle — but this is the first time that has been tried, so if it "
                             + "will not open, that header field is the thing to look at. It does not run the game: "
-                            + "no host is vendored, so nothing answers the game's system calls, and no shader was "
-                            + "translated to Metal.")
+                            + "it carries no game code. The app carries the host, but no shader has been translated "
+                            + "to Metal yet.")
             )
         } catch {
             Diagnostics.error(.io, "Packaging failed", error)
