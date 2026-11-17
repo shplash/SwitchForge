@@ -264,7 +264,7 @@ def swift_library(incs, objdir):
     out = os.path.join(objdir, 'libDmHostSwift.a')
     os.makedirs(objdir, exist_ok=True)
     c = ['xcrun', '-sdk', 'iphoneos', 'swiftc',
-         '-target', f'arm64-apple-ios{DEPLOYMENT}', '-module-name', 'DmHost', '-O0',
+         '-target', f'arm64-apple-ios{DEPLOYMENT}', '-module-name', 'DmHost', '-Onone',
          '-import-objc-header', os.path.join(HOST, *SWIFT_BRIDGING_HEADER)]
     for i in incs:
         c += ['-Xcc', i]
