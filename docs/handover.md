@@ -170,6 +170,13 @@ the corrected header does not open, that header field is the thing to look at.
 rather than over the running app's own binary, and its note stops claiming the result
 "installs and launches" when the source was a relabelled copy.
 
+**The package stage's fallback is the app's own binary and nothing else.** It used to take
+whatever `locateTemplate()` returned, which after the search above could be a framework's or
+a helper's `MH_EXECUTE` — packaging that as the app's main binary would produce an archive
+worse than the app it came from. It now always names `Bundle.main.executableURL`, and uses
+the recovery only to correct *that* file's header. The two stages therefore agree on what
+"the app's executable" means.
+
 **What this means for the next phone run.** On an ordinary install, none of this executes:
 the template is the app's own `MH_EXECUTE` and stage 9 proceeds exactly as before. On a
 dylib-converting install, stage 9 either finds a real executable in the bundle or reports
