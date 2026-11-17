@@ -54,6 +54,11 @@ enum MachO {
     static let magic64: UInt32 = 0xFEED_FACF
     static let cpuTypeARM64: UInt32 = 0x0100_000C
     static let fileTypeExecute: UInt32 = 0x2
+    /// `MH_DYLIB`. An app's main binary is never this, but the executable of an app that a
+    /// sideloading tool runs as a library is: the tool takes the app apart and loads its main
+    /// binary into its own process. `Bundle.main.executableURL` then points at a dylib, which
+    /// is neither launchable nor a template the game's code can be placed in.
+    static let fileTypeDylib: UInt32 = 0x6
 
     /// The name fields are `char[16]`: a name may be up to 16 bytes, and one that
     /// fills the field simply has no terminator. It is still matchable, because
@@ -207,7 +212,15 @@ enum MachO {
             case .unsupportedCPUType(let type):
                 return "This executable is for CPU type 0x\(String(type, radix: 16)), not arm64."
             case .notAnExecutable(let type):
-                return "This Mach-O has file type \(type), not MH_EXECUTE."
+                let what = "This Mach-O is \(MachO.fileTypeName(type)), not MH_EXECUTE, so it is not a program "
+                    + "that can be launched."
+                guard type == MachO.fileTypeDylib else {
+                    return what + " A template has to be MH_EXECUTE."
+                }
+                return what + " A sideloading tool that runs an app as a library — LiveContainer and the other "
+                    + "dylib-converting installers — turns the app's own executable into one, and this copy of "
+                    + "the app was installed that way, so there is no executable here to write the game's code "
+                    + "into. Install SwitchForge as an ordinary app to get one."
             case .commandsOverrunFile(let needed, let have):
                 return "The load commands need \(needed) bytes and the file is \(have)."
             case .commandTooSmall(let index, let size):
@@ -579,6 +592,91 @@ enum MachO {
                 section: section.name, segment: section.segmentName, executable: executable
             )
         }
+    }
+
+    // MARK: - What kind of file is this
+
+    /// What a Mach-O header's `filetype` field calls itself.
+    ///
+    /// A refusal that says "file type 6" tells nobody anything, and the number matters here: an
+    /// install that runs the app as a library hands out `MH_DYLIB` instead of `MH_EXECUTE`, and
+    /// that one word is the whole diagnosis.
+    static func fileTypeName(_ type: UInt32) -> String {
+        switch type {
+        case 0x1: return "MH_OBJECT"
+        case 0x2: return "MH_EXECUTE"
+        case 0x3: return "MH_FVMLIB"
+        case 0x4: return "MH_CORE"
+        case 0x5: return "MH_PRELOAD"
+        case 0x6: return "MH_DYLIB"
+        case 0x7: return "MH_DYLINKER"
+        case 0x8: return "MH_BUNDLE"
+        case 0x9: return "MH_DYLIB_STUB"
+        case 0xA: return "MH_DSYM"
+        case 0xB: return "MH_KEXT_BUNDLE"
+        case 0xC: return "MH_FILESET"
+        default: return "file type \(type)"
+        }
+    }
+
+    /// The `filetype` field of a header already in memory, or nil when it is not a 64-bit Mach-O.
+    ///
+    /// This reads the header and nothing else: no load commands, no validation. A caller that
+    /// only needs to say what kind of file it is looking at should not have to parse it first,
+    /// and must still get an answer when the parse would refuse it.
+    static func headerFileType(_ bytes: [UInt8]) -> UInt32? {
+        guard bytes.count >= headerSize, readU32(bytes, 0) == magic64 else { return nil }
+        return readU32(bytes, 12)
+    }
+
+    /// The `filetype` field of a file's header, read from its first 32 bytes.
+    static func fileType(ofFileAt url: URL) -> UInt32? {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+        guard let header = try? handle.read(upToCount: headerSize) else { return nil }
+        return headerFileType([UInt8](header))
+    }
+
+    /// Whether a header's load commands hold `LC_MAIN`, the entry point a linker writes for a
+    /// program and not for a library.
+    ///
+    /// **This is the question that separates a launchable file from one that merely has the
+    /// wrong header type.** An install that runs an app as a library takes the app's
+    /// `MH_EXECUTE` and turns it into `MH_DYLIB` — one field in the header — so the file still
+    /// holds its `LC_MAIN`, its `__TEXT` and its reservation. `LC_MAIN` is what an executable
+    /// has and a real dylib does not, so its presence is evidence the bytes are a program's.
+    /// It is not proof that iOS will launch the result, and nothing here claims it is.
+    static func hasMainEntry(_ bytes: [UInt8]) -> Bool {
+        guard bytes.count >= headerSize, readU32(bytes, 0) == magic64 else { return false }
+        let ncmds = Int(readU32(bytes, 16))
+        let sizeofcmds = Int(readU32(bytes, 20))
+        guard sizeofcmds > 0 else { return false }
+        let limit = min(bytes.count, headerSize + sizeofcmds)
+        var cursor = headerSize
+        var seen = 0
+        while cursor + 8 <= limit, seen < ncmds {
+            let command = readU32(bytes, cursor)
+            let size = Int(readU32(bytes, cursor + 4))
+            if command == mainCommand { return true }
+            guard size >= 8 else { return false }
+            cursor += size
+            seen += 1
+        }
+        return false
+    }
+
+    /// The same bytes with the header's `filetype` field set to `MH_EXECUTE`.
+    ///
+    /// Nothing else changes: not a load command, not an offset, not a byte of content. What it
+    /// recovers is a file whose *shape* is a program's, from one an installer relabelled.
+    static func asExecutable(_ bytes: [UInt8]) -> [UInt8] {
+        guard bytes.count >= headerSize else { return bytes }
+        var out = bytes
+        out[12] = UInt8(truncatingIfNeeded: fileTypeExecute)
+        out[13] = UInt8(truncatingIfNeeded: fileTypeExecute >> 8)
+        out[14] = UInt8(truncatingIfNeeded: fileTypeExecute >> 16)
+        out[15] = UInt8(truncatingIfNeeded: fileTypeExecute >> 24)
+        return out
     }
 
     // MARK: - Little-endian reads

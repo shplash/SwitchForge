@@ -24,6 +24,8 @@ enum SyntheticMachO {
     /// One page, as the page arithmetic below uses it.
     static let page: UInt64 = 0x4000
     static let textAddress: UInt64 = 0x1_0000_0000
+    /// `MH_DYLIB`, which is what an install that runs the app as a library leaves in the header.
+    static let dylibFileType: UInt32 = 0x6
 
     /// What a built fixture says about itself, so a test can compare.
     struct Built {
@@ -298,6 +300,43 @@ enum SyntheticMachO {
     }
 
     // MARK: - Editing, for the broken cases
+
+    /// The same executable with an `LC_MAIN` entry point, which is what a linker writes for a
+    /// program and never for a library.
+    ///
+    /// Appended after the existing commands, which is structurally valid as long as there is
+    /// header padding left — that is what `headerPad` is. Drawn on by the tests that check how a
+    /// relabelled program is told apart from a real library: the only difference between them is
+    /// this one command.
+    static func withMainEntry(_ built: Built) -> Built {
+        var out = built
+        let commandsOffset = 0x20
+        let oldCount = MachO.readU32(out.bytes, 0x10)
+        let oldBytes = Int(MachO.readU32(out.bytes, 0x14))
+        let at = commandsOffset + oldBytes
+        // LC_MAIN: entryoff and stacksize, both 64-bit. The entry point is the first text byte,
+        // which is what a linker would put there.
+        put(&out.bytes, at + 0x00, u32(0x80_00_00_28))
+        put(&out.bytes, at + 0x04, u32(0x18))
+        put(&out.bytes, at + 0x08, u64(built.textOffset))
+        put(&out.bytes, at + 0x10, u64(0))
+        put(&out.bytes, 0x10, u32(oldCount + 1))
+        put(&out.bytes, 0x14, u32(UInt32(oldBytes + 0x18)))
+        out.commandEnd = 0x20 + UInt64(oldBytes + 0x18)
+        return out
+    }
+
+    /// The same executable with its `filetype` field set to `MH_DYLIB`.
+    ///
+    /// This is what a sideloader that runs an app as a library produces: the app's own main
+    /// binary, unchanged except for one header field. The load commands, the entry point and
+    /// the reservation all remain, which is exactly what makes it recoverable and what a real
+    /// library does not have.
+    static func asDylib(_ built: Built) -> Built {
+        var out = built
+        put(&out.bytes, 0x0C, u32(MachO.fileTypeDylib))
+        return out
+    }
 
     /// The byte offset of a segment command, so a test can break one of its fields.
     static func segmentCommandOffset(_ bytes: [UInt8], named name: String) -> Int? {

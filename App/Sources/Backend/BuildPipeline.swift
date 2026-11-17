@@ -1241,6 +1241,171 @@ struct BuildPipeline {
         )
     }
 
+    // MARK: - The template the game's code goes into
+
+    /// What the bundle offers as a template, and what to say when it offers nothing usable.
+    enum Template {
+        /// A file whose header is `MH_EXECUTE`: the game's code can be written into it.
+        case executable(URL)
+        /// The bundle's own executable, which an installer relabelled as `MH_DYLIB`. Its bytes
+        /// are a program's — it holds `LC_MAIN` and the reservation — so the header field is
+        /// the installer's change and `MachO.asExecutable` undoes it. `bytes` is the whole
+        /// file, already read and already proved to parse as an executable.
+        case recovered(URL, bytes: [UInt8], from: UInt32)
+        /// Nothing in the bundle is usable. `candidate` is the file the bundle *names* as its
+        /// executable and `found` is the type that file really has, so a refusal can say what
+        /// it is looking at instead of that it found nothing.
+        case none(candidate: URL?, found: UInt32?)
+    }
+
+    /// How many files beside the executable are examined before the search gives up.
+    static let templateScanLimit = 64
+
+    /// The file the game's code is written into.
+    ///
+    /// **Why this is not just `Bundle.main.executableURL`.** That is the right file on an
+    /// ordinary install: it is the app's own `MH_EXECUTE`, and `ExecutableReservation.c` put
+    /// thirty-two megabytes of zeros in its `__TEXT` for exactly this. It is **not** the right
+    /// file on an install that runs the app as a library — LiveContainer and the other
+    /// dylib-converting sideloaders rewrite the app's main binary into an `MH_DYLIB` and load
+    /// it into their own process. `MachO.parse` refuses a dylib, and it should: a dylib is not
+    /// a program and no game's code can be launched from one.
+    ///
+    /// So the bundle is searched for a file that *is* an executable before the stage gives up.
+    /// An installer that converts the main binary may well leave the original beside it, and
+    /// one `read` of a 32-byte header per file is a cheap way to find out. The search is one
+    /// directory deep and bounded by `templateScanLimit`, because a bundle is not a filesystem.
+    ///
+    /// **The bundle is asked, not assumed.** A candidate must also carry the reservation,
+    /// which `linkStage` checks next; that is what tells an executable the writer can use from
+    /// one that merely happens to be `MH_EXECUTE`.
+    static func locateTemplate() -> Template {
+        let named = Bundle.main.executableURL
+        let namedType = named.flatMap { MachO.fileType(ofFileAt: $0) }
+        if let named, namedType == MachO.fileTypeExecute {
+            return .executable(named)
+        }
+
+        let manager = FileManager.default
+        // The bundle's own folder first, then one level inside it: an installer that converts
+        // the main binary may move the original aside rather than delete it, and a copy one
+        // folder down is still a copy this can use.
+        var folders = [Bundle.main.bundleURL]
+        for url in (try? manager.contentsOfDirectory(
+            at: Bundle.main.bundleURL,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        )) ?? [] {
+            let isDirectory = (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory ?? false
+            if isDirectory { folders.append(url) }
+        }
+
+        var examined = 0
+        for folder in folders {
+            let contents = (try? manager.contentsOfDirectory(
+                at: folder,
+                includingPropertiesForKeys: [.isRegularFileKey],
+                options: [.skipsHiddenFiles]
+            )) ?? []
+            for url in contents.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+                guard examined < templateScanLimit else { break }
+                guard url != named else { continue }
+                let isFile = (try? url.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile ?? false
+                guard isFile else { continue }
+                examined += 1
+                guard MachO.fileType(ofFileAt: url) == MachO.fileTypeExecute else { continue }
+                Diagnostics.warn(.macho, "The bundle names an executable it cannot use, and holds one it can", [
+                    "the bundle's executable is \(namedType.map(MachO.fileTypeName) ?? "not a Mach-O")",
+                    "using \(url.path) instead"
+                ])
+                return .executable(url)
+            }
+        }
+
+        return rejectedTemplate(named: named, type: namedType, examined: examined)
+    }
+
+    /// The last resort before saying there is nothing to use: a file the bundle names as its
+    /// executable whose bytes are a program's but whose header an installer relabelled.
+    ///
+    /// **This is not a guess.** `LC_MAIN` is written by a linker for a program and not for a
+    /// library, and the relabelled file still holds it, along with the `__TEXT` reservation. So
+    /// the three things are read, in this order, and the recovery is allowed only when all
+    /// three hold: the header says `MH_DYLIB`, the file holds `LC_MAIN`, and the result parses
+    /// and validates as an `MH_EXECUTE` that carries `__TEXT,__dmcode`. A real dylib fails the
+    /// second, and a relabelled dylib that somehow passed it would fail the third.
+    private static func rejectedTemplate(named: URL?, type: UInt32?, examined: Int) -> Template {
+        guard let named, type == MachO.fileTypeDylib else {
+            return .none(candidate: named, found: type)
+        }
+        guard let data = try? Data(contentsOf: named) else {
+            return .none(candidate: named, found: type)
+        }
+        let bytes = [UInt8](data)
+        guard MachO.hasMainEntry(bytes) else {
+            Diagnostics.warn(.macho, "The bundle's executable is a library, not a relabelled program", [
+                "\(named.lastPathComponent) is \(MachO.fileTypeName(MachO.fileTypeDylib))",
+                "no LC_MAIN, so its bytes are a library's and not a program's"
+            ])
+            return .none(candidate: named, found: type)
+        }
+
+        let recovered = MachO.asExecutable(bytes)
+        do {
+            let image = try MachO.parse(recovered, fileLength: UInt64(recovered.count))
+            try MachO.validate(image, fileLength: UInt64(recovered.count))
+            guard image.section("__TEXT", "__dmcode") != nil else {
+                Diagnostics.warn(.macho, "The bundle's executable is a program, but not this project's template", [
+                    "\(named.lastPathComponent) parses as MH_EXECUTE",
+                    "it has no __TEXT,__dmcode, so ExecutableReservation.c was not linked into it"
+                ])
+                return .none(candidate: named, found: type)
+            }
+            Diagnostics.warn(.macho, "The bundle's executable is a program an installer relabelled", [
+                "\(named.lastPathComponent) has file type \(MachO.fileTypeName(MachO.fileTypeDylib)) "
+                    + "and holds LC_MAIN",
+                "its header is read as MH_EXECUTE, changing no other byte",
+                "it holds __TEXT,__dmcode, so the game's code has somewhere to go",
+                "files examined beside it without finding an MH_EXECUTE: \(examined)"
+            ])
+            return .recovered(named, bytes: recovered, from: MachO.fileTypeDylib)
+        } catch {
+            Diagnostics.warn(.macho, "The bundle's executable cannot be read as a program", [
+                error.localizedDescription
+            ])
+            return .none(candidate: named, found: type)
+        }
+    }
+
+    /// Why no template could be used, in terms of what to do about it.
+    ///
+    /// **The dylib case is named separately on purpose.** It is not damage in the app and no
+    /// change to this project fixes it: the install is the reason, and the remedy is to install
+    /// the same IPA as an ordinary app. A stage that said "the executable could not be parsed"
+    /// would send a person looking for a bug that is not there.
+    static func noTemplateNote(_ template: Template) -> String {
+        guard case .none(let candidate, let found) = template else { return "" }
+        let name = candidate?.lastPathComponent ?? "the app's executable"
+        let what = found.map(MachO.fileTypeName) ?? "not a Mach-O"
+
+        var note = "There is no `MH_EXECUTE` in this app's bundle to write the game's code into: "
+            + "\(name) is \(what). "
+        if found == MachO.fileTypeDylib {
+            note += "That is what an install that runs the app as a library looks like — LiveContainer "
+                + "and the other dylib-converting sideloaders rewrite an app's main binary into a "
+                + "`MH_DYLIB` and load it into their own process. A dylib is not a program, so there is "
+                + "nothing here for the game's code to be part of. Install the same IPA as an ordinary "
+                + "app (SideStore, AltStore, Feather, TrollStore) and run the build again: this stage "
+                + "needs the app's own executable, and that install has one. "
+        } else {
+            note += "The template has to be an `MH_EXECUTE` with the `__TEXT,__dmcode` section "
+                + "`ExecutableReservation.c` reserves. "
+        }
+        note += "The build continues, so the rest of the pipeline still produces an IPA — one that does "
+            + "**not** carry the game's code."
+        return note
+    }
+
     private static func linkStage(context: Context, report: Reporter) async -> StageOutcome {
         let buildFolder = context.layout.builds
             .appendingPathComponent(context.jobID.uuidString, isDirectory: true)
@@ -1260,16 +1425,39 @@ struct BuildPipeline {
             )
         }
 
-        guard let template = Bundle.main.executableURL else {
-            return .failed("The app's own executable could not be located, so there is no template to write into.")
+        // **A template that cannot be used skips the stage rather than failing it.** A `.failed`
+        // here ends the run, so stage 10 never packages anything and the whole build produces no
+        // IPA at all — for a reason that is about the install, not about the game. The stage
+        // still refuses to pretend: it writes no executable and its note says the packaged app
+        // does not carry the game's code.
+        let templateChoice = locateTemplate()
+        let template: URL
+        switch templateChoice {
+        case .executable(let url):
+            template = url
+        case .recovered(let url, _, _):
+            template = url
+        case .none:
+            Diagnostics.warn(.macho, "No MH_EXECUTE in the bundle to use as a template")
+            report(LogLine(level: .warn, text: "  " + noTemplateNote(templateChoice)))
+            return .skipped(noTemplateNote(templateChoice))
         }
 
         let plan: EmbedPlanner.Plan
         do {
             plan = try EmbedPlanner.read(folder: rewrite, modules: modules)
         } catch {
+            // A rewrite that does not describe a layout is a fact about the modules, and a
+            // `.failed` here would stop the run before stage 10 could package anything. The
+            // stage says what is wrong and leaves the game's code out, which is what its note
+            // then records.
             Diagnostics.error(.macho, "The rewritten modules do not describe a placeable layout", error)
-            return .failed(error.localizedDescription)
+            report(LogLine(level: .warn, text: "  " + error.localizedDescription))
+            return .skipped(
+                "The rewritten modules do not describe a placeable layout, so the game's code is **not** in "
+                    + "this build: \(error.localizedDescription) The build continues so the rest of the "
+                    + "pipeline still produces an IPA."
+            )
         }
 
         for module in plan.modules {
@@ -1285,18 +1473,33 @@ struct BuildPipeline {
         let templateBytes: [UInt8]
         let templateImage: MachO.Image
         do {
-            templateBytes = [UInt8](try Data(contentsOf: template))
+            // A recovered template is the bytes the search already read, with its header field
+            // corrected. Reading the file again would give the relabelled bytes back.
+            if case .recovered(_, let bytes, _) = templateChoice {
+                templateBytes = bytes
+            } else {
+                templateBytes = [UInt8](try Data(contentsOf: template))
+            }
             templateImage = try MachO.parse(templateBytes, fileLength: UInt64(templateBytes.count))
             try MachO.validate(templateImage, fileLength: UInt64(templateBytes.count))
         } catch {
+            // Also a skip, and for the same reason: a template this cannot read is a fact about
+            // the file, and stopping the run for it would deny every later stage its chance.
             Diagnostics.error(.macho, "The template executable could not be read", error)
-            return .failed("The app's own executable could not be parsed: \(error.localizedDescription)")
+            report(LogLine(level: .warn, text: "  \(template.lastPathComponent) could not be parsed."))
+            return .skipped(
+                "The template executable \(template.lastPathComponent) could not be parsed: "
+                    + "\(error.localizedDescription) The game's code is **not** in this build, and the "
+                    + "build continues so the rest of the pipeline still produces an IPA."
+            )
         }
 
         guard let reserved = templateImage.section("__TEXT", "__dmcode") else {
-            return .blocked(
+            return .skipped(
                 "The template executable has no __TEXT,__dmcode section, so there is nowhere to write the "
-                    + "game's code. That section is reserved at link time by ExecutableReservation.c."
+                    + "game's code. That section is reserved at link time by ExecutableReservation.c, so this "
+                    + "build's executable was linked without it. The game's code is **not** in this app, and "
+                    + "the build continues so the rest of the pipeline still produces an IPA."
             )
         }
 
@@ -1348,6 +1551,9 @@ struct BuildPipeline {
                 fileLength: UInt64(templateBytes.count)
             )
         } catch {
+            // The writer refusing is the stage's own contract failing, so this one stays
+            // `.failed`: it means the reservation and the payload disagree in a way `guard`
+            // above did not catch, which is a fault in this project rather than in the game.
             Diagnostics.error(.macho, "The writer refused the embed", error)
             return .failed("The writer refused to place the game's code: \(error.localizedDescription)")
         }
@@ -1376,9 +1582,13 @@ struct BuildPipeline {
         ])
 
         if executableSegments.count != 1 {
+            // The file is removed, not left for the package stage: `packageStage` packages a
+            // linked executable whenever one is on disk, so leaving this here would ship an
+            // executable this stage has just said is wrong.
+            try? manager.removeItem(at: linked)
             return .failed(
                 "The linked executable has \(executableSegments.count) segments with execute permission. Apple "
-                    + "allows one, and this stage is supposed to add none."
+                    + "allows one, and this stage is supposed to add none. Nothing was packaged from it."
             )
         }
 
@@ -1401,8 +1611,24 @@ struct BuildPipeline {
         let output = buildFolder.appendingPathComponent("ipa", isDirectory: true)
 
         let manager = FileManager.default
-        guard let template = Bundle.main.executableURL else {
-            return .failed("The app's own executable could not be located, so there is no name to package under.")
+        // **The packaged binary has to be `MH_EXECUTE`.** iOS launches an app by running the file
+        // its `Info.plist` names, so an IPA carrying an `MH_DYLIB` installs and then does nothing
+        // — which is worse than no IPA, because it looks like a finished build. That is what a
+        // dylib-converting install offers: its own main binary. Stage 9 has already said the
+        // game's code is not in this build; this says the archive would not launch either.
+        let templateChoice = locateTemplate()
+        let template: URL
+        let templateBytes: [UInt8]?
+        switch templateChoice {
+        case .executable(let url):
+            template = url
+            templateBytes = nil
+        case .recovered(let url, let bytes, _):
+            template = url
+            templateBytes = bytes
+        case .none:
+            Diagnostics.warn(.io, "There is no launchable executable to package")
+            return .skipped(noTemplateNote(templateChoice))
         }
         let executable = linked.appendingPathComponent(template.lastPathComponent)
         // The link stage can legitimately produce nothing: the game's code may not fit the
@@ -1410,7 +1636,33 @@ struct BuildPipeline {
         // refused in that case would mean the pipeline never produces an IPA at all, so it
         // packages the app's own executable instead and says the game's code is not in it.
         let carriesGameCode = manager.fileExists(atPath: executable.path)
-        let packagedExecutable = carriesGameCode ? executable : template
+        let packagedExecutable: URL
+        if carriesGameCode {
+            packagedExecutable = executable
+        } else if let templateBytes {
+            // A recovered template has to reach the archive as a file, and the file on disk is
+            // the relabelled one. Writing the corrected bytes beside the output rather than
+            // over the app's own executable: the running app is the app, and rewriting its
+            // main binary underneath it would be a change to the installation.
+            let corrected = output.appendingPathComponent(template.lastPathComponent)
+            do {
+                try manager.createDirectory(at: output, withIntermediateDirectories: true)
+                try Data(templateBytes).write(to: corrected, options: .atomic)
+                try manager.setAttributes(
+                    [.posixPermissions: NSNumber(value: Int16(0o755))],
+                    ofItemAtPath: corrected.path
+                )
+            } catch {
+                return .failed("The corrected executable could not be written: \(error.localizedDescription)")
+            }
+            Diagnostics.warn(.io, "Packaging the app's executable with its header corrected", [
+                "\(template.lastPathComponent) is \(MachO.fileTypeName(MachO.fileTypeDylib)) in this install",
+                "packaged from \(corrected.path), read as MH_EXECUTE with no other byte changed"
+            ])
+            packagedExecutable = corrected
+        } else {
+            packagedExecutable = template
+        }
         if !carriesGameCode {
             Diagnostics.warn(.io, "Packaging without the game's code", [
                 "no linked executable at \(executable.path)",
@@ -1496,8 +1748,17 @@ struct BuildPipeline {
                         ? "The app carries the game's rewritten code. "
                         : "**The app does not carry the game's code**, because the link stage could not place it. ")
                     + "The bundle is unsigned: the sideloader signs it. The game's data is deliberately not in it. "
-                    + "**This IPA installs and launches, but it does not run the game**: no host is vendored, so "
-                    + "nothing answers the game's system calls, and no shader was translated to Metal."
+                    + (templateBytes == nil
+                        ? "**This IPA is built from the app's own executable, so it is the app again**: one that "
+                            + "carries no game code and does not run the game. No host is vendored, so nothing "
+                            + "answers the game's system calls, and no shader was translated to Metal."
+                        : "**This IPA's executable had its header field read as MH_EXECUTE**, because the copy "
+                            + "this build ran in had been relabelled \(MachO.fileTypeName(MachO.fileTypeDylib)) by "
+                            + "the tool that installed it. No other byte is changed, and the file is one iOS "
+                            + "launches from a bundle — but this is the first time that has been tried, so if it "
+                            + "will not open, that header field is the thing to look at. It does not run the game: "
+                            + "no host is vendored, so nothing answers the game's system calls, and no shader was "
+                            + "translated to Metal.")
             )
         } catch {
             Diagnostics.error(.io, "Packaging failed", error)

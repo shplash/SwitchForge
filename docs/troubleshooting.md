@@ -1,11 +1,33 @@
 # Troubleshooting
 
+## "There is no `MH_EXECUTE` in this app's bundle"
+
+The link stage needs the app's own executable as the template the game's code is written
+into, and this copy of the app does not have one. The note names the type it found. If it
+says `MH_DYLIB`, the app was installed by a tool that runs it as a **library** —
+LiveContainer and the other dylib-converting sideloaders do that — and a library is not a
+program, so there is nothing for the game's code to be part of. Install the same IPA as an
+ordinary app (SideStore, AltStore, Feather, TrollStore) and run the build again.
+
+The build does not stop: it carries on and writes an IPA that does not have the game's code
+in it. That is deliberate. A stage that stopped the run here would mean the packaging stages
+never ran, so a build would produce nothing at all rather than something honest.
+
+**What this build now tries first.** The bundle is searched for any file whose header is
+`MH_EXECUTE` before the stage gives up, and the app's own binary is offered back as a
+program when an installer relabelled it: the header field is read as `MH_EXECUTE` and no
+other byte changes. That recovery is allowed only when the file holds `LC_MAIN`, the entry
+point a linker writes for a program and not for a library, and it validates as an executable
+carrying `__TEXT,__dmcode`. A real library fails that test. Whether iOS launches such a file
+from a bundle has not been tried; the build's note says so.
+
+Settings › Executable now shows the type this copy of the app really has.
+
 ## The app says a stage is blocked
 
-That is the intended behaviour. Each blocked stage names the component it is
-missing. Nothing is broken: those stages have not been implemented, and a build
-stops at the first one rather than pretending to continue. See
-`docs/compatibility.md` for the full list.
+Each blocked stage names the component it is missing. Nothing is broken: those stages have
+not been implemented, and a build stops at the first one rather than pretending to continue.
+See `docs/compatibility.md` for the full list.
 
 ## "No file in this import was recognised as a Switch package"
 

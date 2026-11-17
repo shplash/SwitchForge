@@ -155,7 +155,7 @@ final class MachOTests: XCTestCase {
 
     func testSomethingThatIsNotAnExecutableIsRefused() {
         var built = SyntheticMachO.build()
-        SyntheticMachO.put(&built.bytes, 0x0C, SyntheticMachO.u32(0x6))   // MH_DYLIB
+        SyntheticMachO.put(&built.bytes, 0x0C, SyntheticMachO.u32(SyntheticMachO.dylibFileType))
         XCTAssertThrowsError(try MachO.parse(built.bytes, fileLength: built.fileLength)) { error in
             guard case MachO.Error.notAnExecutable = error else {
                 return XCTFail("expected notAnExecutable, got \(error)")
@@ -555,5 +555,64 @@ final class MachOTests: XCTestCase {
         XCTAssertNoThrow(try MachO.validate(image, fileLength: built.fileLength))
         let offsets = image.segments.map { $0.fileOffset }
         XCTAssertEqual(offsets, offsets.sorted(), "the fixture must list its segments in file order")
+    }
+
+    // MARK: - Telling a relabelled program from a library
+
+    /// A refusal that says "file type 6" names nothing a person can act on, and the number
+    /// matters here: an install that runs the app as a library hands out `MH_DYLIB`.
+    func testTheRefusalNamesTheFileTypeRatherThanItsNumber() {
+        var built = SyntheticMachO.build()
+        SyntheticMachO.put(&built.bytes, 0x0C, SyntheticMachO.u32(SyntheticMachO.dylibFileType))
+        XCTAssertThrowsError(try MachO.parse(built.bytes, fileLength: built.fileLength)) { error in
+            guard case MachO.Error.notAnExecutable = error else {
+                return XCTFail("expected notAnExecutable, got \(error)")
+            }
+            let text = error.localizedDescription
+            XCTAssertTrue(text.contains("MH_DYLIB"), "the refusal names the type: \(text)")
+            XCTAssertFalse(text.contains("file type 6"), "the refusal does not only print a number: \(text)")
+        }
+    }
+
+    /// `LC_MAIN` is what a program has and a library does not, so it is the evidence the
+    /// recovery rests on rather than the header's own word.
+    func testTheEntryPointIsWhatSeparatesAProgramFromALibrary() {
+        let program = SyntheticMachO.withMainEntry(SyntheticMachO.build())
+        XCTAssertTrue(MachO.hasMainEntry(program.bytes))
+
+        let library = SyntheticMachO.asDylib(SyntheticMachO.build())
+        XCTAssertFalse(MachO.hasMainEntry(library.bytes), "the plain fixture has no LC_MAIN")
+        XCTAssertEqual(
+            MachO.headerFileType(library.bytes), MachO.fileTypeDylib,
+            "the fixture's header is what a library-converting install leaves"
+        )
+    }
+
+    /// The recovery changes one header field and nothing else: every other byte of the file
+    /// is the byte it was. A test that only compared lengths would pass a rewrite that moved a
+    /// section.
+    func testRecoveringTheHeaderChangesNoOtherByte() {
+        let library = SyntheticMachO.asDylib(SyntheticMachO.build())
+        let recovered = MachO.asExecutable(library.bytes)
+
+        XCTAssertEqual(MachO.headerFileType(recovered), MachO.fileTypeExecute)
+        XCTAssertEqual(recovered.count, library.bytes.count)
+        XCTAssertEqual(
+            Array(recovered[0x10...]), Array(library.bytes[0x10...]),
+            "only the four bytes of the filetype field may differ"
+        )
+        XCTAssertNoThrow(try MachO.parse(recovered, fileLength: UInt64(recovered.count)))
+    }
+
+    /// A real library cannot be recovered by relabelling: its load commands hold no entry
+    /// point, so `hasMainEntry` says so and no caller reads it as a program.
+    func testALibraryWithNoEntryPointIsNotRecovered() {
+        let library = SyntheticMachO.asDylib(SyntheticMachO.build())
+        XCTAssertFalse(MachO.hasMainEntry(library.bytes))
+        // Relabelling it still produces a parseable file — the format does not require LC_MAIN —
+        // which is why the check is on the entry point and not on whether the parse succeeds.
+        let relabelled = MachO.asExecutable(library.bytes)
+        XCTAssertNoThrow(try MachO.parse(relabelled, fileLength: UInt64(relabelled.count)))
+        XCTAssertFalse(MachO.hasMainEntry(relabelled))
     }
 }

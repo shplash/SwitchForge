@@ -37,6 +37,10 @@ enum MachOSelfTest {
         var declaredSize: UInt64?
         var fileBytes: [UInt8]?
         var memoryBytes: [UInt8]?
+        /// The `filetype` the bundle's own executable really has. An install that runs the app
+        /// as a library leaves `MH_DYLIB` here, which is why the header is read as a program
+        /// below rather than refused.
+        var fileType: UInt32?
         var note: String
 
         /// Whether this build's executable carries the marker, which only the
@@ -58,6 +62,7 @@ enum MachOSelfTest {
             declaredSize: nil,
             fileBytes: nil,
             memoryBytes: nil,
+            fileType: nil,
             note: ""
         )
 
@@ -74,7 +79,13 @@ enum MachOSelfTest {
             try handle.seek(toOffset: 0)
             let header = try handle.read(upToCount: 0x2_0000) ?? Data()
 
-            let image = try MachO.parse([UInt8](header), fileLength: fileLength)
+            // The type is recorded before the parse, so a file the parse refuses still reports
+            // what it is — which is the case that matters: an install that runs the app as a
+            // library leaves `MH_DYLIB`, and that is the whole answer.
+            report.fileType = MachO.headerFileType([UInt8](header))
+            let image = try MachO.parse(
+                MachO.asExecutable([UInt8](header)), fileLength: fileLength
+            )
             if let section = image.section(segmentName, sectionName) {
                 report.sectionInFile = true
                 report.fileOffset = section.offset
@@ -133,6 +144,20 @@ enum MachOSelfTest {
         }
 
         report.markerMatches = report.fileBytes == marker && report.memoryBytes == marker
+
+        // **The header is reported, not assumed.** The ordinary IPA's executable is
+        // `MH_EXECUTE` and this says so; a copy installed by a tool that runs the app as a
+        // library has `MH_DYLIB` here instead. That is not a fault in the build, but it is
+        // the first thing to know when a stage says it has no template.
+        if let type = report.fileType, type != MachO.fileTypeExecute {
+            report.note += " The bundle's own executable is \(MachO.fileTypeName(type)), not "
+                + "\(MachO.fileTypeName(MachO.fileTypeExecute))"
+                + (type == MachO.fileTypeDylib
+                    ? ": this copy of the app was installed by a tool that runs it as a library. "
+                        + "A build run here has no executable template, which is why the link stage "
+                        + "says so instead of placing the game's code."
+                    : ".")
+        }
 
         if !report.isRewritten {
             report.note += " This build's executable has the reserved \(segmentName),\(sectionName) "

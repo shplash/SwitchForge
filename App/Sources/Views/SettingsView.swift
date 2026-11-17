@@ -72,6 +72,9 @@ struct SettingsView: View {
 
                 Section {
                     if let report = machOReport {
+                        if let type = report.fileType {
+                            DetailRow(label: "Executable is", value: MachO.fileTypeName(type))
+                        }
                         DetailRow(label: "Section in file", value: report.sectionInFile ? "yes" : "no")
                         DetailRow(label: "Section in memory", value: report.sectionInMemory ? "yes" : "no")
                         DetailRow(label: "Marker matches", value: report.markerMatches ? "yes" : "no")

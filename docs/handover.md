@@ -125,6 +125,62 @@ extraction that is not in the manifest, add it; do not re-derive the extraction.
 
 ## What changed in this session, and the decision it rests on
 
+### Build 145: stage 9 failed because the app's own binary is a dylib
+
+The diagnostics report from build 145 on Balatro, on a phone, ended at stage 9 of 10:
+
+    The app's own executable could not be parsed: This Mach-O has file type 6, not MH_EXECUTE.
+
+File type 6 is `MH_DYLIB`. `Bundle.main.executableURL` pointed at a dylib, which is not what
+an ordinary iOS install has — it is what a sideloader that runs the app **as a library**
+leaves. LiveContainer and the other dylib-converting tools take an app apart and load its
+main binary into their own process, and the container path in that report
+(`…/Documents/Data/Application/<uuid>/Documents/…`, one Documents inside another) is that
+kind of launch. So this was not a fault in the game, in the parse or in the writer: the
+install had no `MH_EXECUTE` for the game's code to be written into.
+
+Two things were wrong with how the app responded, and both are fixed.
+
+1. **A template problem stopped the whole run.** `linkStage` returned `.failed`, and
+   `AppModel`'s `stopsTheRun` ends the run on `.failed`, so stage 10 never executed and the
+   build produced no IPA at all — for a reason about the install rather than the game. It is
+   now `.skipped`, with a note that says the install is the cause and what to do about it.
+   The same was done for a template the parser cannot read, an executable with no
+   `__TEXT,__dmcode`, and a rewrite whose fixups do not describe a placeable layout. The one
+   refusal that stays `.failed` is `MachOWriter.write` refusing a payload the stage's own
+   size guard already passed: that is a fault in this project, not in the file, and it also
+   now removes the half-written executable so the package stage cannot ship it.
+
+2. **The bundle was assumed rather than asked.** `locateTemplate()` now reads the header of
+   the file the bundle names, and when that is not `MH_EXECUTE` it searches the bundle — one
+   level deep, at most 64 files, one 32-byte read each — for any file that is. An installer
+   that converts the main binary may leave the original beside it.
+
+**The recovery, and what it rests on.** When no `MH_EXECUTE` turns up anywhere, the file the
+bundle names is offered back as a program **if and only if** three things hold, in this
+order: its header says `MH_DYLIB`; it holds `LC_MAIN`, which a linker writes for a program
+and never for a library; and the result parses and validates as an `MH_EXECUTE` carrying
+`__TEXT,__dmcode`. Then the four bytes of the header's `filetype` field are written as
+`MH_EXECUTE` and **no other byte changes** — there is a test that compares every byte past
+the header to prove it. A real library fails the `LC_MAIN` test, and `MachOSelfTest` and the
+stage note both say the recovered route has never been launched. If the packaged app with
+the corrected header does not open, that header field is the thing to look at.
+
+`packageStage` uses the corrected bytes when it has them, writing them beside the IPA output
+rather than over the running app's own binary, and its note stops claiming the result
+"installs and launches" when the source was a relabelled copy.
+
+**What this means for the next phone run.** On an ordinary install, none of this executes:
+the template is the app's own `MH_EXECUTE` and stage 9 proceeds exactly as before. On a
+dylib-converting install, stage 9 either finds a real executable in the bundle or reports
+`.skipped` with the remedy, and stage 10 still produces an IPA — one that says it does not
+carry the game's code. Both outcomes are honest; neither stops the pipeline.
+
+The remaining fault after that is unchanged and is **not** this one: `App/Sources/Backend/Host/`
+holds only `RomFSIdentity.swift`, so a produced IPA has no host to run the game.
+
+### The earlier changes this session made
+
 Written 2026-11-16, against `b7513cc`. Five changes landed in the packaging half, and
 each one is a fact someone would otherwise have to rediscover from the diff.
 

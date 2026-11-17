@@ -653,6 +653,55 @@ else
 fi
 
 echo
+echo "A template the bundle cannot offer must not stop the run"
+# Measured on build 145, on a phone: `Bundle.main.executableURL` was `MH_DYLIB`, not
+# `MH_EXECUTE`, because the app was installed by a tool that runs it as a library. Stage 9
+# returned `.failed` — so the run ended at stage 9 of 10 and no IPA was written at all, for a
+# reason that is about the install and not about the game. A template problem has to skip.
+if grep -q 'static func locateTemplate' App/Sources/Backend/BuildPipeline.swift; then
+  ok "the template is searched for rather than assumed to be the bundle's executable"
+else
+  bad "the template is still whatever Bundle.main.executableURL points at"
+fi
+if grep -q 'fileType(ofFileAt:' App/Sources/Backend/MachO/MachO.swift; then
+  ok "a file's Mach-O type can be read from its header alone"
+else
+  bad "nothing can ask what kind of Mach-O a file is without parsing it"
+fi
+# The refusal named "file type 6", which tells a reader nothing. The type has to be named.
+if grep -q 'func fileTypeName' App/Sources/Backend/MachO/MachO.swift; then
+  ok "a Mach-O file type is reported by name, not by number"
+else
+  bad "a Mach-O refusal would only print the file type's number"
+fi
+# `LC_MAIN` is written for a program and not for a library, so it is the evidence a
+# relabelled program can be told from a real library by. Recovery without it is a guess.
+if grep -q 'static func hasMainEntry' App/Sources/Backend/MachO/MachO.swift; then
+  ok "an entry point is what separates a relabelled program from a library"
+else
+  bad "nothing checks for LC_MAIN, so a dylib could be treated as a program on its word"
+fi
+if grep -q 'static func asExecutable' App/Sources/Backend/MachO/MachO.swift; then
+  ok "the header field an installer changed can be read back as MH_EXECUTE"
+else
+  bad "a relabelled executable cannot be read as the program it is"
+fi
+# The stage-level rule, checked on the body rather than on the file: a `.failed` inside
+# linkStage after the template is chosen would end the run again.
+link_body=$(sed -n '/private static func linkStage/,/^    private static func packageStage/p' App/Sources/Backend/BuildPipeline.swift)
+if printf '%s' "$link_body" | grep -q 'noTemplateNote'; then
+  ok "the link stage skips on a template it cannot use and says what to do"
+else
+  bad "the link stage does not skip when the bundle offers no usable template"
+fi
+if grep -q 'func noTemplateNote' App/Sources/Backend/BuildPipeline.swift \
+   && grep -q 'dylib-converting' App/Sources/Backend/BuildPipeline.swift; then
+  ok "the dylib install is named, with the remedy, rather than reported as damage"
+else
+  bad "nothing explains that a dylib-converting install is the cause"
+fi
+
+echo
 echo "The app must not claim an IPA it did not produce"
 if grep -rn 'outputPath = ' App/Sources/Model/AppModel.swift >/dev/null; then
   bad "something assigns outputPath; nothing writes an IPA yet"
