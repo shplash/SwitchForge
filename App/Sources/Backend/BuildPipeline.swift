@@ -1616,19 +1616,33 @@ struct BuildPipeline {
         // — which is worse than no IPA, because it looks like a finished build. That is what a
         // dylib-converting install offers: its own main binary. Stage 9 has already said the
         // game's code is not in this build; this says the archive would not launch either.
-        let templateChoice = locateTemplate()
-        let template: URL
-        let templateBytes: [UInt8]?
-        switch templateChoice {
-        case .executable(let url):
-            template = url
-            templateBytes = nil
-        case .recovered(let url, let bytes, _):
-            template = url
-            templateBytes = bytes
-        case .none:
-            Diagnostics.warn(.io, "There is no launchable executable to package")
-            return .skipped(noTemplateNote(templateChoice))
+        //
+        // **The fallback is the app's own executable, never another file in the bundle.** When
+        // there is no linked output this stage packages the app itself, and the only file that
+        // means is the one the bundle names. A `MH_EXECUTE` the search found elsewhere could be a
+        // framework's or a helper's, and packaging that as the app's main binary would make an
+        // archive that is worse than the app it came from.
+        let template = Bundle.main.executableURL
+        guard let template else {
+            return .skipped(
+                "The app's own executable could not be located, so there is no name to package under and "
+                    + "no binary to put in the archive. Nothing was packaged."
+            )
+        }
+        let namedType = MachO.fileType(ofFileAt: template)
+        // A relabelled copy of the app is offered back as the program it is, under the same three
+        // conditions `rejectedTemplate` uses, so this stage and stage 9 agree on what the file is.
+        let recovered: [UInt8]?
+        if namedType == MachO.fileTypeExecute {
+            recovered = nil
+        } else {
+            let choice = locateTemplate()
+            if case .recovered(_, let bytes, _) = choice {
+                recovered = bytes
+            } else {
+                Diagnostics.warn(.io, "There is no launchable executable to package")
+                return .skipped(noTemplateNote(choice))
+            }
         }
         let executable = linked.appendingPathComponent(template.lastPathComponent)
         // The link stage can legitimately produce nothing: the game's code may not fit the
@@ -1639,7 +1653,7 @@ struct BuildPipeline {
         let packagedExecutable: URL
         if carriesGameCode {
             packagedExecutable = executable
-        } else if let templateBytes {
+        } else if let recovered {
             // A recovered template has to reach the archive as a file, and the file on disk is
             // the relabelled one. Writing the corrected bytes beside the output rather than
             // over the app's own executable: the running app is the app, and rewriting its
@@ -1647,7 +1661,7 @@ struct BuildPipeline {
             let corrected = output.appendingPathComponent(template.lastPathComponent)
             do {
                 try manager.createDirectory(at: output, withIntermediateDirectories: true)
-                try Data(templateBytes).write(to: corrected, options: .atomic)
+                try Data(recovered).write(to: corrected, options: .atomic)
                 try manager.setAttributes(
                     [.posixPermissions: NSNumber(value: Int16(0o755))],
                     ofItemAtPath: corrected.path
@@ -1748,7 +1762,7 @@ struct BuildPipeline {
                         ? "The app carries the game's rewritten code. "
                         : "**The app does not carry the game's code**, because the link stage could not place it. ")
                     + "The bundle is unsigned: the sideloader signs it. The game's data is deliberately not in it. "
-                    + (templateBytes == nil
+                    + (recovered == nil
                         ? "**This IPA is built from the app's own executable, so it is the app again**: one that "
                             + "carries no game code and does not run the game. No host is vendored, so nothing "
                             + "answers the game's system calls, and no shader was translated to Metal."
