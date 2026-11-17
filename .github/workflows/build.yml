@@ -145,15 +145,18 @@ jobs:
         if: inputs.clean != true
         uses: actions/cache@v6
         with:
-          path: ~/.ccache
+          # ccache on macOS keeps its cache in ~/Library/Caches/ccache, not ~/.ccache.
+          path: ~/Library/Caches/ccache
           key: ccache-${{ runner.os }}-xcode${{ steps.xcode.outputs.version }}-${{ hashFiles('Scripts/host-compile-check.py', 'Host/gfx/tools/host_msl.py') }}
           restore-keys: ccache-${{ runner.os }}-xcode${{ steps.xcode.outputs.version }}-
 
       - name: Compile every source for iphoneos
         env:
-          # CCACHE_DIR is left at ccache's own default, `~/.ccache`. Setting it to `~/.ccache`
-          # in this block gave ccache a literal `~` directory inside the workspace, so the
-          # home folder the cache step saves never existed and nothing was ever cached.
+          # CCACHE_DIR is left alone, so ccache uses the directory it always uses on macOS
+          # (`~/Library/Caches/ccache`, which the cache step above moves between runs).
+          # Naming it here does not work: an env var is not shell-expanded, so `~/.ccache`
+          # becomes a literal directory called `~` inside the workspace and the saved path
+          # is never created.
           CCACHE_BASEDIR: ${{ github.workspace }}
           CCACHE_NOHASHDIR: "1"
           CCACHE_COMPILERCHECK: content
