@@ -834,7 +834,13 @@ that has never run; nothing after the image is evidence.
 - **A green CI run on the current `main`.** The run on `b7513cc` is red and its log has
   not been opened; every "CI is green" sentence in this file is about `2ee20af`.
 - **A host mounting the image.** No nxnative host has read a SwitchForge image, and
-  the host's own C loader has never been compiled against one.
+  the host's own C loader has never been compiled against one. The host's sources are now
+  **vendored** in `Host/` — `Host/host/` (the HLE, `loader.c`, `romfs_image.h`),
+  `Host/gfx/nvn/` (`nvn_mtl.m`, `nvn_thunks.S`), `Host/gfx/msl/` (the Metal shaders),
+  `Host/gfx/tex/`, `Host/ios/Sources/` and `Host/ios/tools/` — and
+  [host-port.md](host-port.md) records what upstream's own build does with them and the
+  order the port has to happen in. **None of it is compiled by this project's target yet**;
+  vendored is not built.
 - **`getsectiondata` on a device.** `SwitchForge-machotest.ipa` has never been
   sideloaded, so the executable gate is untested.
 - **A game executable, or an IPA holding one, that has ever been run.** Stages 9 and 10

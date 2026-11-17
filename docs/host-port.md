@@ -1,0 +1,91 @@
+# The host, vendored and not yet built
+
+Build 151 finished ten stages and wrote an IPA that carries Balatro's rewritten code and
+does not run it. The reason is in one sentence: there is no host. This file records what
+was vendored, what upstream's own build does with it, and the order the port has to
+happen in. Nothing here is claimed to work; nothing in `Host/` is compiled by this
+project's Xcode target yet.
+
+## What is in the repository now
+
+Copied from `_research-nxnative` (MIT, `dm/` at the commit this workspace holds):
+
+| Path | What it is | Size |
+|---|---|---|
+| `Host/host/` | the HLE host: `loader.c`, `hle_*.c`, `front_mac.m`/`web_apple.m`, `romfs_image.h`, `romfs_identity.h`, `entry.S`, and 70-odd shared-memory/audio/pad sources | ~84 files |
+| `Host/gfx/nvn/` | NVN on Metal: `nvn_mtl.m` (17,231 lines), `nvn_thunks.S` (16,360), `hle_nvn.c`, `nvn_tex.c`, `nvn_refl.m`, `nvn_owner.m`, `include/nvn.h` | 46 files |
+| `Host/gfx/msl/` | the Metal shaders the replay layer compiles and uses | 14 `.metal` files |
+| `Host/gfx/tex/` | texture decode and format conversion | 8 files |
+| `Host/ios/Sources/` | upstream's app shell: `main.m`, `front_ios.m`, `DmGamepad.m`, `CloudSaves.m`, `SaveSync.m`, the launcher Swift | 18 files |
+| `Host/ios/tools/` | upstream's build generators: `gen_build.py`, `gen_embed.py`, `gen_resources.py`, `ios_metal.py`, `stage_resources.sh`, `pack_ipa.py` | 10 files |
+
+It is ~60,000 lines including generated-looking tables (`nvn_thumps.S`, `nvn_mtl.m`).
+None of it is referenced by `project.yml`, so the app target is exactly as it was.
+
+## What upstream's build actually does
+
+From `dm/ios/project.yml`, `dm/host/Makefile` and the generators in `dm/ios/tools`:
+
+- **The source set is generated, not listed.** `gen_build.py` reads the compile commands of
+  `dm/host/Makefile` and writes `Gen/src/*.c` — copies of the files that Makefile says make
+  up a host — plus `Gen/dm.xcconfig`, which carries the header search paths and the
+  frameworks. `dm/ios/project.yml` compiles `Gen/src`, not `dm/host`.
+- **The game is embedded as assembly.** `gen_embed.py` turns the rewritten modules and the
+  `*.fixups.tsv` tables into `Gen/embed.S`, which `dm/ios/project.yml` compiles as
+  `Gen/embed.S`. That is upstream's answer to "the app cannot link at run time".
+- **Per-game resources are copied in.** `Gen/dm` holds the fixups tables, the shader map,
+  the `c1` list and the warm-up list; `stage_resources.sh` copies them and the game's own
+  files into the bundle.
+- **The shaders are compiled at build time.** `ios_metal.py` runs Xcode's Metal compiler over
+  `dm/gfx/msl/*.metal`; the replay layer loads the resulting `.metallib`.
+- **The target's settings are not the defaults.** iOS **26.0** minimum (the replay layer uses
+  Metal 4), `OTHER_CFLAGS = -mcpu=apple-m1` (the host assembly uses LSE atomics the default
+  baseline rejects), `CLANG_ENABLE_OBJC_ARC = YES`, `GCC_C_LANGUAGE_STANDARD = gnu11`,
+  `GCC_WARN_INHIBIT_ALL_WARNINGS = YES`.
+
+SwitchForge's app is iOS **16.0**, has no asset catalog, no bridging header beyond what
+`ExecutableReservation.c` needs, and no Metal shader compilation step. Four of those five
+settings are things the port has to take on, and the iOS 26 floor alone changes what the
+app can be installed on.
+
+## What SwitchForge has that upstream does not
+
+Upstream generates an executable per game. SwitchForge writes into `__TEXT,__dmcode`, a
+32 MiB section reserved at link time (`ExecutableReservation.c`), so the host binary is
+built **once** by CI and the game's code is placed into it on the phone. That is why the
+port is not a copy of upstream's build:
+
+- `Gen/embed.S` is not needed. The host has to find the game's sections through
+  `getsectiondata("__TEXT", "__dm<name>x0")` and friends — the names are already the ones
+  `loader.c` looks up — instead of from symbols the generator wrote.
+- The per-game `Gen/dm` tables are already produced by `splitStage` and `packageStage`
+  (`shader_map.tsv`, the packages), and `HostBundle` names where upstream reads them.
+- The game-data image is written by `stage 5` and has to reach `Documents/romfs.img`, which
+  is what the host's `romfs_locate` reads (see `romfs-image-compatibility.md`).
+
+## The order the port has to happen in
+
+1. **Compile the host for `iphoneos`, outside the app.** A CI job that generates
+   `Gen/src` from `Host/host/Makefile`, compiles it with the five settings above, and
+   archives a static library. It does not link into the app yet. This is the step that
+   tells us what the vendored tree actually needs — headers, `dm/third_party`, `dav1d`,
+   `Oodle` — and it is the first thing in this project that has never been tried.
+2. **Compile the Metal sources** with `ios_metal.py`'s recipe and package the `.metallib`.
+3. **Link the host into the app target** and give Swift one entry point, `dm_host_start`,
+   called when the app finds game code in its own `__TEXT` and an image in `Documents`.
+4. **Replace `Gen/embed.S` with `getsectiondata`**, as above.
+5. **Ship the game's resources** where `HostBundle` says: `dm/shader_map.tsv`, `msl/`,
+   `romfs.id`, and the image in `Documents`.
+6. **Raise the deployment target** to 26.0 and add `-mcpu=apple-m1` to the app target.
+7. **Run Balatro on the phone** and read what the host's own log says. Until then every
+   claim about running a game is a claim about code that has never executed.
+
+Steps 1 and 2 are build engineering on CI, not on the phone, and neither changes what the
+converter does. Step 3 is the one that makes the IPA a game app rather than SwitchForge.
+
+## What must not be claimed until it is true
+
+- That the vendored host compiles. It has not been compiled in this repository.
+- That an IPA carrying it launches a game. No game has been run through any host here.
+- That stage 7's shaders are translated. They are not: `dmsh_xlate` is a committed .NET
+  binary upstream, and `ShaderSplitter` only extracts.
