@@ -221,10 +221,11 @@ def metal_one(src):
     return src, p.returncode, p.stderr
 
 
-def errors(text, limit=4):
+def errors(text, limit=12):
     seen, out = set(), []
     for line in text.splitlines():
-        if 'error:' not in line:
+        if not any(k in line for k in ('error:', 'Undefined symbols', 'referenced from:',
+                                       'ld: ', 'duplicate symbol', 'symbol(s) not found')):
             continue
         line = line.replace(ROOT + os.sep, '').strip()
         if line in seen:
