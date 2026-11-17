@@ -125,7 +125,7 @@ enum ModuleManifest {
         case badPieceFlags(module: String, section: String, flags: UInt32)
         case pieceIndexOutOfRange(module: String, first: UInt32, count: UInt32, pieces: Int)
         case pieceRangesNotContiguous(module: String, expectedFirst: Int, found: UInt32)
-        case emptySection(module: String, piece: Int)
+        case emptySection(module: String, index: Int)
         case pieceInsideManifest(module: String, section: String, offset: UInt64)
         case misalignedImage(name: String, base: UInt64)
         case misalignedPiece(module: String, section: String, offset: UInt64)
@@ -253,7 +253,7 @@ enum ModuleManifest {
     // MARK: - Reading
 
     static func read(_ bytes: [UInt8], sectionLength: UInt64) throws -> Image {
-        let section = min(sectionLength, UInt64(bytes.count))
+        let section = sectionLength
         guard bytes.count >= headerBytes else { throw Failure.tooShort(bytes.count) }
         let magic = String(decoding: bytes[0..<8], as: UTF8.self)
         guard magic == magicText else { throw Failure.badMagic(magic) }
@@ -274,6 +274,9 @@ enum ModuleManifest {
         }
         guard section >= manifestRegion else {
             throw Failure.headerOutsideSection(expected: Int(manifestRegion), section: section)
+        }
+        guard bytes.count >= expectedHeader else {
+            throw Failure.headerOutsideSection(expected: expectedHeader, section: UInt64(bytes.count))
         }
 
         var modules: [Module] = []
@@ -323,7 +326,7 @@ enum ModuleManifest {
             throw Failure.pieceRangesNotContiguous(
                 module: modules.last?.name ?? "",
                 expectedFirst: expectedFirst,
-                found: uint32(clamping: pieceCount)
+                found: UInt32(clamping: pieceCount)
             )
         }
         let image = Image(modules: modules)

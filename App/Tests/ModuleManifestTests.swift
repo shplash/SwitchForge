@@ -109,29 +109,35 @@ final class ModuleManifestTests: XCTestCase {
         }
     }
 
-    func testAManifestTooLargeForItsRegionIsRefused() {
-        let modules = (0..<30).map { index in
-            ModuleManifest.Module(
-                name: "m\(index)",
-                buildID: mainBuildID,
-                imageBase: UInt64(0x4000 + index * 0x4000),
-                imageSize: 0x4000,
-                textEnd: 0x3F00,
-                patchOffset: 0x4000,
-                pieces: (0..<4).map { part in
-                    ModuleManifest.Piece(
-                        section: "__m\(index)p\(part)",
-                        offset: UInt64(0x4000 + index * 0x4000 + part * 0x1000),
-                        length: 0x1000,
-                        executable: true
-                    )
-                }
-            )
-        }
-        XCTAssertGreaterThan(
-            ModuleManifest.encodedSize(modules: modules.count, pieces: modules.count * 4),
-            Int(ModuleManifest.manifestRegion)
+    private func syntheticPiece(module index: Int, part: Int) -> ModuleManifest.Piece {
+        let offset = UInt64(0x4000 + index * 0x4000 + part * 0x1000)
+        return ModuleManifest.Piece(
+            section: "__m\(index)p\(part)",
+            offset: offset,
+            length: 0x1000,
+            executable: true
         )
+    }
+
+    private func syntheticModule(_ index: Int) -> ModuleManifest.Module {
+        var pieces: [ModuleManifest.Piece] = []
+        for part in 0..<4 { pieces.append(syntheticPiece(module: index, part: part)) }
+        return ModuleManifest.Module(
+            name: "m\(index)",
+            buildID: mainBuildID,
+            imageBase: UInt64(0x4000 + index * 0x4000),
+            imageSize: 0x4000,
+            textEnd: 0x3F00,
+            patchOffset: 0x4000,
+            pieces: pieces
+        )
+    }
+
+    func testAManifestTooLargeForItsRegionIsRefused() {
+        var modules: [ModuleManifest.Module] = []
+        for index in 0..<30 { modules.append(syntheticModule(index)) }
+        let size = ModuleManifest.encodedSize(modules: modules.count, pieces: modules.count * 4)
+        XCTAssertGreaterThan(size, Int(ModuleManifest.manifestRegion))
         XCTAssertThrowsError(try ModuleManifest.write(ModuleManifest.Image(modules: modules))) { error in
             guard case ModuleManifest.Failure.manifestTooLarge = error else {
                 return XCTFail("expected manifestTooLarge, found \(error)")
