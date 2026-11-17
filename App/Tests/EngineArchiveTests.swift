@@ -20,8 +20,9 @@ final class EngineArchiveTests: XCTestCase {
         XCTAssertEqual(EngineArchive.recognise(Array("UnityFS\u{0}".utf8) + [0, 0, 0]), .unityBundle)
         XCTAssertEqual(EngineArchive.recognise(Array("CPK ".utf8) + [0, 0, 0, 0]), .cpk)
         XCTAssertEqual(EngineArchive.recognise(Array("KPKA".utf8) + [0, 0, 0, 0]), .capcomPak)
-        // A pak has no magic at its start: its footer is at the end.
-        XCTAssertEqual(EngineArchive.recognise(pak(entries: [])), .unrealPak)
+        // A pak has no magic at its start: its footer is at the end. The index cannot sit at
+        // offset zero, so the fixture carries one byte of data rather than none.
+        XCTAssertEqual(EngineArchive.recognise(pak(entries: [(name: "a.bin", bytes: [0])])), .unrealPak)
         // Bytes that are none of them.
         XCTAssertNil(EngineArchive.recognise(Array("plain text".utf8)))
         XCTAssertNil(EngineArchive.recognise([]))
@@ -103,7 +104,7 @@ final class EngineArchiveTests: XCTestCase {
         let listing = EngineArchive.unpack(bytes, kind: .unrealPak)
         XCTAssertTrue(listing.entries.isEmpty)
         XCTAssertTrue(
-            listing.refusals.contains { $0.contains("Compressed.uasset") && $0.contains("compression") },
+            listing.refusals.contains { $0.contains("Compressed.uasset") && $0.contains("method 1") },
             listing.refusals.joined(separator: "; ")
         )
     }
@@ -249,7 +250,12 @@ final class EngineArchiveTests: XCTestCase {
     }
 
     /// A Unreal pak laid out the way the format states it: the data, then the index (a mount
-    /// point, a count, one record per file), then a footer whose magic is the last thing.
+    /// point, a count, then each file's name and its record), then a footer whose magic is
+    /// the last thing.
+    ///
+    /// **A file's name comes before its record**, as an `FString`. A fixture that wrote the
+    /// fields first and the name after shifted every field of every record by four bytes,
+    /// which the reader refused — correctly — as a pak whose entries are tens of gigabytes.
     ///
     /// A record on version 8 is the offset, the size, the uncompressed size, the compression
     /// method index, a 20-byte hash, the compression-block count, the flags and the block
@@ -274,6 +280,10 @@ final class EngineArchiveTests: XCTestCase {
         index.append(0)
         append(&index, UInt32(entries.count))
         for record in records {
+            let name = Array(record.name.utf8)
+            append(&index, UInt32(name.count + 1))
+            index.append(contentsOf: name)
+            index.append(0)
             append(&index, record.offset)
             append(&index, record.size)
             append(&index, record.size)                      // uncompressed size
@@ -282,10 +292,6 @@ final class EngineArchiveTests: XCTestCase {
             append(&index, UInt32(0))                        // compression block count
             index.append(0)                                  // flags
             append(&index, UInt32(0))                        // compression block size
-            let name = Array(record.name.utf8)
-            append(&index, UInt32(name.count + 1))
-            index.append(contentsOf: name)
-            index.append(0)
         }
 
         var bytes = data
