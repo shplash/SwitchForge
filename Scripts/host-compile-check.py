@@ -129,11 +129,32 @@ def sources():
         d = os.path.join(HOST, *tree.split('/'))
         for name in sorted(os.listdir(d)):
             path = os.path.join(d, name)
-            if not os.path.isfile(path) or not name.endswith(('.c', '.m')):
+            if not os.path.isfile(path) or not name.endswith(('.c', '.m', '.S')):
                 continue
             if os.path.splitext(name)[0].endswith('_mac'):
                 continue
             out.append(path)
+    return out
+
+
+def decoder_sources():
+    out = []
+    vpx = os.path.join(HOST, 'third_party', 'libvpx')
+    for root, _, names in os.walk(vpx):
+        for name in sorted(names):
+            if name.endswith('.c'):
+                out.append(os.path.join(root, name))
+    dav = os.path.join(HOST, 'third_party', 'dav1d')
+    for name in sorted(os.listdir(os.path.join(dav, 'src'))):
+        if name.endswith('.c') and not name.endswith('_tmpl.c'):
+            out.append(os.path.join(dav, 'src', name))
+    out.append(os.path.join(dav, 'src', 'arm', 'cpu.c'))
+    for name in sorted(os.listdir(os.path.join(dav, 'config', 'tmpl'))):
+        if name.endswith('.c'):
+            out.append(os.path.join(dav, 'config', 'tmpl', name))
+    for name in sorted(os.listdir(os.path.join(dav, 'src', 'arm', '64'))):
+        if name.endswith('.S') and not name.endswith('_tmpl.S') and name != 'util.S':
+            out.append(os.path.join(dav, 'src', 'arm', '64', name))
     return out
 
 
@@ -168,7 +189,12 @@ class Toolchain:
         c = [self.clang, '-isysroot', self.sysroot]
         c += ['-arch', 'arm64', f'-miphoneos-version-min={DEPLOYMENT}', '-mcpu=apple-m1']
         c += ['-O0', '-w']
-        c += ['-std=gnu11'] if src.endswith('.c') else ['-fobjc-arc']
+        if src.endswith('.c'):
+            c += ['-std=gnu11']
+        elif src.endswith('.m'):
+            c += ['-fobjc-arc']
+        if os.path.basename(src) == 'main.c':
+            c += ['-Dmain=dm_main']
         c += self.incs
         obj = os.path.join(self.objdir, os.path.relpath(src, HOST).replace(os.sep, '__') + '.o')
         c += ['-c', src, '-o', obj]
@@ -210,6 +236,38 @@ def errors(text, limit=4):
     return out
 
 
+FRAMEWORKS = (
+    'Metal', 'MetalFX', 'QuartzCore', 'UIKit', 'WebKit', 'UserNotifications',
+    'GameController', 'CoreBluetooth', 'CoreHaptics', 'CoreMotion', 'AudioToolbox',
+    'VideoToolbox', 'CoreMedia', 'CoreVideo', 'ImageIO', 'UniformTypeIdentifiers',
+    'CoreGraphics', 'Foundation', 'AVFAudio', 'CloudKit', 'CoreLocation',
+)
+
+
+def archive_and_link(clang, sysroot, objdir):
+    objects = sorted(os.path.join(objdir, n) for n in os.listdir(objdir) if n.endswith('.o'))
+    archive = os.path.join(HOST, 'host', 'gen', 'libdmhost.a')
+    listing = os.path.join(objdir, 'objects.txt')
+    with open(listing, 'w') as f:
+        f.write('\n'.join(objects) + '\n')
+    p = run(['libtool', '-static', '-o', archive, '-filelist', listing])
+    if p.returncode != 0:
+        return archive, 'libtool could not build the archive\n' + p.stderr
+    print(f'archive: {os.path.relpath(archive, ROOT)} ({len(objects)} objects)')
+
+    image = os.path.join(HOST, 'host', 'gen', 'dmhost-test')
+    c = [clang, '-isysroot', sysroot, '-arch', 'arm64',
+         f'-miphoneos-version-min={DEPLOYMENT}', '-mcpu=apple-m1',
+         '-o', image, '-Wl,-headerpad,0x8000', '-Wl,-ObjC', archive]
+    for name in FRAMEWORKS:
+        c += ['-framework', name]
+    p = run(c)
+    if p.returncode != 0:
+        return archive, 'the archive links nowhere yet:\n' + p.stderr
+    print(f'linked: {os.path.relpath(image, ROOT)}')
+    return archive, None
+
+
 def main():
     global DEPLOYMENT
     started = time.monotonic()
@@ -244,7 +302,7 @@ def main():
     print(f'shader libraries: {os.path.relpath(msl, ROOT)}')
 
     incs = includes(game_id, msl)
-    srcs = sources()
+    srcs = sources() + decoder_sources()
     objdir = os.path.join(HOST, 'host', 'gen', 'obj')
     print(f'sources: {len(srcs)} files from {", ".join(TREES)}')
     print('header paths: ' + ' '.join(f'-I{os.path.relpath(i[2:], ROOT)}' for i in incs))
@@ -267,6 +325,12 @@ def main():
     sources_seconds = time.monotonic() - compiled_at
     print(f'{len(srcs)} sources in {sources_seconds:.1f} s')
     sys.stdout.flush()
+
+    if not failures:
+        archive, err = archive_and_link(tool.clang, tool.sysroot, objdir)
+        if err:
+            failures.append(('the link', err))
+        sys.stdout.flush()
 
     # host_msl.py compiled every shader into a library above, or failed naming the file that
     # did not compile, so the per-file loop below runs only when it got no further than that.

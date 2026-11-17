@@ -294,6 +294,13 @@ jobs:
             CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
             build
 
+      - name: Restore the Mach-O proof tool
+        id: machopoc-cache
+        uses: actions/cache@v6
+        with:
+          path: macho-poc/machopoc
+          key: machopoc-${{ runner.os }}-${{ hashFiles('Scripts/macho-poc/main.swift', 'App/Sources/Backend/MachO/MachO.swift', 'App/Sources/Backend/MachO/MachOWriter.swift') }}
+
       - name: Prove the Mach-O writer on a real executable
         # The unit tests run the writer on synthetic fixtures, which cannot disagree
         # with a mistake the fixtures were built to match. This runs it on the
@@ -306,12 +313,16 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p macho-poc
-          xcrun --sdk macosx swiftc -O \
-            -target "$(uname -m)-apple-macos13" \
-            -o macho-poc/machopoc \
-            Scripts/macho-poc/main.swift \
-            App/Sources/Backend/MachO/MachO.swift \
-            App/Sources/Backend/MachO/MachOWriter.swift
+          if [ ! -x macho-poc/machopoc ]; then
+            xcrun --sdk macosx swiftc -O \
+              -target "$(uname -m)-apple-macos13" \
+              -o macho-poc/machopoc \
+              Scripts/macho-poc/main.swift \
+              App/Sources/Backend/MachO/MachO.swift \
+              App/Sources/Backend/MachO/MachOWriter.swift
+          else
+            echo "machopoc came from the cache: its three sources are unchanged"
+          fi
 
           ORIGINAL=build/Build/Products/Release-iphoneos/SwitchForge.app/SwitchForge
           REWRITTEN=macho-poc/SwitchForge
