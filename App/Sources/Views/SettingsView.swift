@@ -116,7 +116,6 @@ struct SettingsView: View {
                     DetailRow(label: "Version", value: version)
                     DetailRow(label: "Licence", value: "MIT")
                     NavigationLink("Technical research") { ResearchView() }
-                    NavigationLink("Handover brief") { BriefView() }
                     Link("Upstream nxnative", destination: URL(string: "https://github.com/seedds/nxnative")!)
                 }
 

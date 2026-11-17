@@ -18,11 +18,6 @@ targets:
     platform: iOS
     sources:
       - path: App/Sources
-      # Copied into the bundle as resources, not compiled: XcodeGen puts files
-      # it cannot compile in Copy Bundle Resources. The app ships the notices
-      # and the licence it is distributed under, and the packaging step asserts
-      # that the notices are actually inside the .app.
-      - path: App/Resources
       - path: THIRD_PARTY_NOTICES.md
       - path: LICENSE
     info:
