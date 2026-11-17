@@ -29,5 +29,10 @@ Games/
 prod.keys
 keys.txt
 
+# The complete nxnative snapshot is fetched at the pinned revision, never committed:
+# it is about a gigabyte, and pushing that from a phone kills the app that is pushing.
+# Scripts/vendor-nxnative.sh materialises it; Vendor/README.md says why.
+Vendor/NxNative/
+
 # macOS
 .DS_Store
