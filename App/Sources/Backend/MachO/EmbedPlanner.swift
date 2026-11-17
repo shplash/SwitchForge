@@ -136,15 +136,16 @@ enum EmbedPlanner {
             return piece
         }
 
-        // The middle piece is the module's bss, its key page and its patch area. **bss is
-        // zeros by definition** — the loader allocates it and never reads it from the file —
-        // and this rewriter emits no stubs yet, so the key page and the patch area are zeros
-        // too. Carrying them as file bytes made a 5 MB module a 283 MB payload, which is what
-        // stopped Balatro from fitting any sane reservation. The section is still declared, so
-        // `loader.c` finds `__img` by name; it is simply left holding the zeros the template
-        // already has.
-        let middle = slice(textPieceEnd, patchOffset)
-        let middleIsAllZero = middle.allSatisfy { $0 == 0 }
+        // The middle piece is the module's rodata and data, then its bss, its key page and
+        // its patch area. **bss is zeros by definition** — the loader allocates it and never
+        // reads it from the file — and this rewriter emits no stubs yet, so the key page and
+        // the patch area are zeros too. Carrying that tail as file bytes made a 5.4 MB module
+        // a 283 MB payload, which is what stopped Balatro from fitting any sane reservation.
+        // The section is still declared, so `loader.c` finds `__img` by name; only the zeros
+        // at the end of it are left to the template, and everything a module actually holds
+        // is still carried.
+        var middle = slice(textPieceEnd, patchOffset)
+        while let last = middle.last, last == 0 { middle.removeLast() }
 
         let pieces = [
             Piece(
@@ -156,7 +157,7 @@ enum EmbedPlanner {
             Piece(
                 segment: "__DM\(name)W",
                 section: "__img",
-                bytes: middleIsAllZero ? [] : middle,
+                bytes: middle,
                 executable: false
             ),
             Piece(

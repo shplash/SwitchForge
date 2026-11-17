@@ -233,6 +233,30 @@ notes rather than code: the doc comment above `splitStage` still says the functi
 "returns `.blocked` with the split it produced". The body returns `.done` or `.skipped`.
 Correct that paragraph the next time that file is open for another reason.
 
+### What build 148 measured, and what changed for it
+
+Build 148 on Balatro (iPhone16,1, iOS 27.0.1, app 0.1.0 (148)) ran stages 1–8 as build
+145 did, skipped stage 9, and then failed stage 10 with "SwitchForge is not marked
+executable". Two faults, both this project's rather than the game's:
+
+- **The payload carried each module's bss.** `EmbedPlanner.plan` cut a module at
+  `TEXT_END` and `PATCH_OFF` and kept the whole middle — which is rodata and data
+  followed by bss. Balatro's `main` is 5.4 MB of content and a 277 MB hole of zeros, so
+  the three modules came to 296.9 MB and could not fit the 32 MiB reservation. The
+  middle is now trimmed of its trailing zeros before it is carried: everything a module
+  holds is still there, and only the zeros a loader allocates for itself are left to the
+  template.
+- **The packaging stage refused a mode it sets itself.** `IPAPackager.check(executable:)`
+  required the *source* file to carry an execute bit, while the mode the archive records
+  comes from `ZipWriter.Entry.file(executable: true)` — and `packageStage` had already
+  set that very file to 0755. A source whose bit is missing is now given one instead of
+  stopping the run, and the read-back still refuses an archive whose recorded mode is
+  not runnable.
+
+Neither is device-proven. What the fix rests on is the unit tests in `App/Tests` and the
+numbers the log itself reports: `needed` after trimming is what the reservation has to
+cover.
+
 ## The IVFC layer count
 
 The field at IVFC `+0x0C` is **`MaxLayers`**, a count of layers, and it is `7` for an
@@ -509,7 +533,7 @@ game's own files). A stage can be all of the first three and still useless.
 | Append a segment, rewrite load commands | in source, unit-tested, CI-tested | `otool` accepts it; **`codesign --verify --strict` refuses it** on a real executable in CI, cause unknown. Kept so the measurement can be repeated by hand; **no CI step runs it** |
 | Write into the reserved `__TEXT,__dmcode` section | in source, unit-tested, CI-tested, **proven on a real executable in CI** | `otool` lists the section, the marker is at the offset it reports, and `codesign --verify --deep --strict` accepts the result |
 | `getsectiondata` finds a section in that reservation | built, packaged as a second IPA | **never sideloaded** — this is the gate |
-| Generate the app executable (stage 9) | **in source, compiled by CI** | `EmbedPlanner` splits a module's bytes into `__TEXT,__dm<name>x0`, `__DM<name>W,__img` and `__TEXT,__dm<name>x1` at `TEXT_END`/`PATCH_OFF`; `BuildPipeline.linkStage` writes them into the template's reserved `__TEXT,__dmcode` with `MachOWriter.write`. **Never run.** A payload past the 32 MiB reservation is `.skipped` by name, with both sizes, rather than truncated |
+| Generate the app executable (stage 9) | **in source, compiled by CI** | `EmbedPlanner` splits a module's bytes into `__TEXT,__dm<name>x0`, `__DM<name>W,__img` and `__TEXT,__dm<name>x1` at `TEXT_END`/`PATCH_OFF`; `BuildPipeline.linkStage` writes them into the template's reserved `__TEXT,__dmcode` with `MachOWriter.write`. **Never run.** The middle piece carries the module's rodata and data and drops the bss tail, which is zeros; a payload still past the 32 MiB reservation is `.skipped` by name, with both sizes, rather than truncated |
 | Write `romfs.id` for the host | in source, unit-tested, CI-tested | the identity `romfs_id_same` compares, hashed as `romfs_identity.h` does. `packageStage` now writes one into the packaged app |
 | Package the game into an IPA (stage 10) | **in source, compiled by CI** | `packageStage` builds `Payload/<App>.app` through `IPAPackager`, rewrites the template's `Info.plist` to the game (`CFBundleExecutable`, `CFBundleDisplayName`, `com.shplash.switchforge.game.<titleid>`) and writes the executable 0755. **Never run.** When stage 9 produced no executable it packages the app's own and the note says the app does not carry the game's code. The image still lands in `GameData/RomFS.img`, not `Documents/romfs.img`, so a vendored host would not find it |
 

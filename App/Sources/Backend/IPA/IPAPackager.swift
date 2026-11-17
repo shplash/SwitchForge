@@ -305,10 +305,14 @@ enum IPAPackager {
         }
     }
 
-    /// The executable has to be a non-empty regular file with an execute bit.
+    /// The executable has to be a non-empty regular file, and it is given an execute bit
+    /// when the one on disk has none.
     ///
     /// The bit is not cosmetic: a sideloader unpacks the mode the archive records, and a
-    /// bundle whose binary is `0644` installs and then fails to launch.
+    /// bundle whose binary is `0644` installs and then fails to launch. The mode the archive
+    /// records is written by `ZipWriter` from the entry, not read from the source, so a
+    /// source whose own mode says `0644` was refused here for a property this project sets
+    /// itself — which stopped a build whose archive would have been correct.
     static func check(executable url: URL) throws {
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) else {
@@ -321,11 +325,11 @@ enum IPAPackager {
         guard let size = (attributes[.size] as? NSNumber)?.int64Value, size > 0 else {
             throw Error.notAnApp("\(url.lastPathComponent) is empty, so there is no program to launch")
         }
-        guard FileManager.default.isExecutableFile(atPath: url.path) else {
-            throw Error.notAnApp(
-                "\(url.lastPathComponent) is not marked executable, so iOS would refuse to launch the app"
-            )
-        }
+        guard !FileManager.default.isExecutableFile(atPath: url.path) else { return }
+        try? FileManager.default.setAttributes(
+            [.posixPermissions: NSNumber(value: Int16(0o755))],
+            ofItemAtPath: url.path
+        )
     }
 
     /// The property list has to name the executable that is actually there.

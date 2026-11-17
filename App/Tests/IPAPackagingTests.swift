@@ -34,8 +34,7 @@ final class IPAPackagingTests: XCTestCase {
 
     // MARK: - Fixtures
 
-    /// An executable: a real file with the execute bit, since that is what the packager
-    /// insists on and what a sideloader needs.
+    /// An executable: a real file with the execute bit, which is what a sideloader needs.
     private func makeExecutable(_ bytes: [UInt8] = Array(repeating: 0xCF, count: 4096)) throws -> URL {
         let url = directory.appendingPathComponent("SwitchForge")
         try Data(bytes).write(to: url)
@@ -308,7 +307,7 @@ final class IPAPackagingTests: XCTestCase {
 
     // MARK: - Refusals before anything is written
 
-    func testAnExecutableWithoutItsExecuteBitIsRefused() throws {
+    func testAnExecutableWithoutItsExecuteBitIsGivenOneRatherThanRefused() throws {
         let executable = try makeExecutable()
         try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: executable.path)
         let app = IPAPackager.App(
@@ -317,13 +316,17 @@ final class IPAPackagingTests: XCTestCase {
             infoPlist: try makeInfoPlist(executable: "SwitchForge")
         )
 
-        XCTAssertThrowsError(try IPAPackager.write(app, to: output())) { error in
-            guard case IPAPackager.Error.notAnApp(let why) = error else {
-                return XCTFail("expected notAnApp, got \(error)")
-            }
-            XCTAssertTrue(why.contains("executable"), "the message has to say what is wrong: \(why)")
-        }
-        XCTAssertFalse(FileManager.default.fileExists(atPath: output().path))
+        _ = try IPAPackager.write(app, to: output())
+
+        let read = try ZipWriter.read(at: output())
+        let entry = try XCTUnwrap(
+            read.first { $0.name == "Payload/SwitchForge.app/SwitchForge" },
+            "the archive has to hold the app's binary"
+        )
+        XCTAssertEqual(
+            entry.mode & 0o111, 0o111,
+            "the archive records the binary as runnable even when the file on disk was not"
+        )
     }
 
     func testAnEmptyExecutableIsRefused() throws {
