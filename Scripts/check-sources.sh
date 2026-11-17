@@ -663,7 +663,9 @@ if grep -q 'static func locateTemplate' App/Sources/Backend/BuildPipeline.swift;
 else
   bad "the template is still whatever Bundle.main.executableURL points at"
 fi
-if grep -q 'fileType(ofFileAt:' App/Sources/Backend/MachO/MachO.swift; then
+# The declaration is `fileType(ofFileAt url:)` — a space where a call site writes a colon —
+# so it is grepped by name rather than by the call-site spelling that cost a red run once.
+if grep -q 'static func fileType(ofFileAt' App/Sources/Backend/MachO/MachO.swift; then
   ok "a file's Mach-O type can be read from its header alone"
 else
   bad "nothing can ask what kind of Mach-O a file is without parsing it"
