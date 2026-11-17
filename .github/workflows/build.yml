@@ -131,6 +131,13 @@ jobs:
           echo "using $newest: Xcode $version, iphoneos SDK $(xcrun --sdk iphoneos --show-sdk-version)"
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
+      - name: Restore the Homebrew cache
+        uses: actions/cache@v6
+        with:
+          path: ~/Library/Caches/Homebrew
+          key: homebrew-${{ runner.os }}-xcodegen
+          restore-keys: homebrew-${{ runner.os }}-
+
       - name: Install ccache
         run: brew install ccache
 
@@ -144,7 +151,9 @@ jobs:
 
       - name: Compile every source for iphoneos
         env:
-          CCACHE_DIR: ~/.ccache
+          # CCACHE_DIR is left at ccache's own default, `~/.ccache`. Setting it to `~/.ccache`
+          # in this block gave ccache a literal `~` directory inside the workspace, so the
+          # home folder the cache step saves never existed and nothing was ever cached.
           CCACHE_BASEDIR: ${{ github.workspace }}
           CCACHE_NOHASHDIR: "1"
           CCACHE_COMPILERCHECK: content
