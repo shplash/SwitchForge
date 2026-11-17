@@ -18,6 +18,11 @@ Copied from `_research-nxnative` (MIT, `dm/` at the commit this workspace holds)
 | `Host/gfx/tex/` | texture decode and format conversion | 8 files |
 | `Host/ios/Sources/` | upstream's app shell: `main.m`, `front_ios.m`, `DmGamepad.m`, `CloudSaves.m`, `SaveSync.m`, the launcher Swift | 18 files |
 | `Host/ios/tools/` | upstream's build generators: `gen_build.py`, `gen_embed.py`, `gen_resources.py`, `ios_metal.py`, `stage_resources.sh`, `pack_ipa.py` | 10 files |
+| `Host/gfx/gl/` | `hle_gl.m`: OpenGL 4.5 on Metal, which is how Balatro (LÖVE through SDL) and Digimon draw | 2,137 lines |
+| `Host/gfx/vk/` | `hle_vk.m`: the Vulkan layer, for games that bind `vkCreateInstance` | 1,773 lines |
+| `Host/gfx/*.c` | `hle_vi.c` (the display layer) and `hle_nv.c`, which the Makefile's `../gfx/*.c` wildcard takes | 209 lines |
+| `Host/third_party/` | libvpx, dav1d, `stb_vorbis.c` and the Vulkan headers — what `hle_movie*.c` and `hle_codec_video.c` include | ~230 files |
+| `Host/gfx/tools/host_msl.py` | compiles `Host/gfx/msl/*.metal` into `host_msl_gen.h`, one library per shader | 57 lines |
 
 It is ~60,000 lines including generated-looking tables (`nvn_thumps.S`, `nvn_mtl.m`).
 None of it is referenced by `project.yml`, so the app target is exactly as it was.
@@ -71,13 +76,24 @@ port is not a copy of upstream's build:
    tells us what the vendored tree actually needs — headers, `dm/third_party`, `dav1d`,
    `Oodle` — and it is the first thing in this project that has never been tried.
 
-   **Started.** `Scripts/host-compile-check.py` runs as the `host` job in
-   `.github/workflows/build.yml`: every vendored source is compiled to nothing, one at a
-   time, for `iphoneos` at the runner's SDK version (iOS 26.0 when the runner has that SDK,
-   `HOST_DEPLOYMENT` to say so outright), with `-mcpu=apple-m1`, ARC on the `.m` files and
-   gnu11 on the `.c` files, and the job prints which files compiled, which did not, and the
-   first error in each. It is `continue-on-error`, so the IPA still publishes whatever it
-   says.
+   **Running.** `Scripts/host-compile-check.py` runs as the `host` job in
+   `.github/workflows/build.yml`: every source is compiled on its own, for `iphoneos` at
+   iOS 26.0, with `-mcpu=apple-m1`, ARC on the `.m` files and gnu11 on the `.c` files, and
+   the job prints which files compiled, which did not, and the first error in each, with the
+   errors last so a truncated log still shows them.
+
+   Two things it had to get right before the answer meant anything. **The toolchain**: the
+   image's default Xcode is 16.4, whose iPhone SDK has no Metal 4 (`MTL4Compiler`,
+   `MTL4ArgumentTable`), so the replay layer could not compile at all; the job now selects the
+   newest Xcode installed (26.3 on this image, iOS 26.2 SDK) and prints which it used. **The
+   inputs**: the game profile comes from upstream's `Host/games/game.py` for Balatro, the
+   shader libraries from `Host/gfx/tools/host_msl.py`, and the decoders (`libvpx`, `dav1d`,
+   `stb_vorbis`) and Vulkan headers are vendored under `Host/third_party/`, so no source is
+   excluded any more.
+
+   ccache holds the objects between runs: the directory is keyed on the Xcode version and the
+   generator scripts, and ccache itself hashes each source, its headers and every flag, so a
+   change misses on its own. Dispatch the workflow with `clean` to skip the cache and compare.
 
    The game profile is generated, not invented: `Host/games/game.py` is upstream's generator
    and `Host/games/0100CD801CE5E000/game.tsv` is Balatro's profile, so `game_profile.h` is

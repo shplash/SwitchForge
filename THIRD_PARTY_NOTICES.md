@@ -59,6 +59,18 @@ Apache-2.0 code (SPIRV-Cross, glslang) may be combined with MIT code, but the
 Apache-2.0 notices, the licence text and any `NOTICE` file must be preserved, and
 modifications must be stated.
 
+## Vendored in `Host/third_party`
+
+The host is compiled against these, so their notices travel with the binary. Each folder
+keeps its own licence file beside the sources.
+
+| Component | Licence | Used for |
+|---|---|---|
+| [libvpx](https://chromium.googlesource.com/webm/libvpx) | BSD-3-Clause; `PATENTS` alongside it says what the patent grant covers | VP8 and VP9 video, `hle_movie.c` and `hle_codec_video.c` |
+| [dav1d](https://code.videolan.org/videolan/dav1d) | BSD-2-Clause | AV1 video, `hle_movie_av1.c` |
+| [stb_vorbis](https://github.com/nothings/stb) | MIT, or public domain where the author's dual dedication applies | Ogg Vorbis audio, `hle_movie.c` |
+| [Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers) | Apache-2.0 | the Vulkan layer's declarations, `hle_vk.m` |
+
 ## Apple's components
 
 | Component | Terms |
