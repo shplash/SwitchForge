@@ -705,8 +705,17 @@ fi
 
 echo
 echo "The app must not claim an IPA it did not produce"
-if grep -rn 'outputPath = ' App/Sources/Model/AppModel.swift >/dev/null; then
-  bad "something assigns outputPath; nothing writes an IPA yet"
+if grep -q 'IPAPackager.write(app, to: ipa)' App/Sources/Backend/BuildPipeline.swift; then
+  ok "the package stage writes the IPA through IPAPackager"
+else
+  bad "nothing writes an IPA, so the app could only claim one it did not produce"
+fi
+if grep -q 'outputPath = ' App/Sources/Model/AppModel.swift; then
+  if grep -q 'func publishedIPA' App/Sources/Model/AppModel.swift; then
+    ok "the output path is the .ipa the build wrote, read from its own folder"
+  else
+    bad "something assigns outputPath without reading a published .ipa"
+  fi
 else
   ok "no stage claims an output file"
 fi
