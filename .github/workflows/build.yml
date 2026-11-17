@@ -120,9 +120,14 @@ jobs:
         run: |
           set -euo pipefail
           newest=$(ls -d /Applications/Xcode*.app | sort -V | tail -1)
-          echo "the image's default: $(xcodebuild -version | head -1)"
+          # `xcodebuild -version | head -1` is not safe: `head` closes the pipe after the
+          # first line and `xcodebuild` then dies of a broken pipe with exit 134, which
+          # `pipefail` reports as this step failing. The output goes to a file instead.
+          xcodebuild -version > default-xcode.txt 2>&1 || true
+          echo "the image's default: $(sed -n '1p' default-xcode.txt)"
           sudo xcode-select -s "$newest"
-          version=$(xcodebuild -version | head -1 | awk '{ print $2 }')
+          xcodebuild -version > chosen-xcode.txt 2>&1
+          version=$(awk 'NR == 1 { print $2 }' chosen-xcode.txt)
           echo "using $newest: Xcode $version, iphoneos SDK $(xcrun --sdk iphoneos --show-sdk-version)"
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
