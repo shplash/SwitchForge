@@ -10,8 +10,14 @@ The source list is the one `Host/host/Makefile` builds with — its wildcards, t
 sources left out (they are the Mac front end, which `front_ios.m` replaces), plus the iOS
 sources that implement `front.h` — taken from the tree rather than from `make -n`, because
 the Makefile's own generation steps need inputs `make` would run first. The `.S` files are
-not compiled: they are assembly, and upstream's own check leaves them out so that no
-assembler runs.
+compiled too, with the same flags: they carry the big-stack entry and the NVN thunks, and
+a link without them is not the host.
+
+`Host/ios/Sources` also holds Swift (`Launcher.swift`, `GameMenu.swift`, `LauncherRow.swift`,
+`LauncherSettings.swift`, `SaveSyncReport.swift`, `DmHostingController.swift`). `dm_show_launcher`
+and `dm_game_menu` are `@_cdecl` definitions in that Swift, so a link of the C and Objective-C
+sources alone can never resolve them: the Swift is compiled into a static library first and the
+binary is linked with `swiftc`, which is also what brings in the Swift runtime.
 
 The game profile is real, not a stand-in: `Host/games/game.py` is upstream's generator and
 `Host/games/0100CD801CE5E000/game.tsv` is Balatro's profile, so `game_profile.h` comes out
@@ -242,11 +248,35 @@ FRAMEWORKS = (
     'Metal', 'MetalFX', 'QuartzCore', 'UIKit', 'WebKit', 'UserNotifications',
     'GameController', 'CoreBluetooth', 'CoreHaptics', 'CoreMotion', 'AudioToolbox',
     'VideoToolbox', 'CoreMedia', 'CoreVideo', 'ImageIO', 'UniformTypeIdentifiers',
-    'CoreGraphics', 'Foundation', 'AVFAudio', 'CloudKit', 'CoreLocation',
+    'CoreGraphics', 'Foundation', 'AVFAudio', 'CloudKit', 'CoreLocation', 'CoreText',
 )
 
+SWIFT_BRIDGING_HEADER = ('ios', 'Sources', 'DmIOS-Bridging-Header.h')
 
-def archive_and_link(clang, sysroot, objdir):
+
+def swift_sources():
+    d = os.path.join(HOST, 'ios', 'Sources')
+    return [os.path.join(d, n) for n in sorted(os.listdir(d)) if n.endswith('.swift')]
+
+
+def swift_library(incs, objdir):
+    srcs = swift_sources()
+    out = os.path.join(objdir, 'libDmHostSwift.a')
+    os.makedirs(objdir, exist_ok=True)
+    c = ['xcrun', '-sdk', 'iphoneos', 'swiftc',
+         '-target', f'arm64-apple-ios{DEPLOYMENT}', '-module-name', 'DmHost', '-O0',
+         '-import-objc-header', os.path.join(HOST, *SWIFT_BRIDGING_HEADER)]
+    for i in incs:
+        c += ['-Xcc', i]
+    c += ['-emit-library', '-static', '-o', out] + srcs
+    p = run(c)
+    if p.returncode != 0 or not os.path.isfile(out):
+        return None, p.stderr or p.stdout
+    print(f'swift: {len(srcs)} sources → {os.path.relpath(out, ROOT)}')
+    return out, None
+
+
+def archive_and_link(objdir, swiftlib):
     objects = sorted(os.path.join(objdir, n) for n in os.listdir(objdir) if n.endswith('.o'))
     archive = os.path.join(HOST, 'host', 'gen', 'libdmhost.a')
     listing = os.path.join(objdir, 'objects.txt')
@@ -258,9 +288,10 @@ def archive_and_link(clang, sysroot, objdir):
     print(f'archive: {os.path.relpath(archive, ROOT)} ({len(objects)} objects)')
 
     image = os.path.join(HOST, 'host', 'gen', 'dmhost-test')
-    c = [clang, '-isysroot', sysroot, '-arch', 'arm64',
-         f'-miphoneos-version-min={DEPLOYMENT}', '-mcpu=apple-m1',
-         '-o', image, '-Wl,-headerpad,0x8000', '-Wl,-ObjC', archive]
+    c = ['xcrun', '-sdk', 'iphoneos', 'swiftc',
+         '-target', f'arm64-apple-ios{DEPLOYMENT}',
+         '-o', image, '-Xlinker', '-headerpad', '-Xlinker', '0x8000', '-Xlinker', '-ObjC',
+         swiftlib, archive]
     for name in FRAMEWORKS:
         c += ['-framework', name]
     p = run(c)
@@ -329,9 +360,13 @@ def main():
     sys.stdout.flush()
 
     if not failures:
-        archive, err = archive_and_link(tool.clang, tool.sysroot, objdir)
+        swiftlib, err = swift_library(incs, objdir)
         if err:
-            failures.append(('the link', err))
+            failures.append(('the host\'s Swift sources', err))
+        else:
+            archive, err = archive_and_link(objdir, swiftlib)
+            if err:
+                failures.append(('the link', err))
         sys.stdout.flush()
 
     # host_msl.py compiled every shader into a library above, or failed naming the file that
