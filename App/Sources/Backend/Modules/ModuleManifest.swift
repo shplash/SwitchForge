@@ -66,13 +66,10 @@ enum ModuleManifest {
         var offset: UInt64
         var length: UInt64
         var executable: Bool
-        /// The raw flag word, for a manifest read from a section. Zero means "derive it from
-        /// `executable`", which is what the writer emits.
-        var flags: UInt32 = 0
 
         var end: UInt64 { offset &+ length }
 
-        var encodedFlags: UInt32 { flags != 0 ? flags : (executable ? ModuleManifest.flagExecutable : 0) }
+        var encodedFlags: UInt32 { executable ? ModuleManifest.flagExecutable : 0 }
     }
 
     struct Module: Equatable {
@@ -312,12 +309,14 @@ enum ModuleManifest {
                 let sectionName = fixedString(bytes, at: at)
                 guard !sectionName.isEmpty else { throw Failure.emptySection(module: name, index: offset) }
                 let flags = uint32(bytes, at + 32)
+                guard flags & ~allowedFlags == 0 else {
+                    throw Failure.badPieceFlags(module: name, section: sectionName, flags: flags)
+                }
                 modules[modules.count - 1].pieces.append(Piece(
                     section: sectionName,
                     offset: uint64(bytes, at + 16),
                     length: uint64(bytes, at + 24),
-                    executable: flags & flagExecutable != 0,
-                    flags: flags
+                    executable: flags & flagExecutable != 0
                 ))
             }
             expectedFirst += pieces
@@ -381,10 +380,6 @@ enum ModuleManifest {
             var total: UInt64 = 0
             for (index, piece) in module.pieces.enumerated() {
                 guard !piece.section.isEmpty else { throw Failure.emptySection(module: module.name, index: index) }
-                let flags = piece.encodedFlags
-                guard flags & ~allowedFlags == 0 else {
-                    throw Failure.badPieceFlags(module: module.name, section: piece.section, flags: flags)
-                }
                 guard piece.offset % pieceAlignment == 0 else {
                     throw Failure.misalignedPiece(module: module.name, section: piece.section, offset: piece.offset)
                 }

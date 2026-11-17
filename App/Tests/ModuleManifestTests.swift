@@ -244,15 +244,41 @@ final class ModuleManifestTests: XCTestCase {
         }
     }
 
-    func testAPiecePastTheEndOfTheSectionIsRefused() {
-        var past = image()
-        past.modules[1].imageSize = 0x8000
-        past.modules[1].pieces[0].length = 0x8000
-        XCTAssertThrowsError(try ModuleManifest.write(past)) { error in
-            guard case ModuleManifest.Failure.pieceOutsideSection = error else {
-                return XCTFail("expected pieceOutsideSection, found \(error)")
-            }
+    func testAPiecePastTheEndOfTheSectionIsRefused() throws {
+        var past = ModuleManifest.Image(modules: [])
+        past.modules.append(ModuleManifest.Module(
+            name: "main",
+            buildID: mainBuildID,
+            imageBase: 0x4000,
+            imageSize: 0x2000,
+            textEnd: 0x1F00,
+            patchOffset: 0x2000,
+            pieces: [
+                .init(section: "__dmmainx0", offset: 0x17000, length: 0x2000, executable: true)
+            ]
+        ))
+        let encoded = try ModuleManifest.write(past)
+        XCTAssertEqual(encoded.count, ModuleManifest.encodedSize(modules: 1, pieces: 1))
+        XCTAssertThrowsError(try ModuleManifest.read(encoded, sectionLength: sectionLength)) { error in
+            XCTAssertEqual(
+                error as? ModuleManifest.Failure,
+                .pieceOutsideSection(
+                    module: "main", section: "__dmmainx0",
+                    offset: 0x17000, length: 0x2000, sectionLength: sectionLength
+                )
+            )
         }
+    }
+
+    func testAnExecutablePieceWritesFlagOneAndANonExecutableZero() throws {
+        let encoded = try ModuleManifest.write(image())
+        XCTAssertEqual(encoded[pieceField(0, 32)], 1)
+        XCTAssertEqual(encoded[pieceField(1, 32)], 0)
+        XCTAssertEqual(encoded[pieceField(2, 32)], 1)
+        let decoded = try ModuleManifest.read(encoded, sectionLength: sectionLength)
+        XCTAssertEqual(decoded.module(named: "main")?.pieces.first?.executable, true)
+        XCTAssertEqual(decoded.module(named: "main")?.pieces.last?.executable, false)
+        XCTAssertEqual(decoded, image())
     }
 
     func testModuleImagesThatOverlapAreRefused() {
