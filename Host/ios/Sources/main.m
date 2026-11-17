@@ -264,7 +264,12 @@ int front_ios_boot_ok(void) { return g_boot_ok; }
 - (void)sceneDidBecomeActive:(UIScene *)s { front_ios_focus_event(3); }
 @end
 
-int main(int argc, char **argv) {
+int dm_ios_main(void) {
     @autoreleasepool { g_boot_ok = boot_env(); }
+    return g_boot_ok;
+}
+
+int main(int argc, char **argv) {
+    dm_ios_main();
     @autoreleasepool { return UIApplicationMain(argc, argv, nil, NSStringFromClass(App.class)); }
 }

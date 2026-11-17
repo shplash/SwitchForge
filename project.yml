@@ -3,13 +3,15 @@ name: SwitchForge
 options:
   bundleIdPrefix: com.shplash
 
+# The NxNative runtime replays the game's graphics through Metal 4 (`MTL4Compiler`,
+# `MTL4ArgumentTable`), which is iOS 26, so the app that carries it is iOS 26.
 deploymentTarget:
-  iOS: "16.0"
+  iOS: "26.0"
 
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+    IPHONEOS_DEPLOYMENT_TARGET: "26.0"
     TARGETED_DEVICE_FAMILY: "1,2"
 
 targets:
@@ -20,6 +22,68 @@ targets:
       - path: App/Sources
       - path: THIRD_PARTY_NOTICES.md
       - path: LICENSE
+      # The host, in the app's own target rather than behind a static library: the NVN
+      # entry points (`nvn_thunks.S`) and the HLE tables are reached by the loader through
+      # this executable, so nothing of them may be left out by the linker as unused.
+      #
+      # `Host/host/main.c` and `Host/ios/Sources/main.m` both define `main`; each is
+      # renamed as it is compiled. The host's is the one `dm_ios_main` calls, and the iOS
+      # one would be a second `UIApplicationMain` beside SwiftUI's `@main`.
+      #
+      # `Host/host/tests` is host code for the Mac, `Host/gfx/msl` is compiled into the
+      # generated header by `host_msl.py`, and the licence files of the vendored decoders
+      # would collide with this app's own at the bundle root.
+      - path: Host/host
+        excludes:
+          - "tests"
+          - "gen"
+          - "Makefile"
+          - ".gitignore"
+          - "main.c"
+          - "front_mac.m"
+      - path: Host/host/main.c
+        compilerFlags: "-Dmain=dm_main"
+      - path: Host/gfx
+        excludes:
+          - "msl"
+          - "tools"
+          - "tex/tests"
+          - "tex/README.md"
+      - path: Host/ios/Sources
+        excludes:
+          - "main.m"
+          - "DmIOS-Bridging-Header.h"
+      - path: Host/ios/Sources/main.m
+        compilerFlags: "-Dmain=dm_ios_app_main"
+      - path: Host/third_party/dav1d/src
+        excludes:
+          - "*_tmpl.c"
+          - "arm/asm.S"
+          - "arm/64/*_tmpl.S"
+          - "arm/64/util.S"
+      - path: Host/third_party/dav1d/config
+      - path: Host/third_party/dav1d/include
+      - path: Host/third_party/libvpx
+        excludes:
+          - "AUTHORS"
+          - "LICENSE"
+          - "PATENTS"
+          - "README.md"
+      - path: Host/third_party/stb_vorbis
+        excludes:
+          - "LICENSE"
+          - "README.md"
+      - path: Host/third_party/vulkan-headers/include
+    preBuildScripts:
+      - name: Generate the host's game profile and shader libraries
+        basedOnDependencyAnalysis: false
+        script: |
+          set -eu
+          cd "${SRCROOT}"
+          game="${DM_HOST_GAME:-0100CD801CE5E000}"
+          python3 Host/games/game.py header "$game" "Host/host/gen/$game/game_profile.h"
+          python3 Host/gfx/tools/host_msl.py --sdk iphoneos --min 26.0 \
+            Host/host/gen/msl-iphoneos/host_msl_gen.h Host/gfx/msl/*.metal
     info:
       path: App/Sources/Info.plist
       properties:
@@ -29,11 +93,15 @@ targets:
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
         UILaunchScreen: {}
+        GCSupportsControllerUserInteraction: true
+        CADisableMinimumFrameDurationOnPhone: true
         UIRequiredDeviceCapabilities:
           - arm64
           - metal
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
         UISupportedInterfaceOrientations~ipad:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationPortraitUpsideDown
@@ -49,6 +117,33 @@ targets:
         # produces actool warnings. Add Assets.xcassets and this setting with it.
         GENERATE_INFOPLIST_FILE: YES
         CODE_SIGNING_ALLOWED: NO
+        # The host is C11 and Objective-C with ARC, built for the oldest chip the runtime
+        # supports (an M1 iPad; iPhones from the A17 Pro, whose GPUs read BC textures).
+        # The baseline target lacks the LSE atomics its assembly uses.
+        GCC_C_LANGUAGE_STANDARD: gnu11
+        CLANG_ENABLE_OBJC_ARC: YES
+        GCC_WARN_INHIBIT_ALL_WARNINGS: YES
+        OTHER_CFLAGS: "$(inherited) -mcpu=apple-m1"
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+        SWIFT_OBJC_BRIDGING_HEADER: App/Sources/Host/SwitchForgeHost-Bridging-Header.h
+        HEADER_SEARCH_PATHS:
+          - $(SRCROOT)/Host/host
+          - $(SRCROOT)/Host/host/gen/0100CD801CE5E000
+          - $(SRCROOT)/Host/host/gen/msl-iphoneos
+          - $(SRCROOT)/Host/gfx
+          - $(SRCROOT)/Host/gfx/gl
+          - $(SRCROOT)/Host/gfx/nvn
+          - $(SRCROOT)/Host/gfx/nvn/include
+          - $(SRCROOT)/Host/gfx/tex
+          - $(SRCROOT)/Host/gfx/vk
+          - $(SRCROOT)/Host/ios/Sources
+          - $(SRCROOT)/Host/third_party/dav1d
+          - $(SRCROOT)/Host/third_party/dav1d/config
+          - $(SRCROOT)/Host/third_party/dav1d/include
+          - $(SRCROOT)/Host/third_party/libvpx
+          - $(SRCROOT)/Host/third_party/libvpx/config
+          - $(SRCROOT)/Host/third_party/stb_vorbis
+          - $(SRCROOT)/Host/third_party/vulkan-headers/include
         # Room in the __TEXT header for load commands written after linking.
         #
         # `MachOWriter` appends `LC_SEGMENT_64` commands for the game's sections, and a
@@ -56,7 +151,18 @@ targets:
         # the app's own executable a usable template, and it is what the `machotest`
         # build in CI rewrites. 32 KB costs nothing in the file and is far more than the
         # four or so commands a game needs.
-        OTHER_LDFLAGS: "-Wl,-headerpad,0x8000"
+        #
+        # The frameworks are the ones the host's own link uses, plus CoreText for the
+        # gamepad's labels.
+        OTHER_LDFLAGS: >-
+          -Wl,-headerpad,0x8000
+          -framework Metal -framework MetalFX -framework QuartzCore -framework UIKit
+          -framework WebKit -framework UserNotifications -framework GameController
+          -framework CoreBluetooth -framework CoreHaptics -framework CoreMotion
+          -framework AudioToolbox -framework VideoToolbox -framework CoreMedia
+          -framework CoreVideo -framework ImageIO -framework UniformTypeIdentifiers
+          -framework CoreGraphics -framework Foundation -framework AVFAudio
+          -framework CloudKit -framework CoreLocation -framework CoreText
       configs:
         # The app is not linked by the test bundle any more, so testability is not
         # needed for the tests. It is left on for Debug because Xcode's template
@@ -124,12 +230,18 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.shplash.switchforge.tests
         GENERATE_INFOPLIST_FILE: YES
         CODE_SIGNING_ALLOWED: NO
+        # The tests are Foundation only, so they stay at the floor a simulator on any
+        # recent SDK can run: the runtime's iOS 26 is the app's requirement, not theirs.
+        IPHONEOS_DEPLOYMENT_TARGET: "16.0"
 
 schemes:
   SwitchForge:
     build:
       targets:
-        SwitchForge: all
+        # The app is built for run, profile, archive and `xcodebuild build`. Not for
+        # `test`: the tests have no host app, and building the host for the simulator
+        # would compile a device runtime for a machine that never runs it.
+        SwitchForge: [run, profile, archive]
         SwitchForgeTests: [test]
     run:
       config: Debug

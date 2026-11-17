@@ -183,12 +183,23 @@ jobs:
     # the app and the tests are arm64 whatever the runner is. The simulator the tests
     # use is x86_64 here, which is fine — they are logic tests that start no app.
     runs-on: macos-15-intel
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - name: Check out the repository
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
+
+      - name: Use the newest Xcode
+        # The app now carries the host, and the host's replay layer needs Metal 4
+        # (`MTL4Compiler`), which the image's default toolchain does not have. The same
+        # selection the host job makes, so both jobs compile the same thing.
+        run: |
+          set -euo pipefail
+          newest=$(ls -d /Applications/Xcode*.app | sort -V | tail -1)
+          sudo xcode-select -s "$newest"
+          xcodebuild -version > chosen-xcode.txt 2>&1
+          echo "using $newest: $(sed -n '1p' chosen-xcode.txt), iphoneos SDK $(xcrun --sdk iphoneos --show-sdk-version)"
 
       - name: Restore the Homebrew cache
         uses: actions/cache@v6
@@ -444,7 +455,7 @@ jobs:
 
           APP_MINIMUM=$(/usr/libexec/PlistBuddy -c "Print :MinimumOSVersion" Payload/SwitchForge.app/Info.plist 2>/dev/null || true)
           echo "app: MinimumOSVersion ${APP_MINIMUM:-unset}, CFBundleVersion $(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' Payload/SwitchForge.app/Info.plist)"
-          if [ -n "$APP_MINIMUM" ] && [ "$APP_MINIMUM" != "16.0" ]; then
+          if [ -n "$APP_MINIMUM" ] && [ "$APP_MINIMUM" != "26.0" ]; then
             echo "ERROR: the app asks for iOS $APP_MINIMUM."
             exit 1
           fi

@@ -131,6 +131,7 @@ struct LibraryView: View {
 struct GameDetailView: View {
     @EnvironmentObject private var model: AppModel
     let game: GameRecord
+    @State private var playing = false
 
     private var current: GameRecord {
         model.games.first { $0.id == game.id } ?? game
@@ -174,12 +175,26 @@ struct GameDetailView: View {
             }
 
             Section {
+                Button {
+                    playing = true
+                } label: {
+                    Label("Play", systemImage: "play.fill")
+                }
+            } footer: {
+                Text(HostRuntime.gameFilesMessage
+                     ?? "Runs the game through the built-in NxNative runtime: its settings screen, its touch gamepad and the game's own picture. The game data is read from this app's Documents folder, never from the installed app.")
+            }
+
+            Section {
                 NavigationLink("Start a build") {
                     BuildSetupView(game: current)
                 }
             } footer: {
                 Text("The conversion stages are listed in full on the build screen, with what each one needs. Stages that are not implemented say so instead of reporting success.")
             }
+        }
+        .fullScreenCover(isPresented: $playing) {
+            HostRuntimeView().ignoresSafeArea()
         }
         .navigationTitle(current.name)
         .navigationBarTitleDisplayMode(.inline)
