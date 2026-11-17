@@ -171,6 +171,7 @@ def includes(game_id, msl):
         os.path.join(HOST, 'gfx', 'vk'),
         os.path.join(HOST, 'ios', 'Sources'),
         os.path.join(HOST, 'third_party', 'dav1d'),
+        os.path.join(HOST, 'third_party', 'dav1d', 'config'),
         os.path.join(HOST, 'third_party', 'dav1d', 'include'),
         os.path.join(HOST, 'third_party', 'libvpx'),
         os.path.join(HOST, 'third_party', 'libvpx', 'config'),
