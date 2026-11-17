@@ -70,6 +70,24 @@ port is not a copy of upstream's build:
    archives a static library. It does not link into the app yet. This is the step that
    tells us what the vendored tree actually needs — headers, `dm/third_party`, `dav1d`,
    `Oodle` — and it is the first thing in this project that has never been tried.
+
+   **Started.** `Scripts/host-compile-check.py` runs as the `host` job in
+   `.github/workflows/build.yml`: every vendored source is compiled to nothing, one at a
+   time, for `iphoneos` at the runner's SDK version (iOS 26.0 when the runner has that SDK,
+   `HOST_DEPLOYMENT` to say so outright), with `-mcpu=apple-m1`, ARC on the `.m` files and
+   gnu11 on the `.c` files, and the job prints which files compiled, which did not, and the
+   first error in each. It is `continue-on-error`, so the IPA still publishes whatever it
+   says.
+
+   The game profile is generated, not invented: `Host/games/game.py` is upstream's generator
+   and `Host/games/0100CD801CE5E000/game.tsv` is Balatro's profile, so `game_profile.h` is
+   the header the host's own build makes. The source list is the Makefile's wildcards taken
+   from the tree rather than from `make -n`, because `make` first runs generators whose
+   inputs (`dm/third_party`, `dm/gfx/tools/host_msl.py`) are not vendored.
+
+   Four sources are not attempted and the log says why: `hle_movie.c`,
+   `hle_movie_av1.c` and `hle_codec_video.c` include libvpx, dav1d and stb_vorbis, and
+   `host_msl.m` includes `host_msl_gen.h`, which `dm/gfx/tools/host_msl.py` writes.
 2. **Compile the Metal sources** with `ios_metal.py`'s recipe and package the `.metallib`.
 3. **Link the host into the app target** and give Swift one entry point, `dm_host_start`,
    called when the app finds game code in its own `__TEXT` and an image in `Documents`.
