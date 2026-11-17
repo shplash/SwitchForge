@@ -101,9 +101,11 @@ compiles, and nobody has ever run it on a phone. In this order:
    came from. The pipeline now runs to the end and writes an IPA. What to expect:
    stage 7 **`.skipped`**, because Balatro is a LÖVE/Lua game and its RomFS is 200
    `.lua` files with no shader container, so zero shaders is the right answer and not a
-   fault; stage 8's self-test `.done`; stage 9 `.done` if the ~20 MB payload fits the
-   32 MiB reservation; stage 10 `.done`. Anything reported `.failed` or `.blocked` is the
-   new evidence, and the diagnostics report from that screen is what to share.
+   fault; stage 8's self-test `.done`; stage 9 **`.done` on an ordinary install**, or
+   **`.skipped` with the remedy named** when the app was installed by a tool that runs it
+   as a library (build 145: `MH_DYLIB`, which is why that run stopped there); stage 10
+   `.done` either way. Anything reported `.failed` or `.blocked` is the new evidence, and
+   the diagnostics report from that screen is what to share.
 4. **Make the image reachable by a host.** `packageStage` now writes a real `romfs.id`
    into the packaged app, but the image itself still goes to `GameData/RomFS.img`, not
    to `Documents/romfs.img` where nxnative looks. Moving it is a small, separate task.

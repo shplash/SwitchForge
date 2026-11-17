@@ -45,7 +45,7 @@ unit-tested and CI-tested says nothing about whether a game has been through it.
 | Append a segment and rewrite load commands | **In source, unit-tested**, and run on a real executable in CI | Apple `loader.h`, `otool` | no | n/a |
 | Write into a section reserved inside `__TEXT` | **In source, unit-tested**; the route that replaces the append above | upstream `loader.c` (ITMS-90999), `gen_embed.py` | no | n/a |
 | `getsectiondata` finds an appended section | Built, on a separate test IPA | upstream `loader.c` | **no — needs one sideloaded run** | n/a |
-| Generate the app executable | Designed, not built | upstream `loader.c`, `gen_embed.py` | — | — |
+| Generate the app executable | **In source, unit-tested, CI-tested**; it ran on a real dump on a device and stopped at the first refusal, below | upstream `loader.c`, `gen_embed.py` | **yes** — build 145, Balatro | **no** — it produced no executable |
 | Write `romfs.id`, the host's identity file | **In source, unit-tested** | upstream `dm/host/romfs_identity.h` | no | n/a |
 | Package the IPA | **In source, unit-tested, CI-tested** (of SwitchForge itself; never of a converted game) | upstream `dm/ios/tools/pack_ipa.py` | no | n/a |
 | Sign the IPA | Not built here — CI signs SwitchForge with `codesign`; a sideloader signs a game's | — | — | — |
