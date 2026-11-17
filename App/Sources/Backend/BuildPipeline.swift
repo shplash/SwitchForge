@@ -1692,7 +1692,9 @@ struct BuildPipeline {
         }
 
         let appName = context.game.name.isEmpty ? "SwitchForge" : context.game.name
-        var placements: [HostBundle.Placement] = []
+        var placements: [HostBundle.Placement] = bundleResources(
+            except: [template.lastPathComponent, appName]
+        )
         let image = buildFolder
             .appendingPathComponent("data", isDirectory: true)
             .appendingPathComponent("GameData", isDirectory: true)
@@ -1735,7 +1737,8 @@ struct BuildPipeline {
             appName: appName,
             executable: packagedExecutable,
             infoPlist: plist,
-            placements: placements
+            placements: placements,
+            gameDataImage: manager.fileExists(atPath: image.path) ? image : nil
         )
         let ipa = output.appendingPathComponent("\(appName)\(IPAPackager.suffix)")
 
@@ -1780,6 +1783,53 @@ struct BuildPipeline {
         }
     }
 
+    /// Every file in the running app's bundle, so the packaged app is the whole app rather
+    /// than just its binary.
+    ///
+    /// **Why this exists.** The package stage builds `Payload/<Game>.app` from a list, and
+    /// that list used to hold three files: the executable, `Info.plist` and `romfs.id`. A
+    /// 36 MB app became a 3-file archive with no `Assets.car`, no localisations and no
+    /// embedded frameworks — smaller than the app it was made from, and not the app.
+    ///
+    /// Everything is carried except the four things that must not be: the binary, which is
+    /// replaced by the linked one; the property list, which is rewritten for the game; the
+    /// signature, which the sideloader makes again; and the game's own data, which stays
+    /// outside the app.
+    private static func bundleResources(except reserved: Set<String>) -> [HostBundle.Placement] {
+        let manager = FileManager.default
+        let root = Bundle.main.bundleURL
+        let prefix = root.path + "/"
+        let skippedFolders: Set<String> = ["_CodeSignature", "SC_Info", "__MACOSX"]
+        let skippedNames: Set<String> = [
+            "embedded.mobileprovision",
+            ".DS_Store",
+            "PkgInfo",
+            RomFSIdentity.hostIdentityName
+        ]
+        var placements: [HostBundle.Placement] = []
+        guard let walker = manager.enumerator(
+            at: root,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        ) else { return placements }
+
+        for case let url as URL in walker {
+            let isDirectory = (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory ?? false
+            if isDirectory {
+                if skippedFolders.contains(url.lastPathComponent) { walker.skipDescendants() }
+                continue
+            }
+            guard url.path.hasPrefix(prefix) else { continue }
+            let path = String(url.path.dropFirst(prefix.count))
+            let name = url.lastPathComponent
+            guard !skippedNames.contains(name), !reserved.contains(path) else { continue }
+            guard path != IPAPackager.infoPlistName else { continue }
+            guard !IPAPackager.gameDataNames.contains(name.lowercased()) else { continue }
+            placements.append(HostBundle.Placement(source: url, path: path))
+        }
+        return placements
+    }
+
     private static func renamedInfoPlist(
         from source: URL,
         to folder: URL,
@@ -1793,6 +1843,7 @@ struct BuildPipeline {
             throw BuildPipeline.Failure.notAPropertyList(source.lastPathComponent)
         }
         plist["CFBundleExecutable"] = appName
+        plist["CFBundleName"] = appName
         plist["CFBundleDisplayName"] = appName
         if !titleID.isEmpty {
             plist["CFBundleIdentifier"] = "com.shplash.switchforge.game.\(titleID.lowercased())"

@@ -257,6 +257,30 @@ Neither is device-proven. What the fix rests on is the unit tests in `App/Tests`
 numbers the log itself reports: `needed` after trimming is what the reservation has to
 cover.
 
+### Build 151: the pipeline finished, and what the IPA was
+
+Build 151 on Balatro produced `Balatro.ipa` — 7.6 MB compressed, and its note said the app
+carries the game's rewritten code. The archive held **five entries and three files**: the
+executable, `Info.plist` and `romfs.id`. Everything else the app is made of — `Assets.car`,
+the localisations, any embedded framework — was left behind, because the package stage built
+`Payload/<Game>.app` from a list that only ever named those three. A 36 MB app became a
+3-file archive, which is why opening it looks like a copy of SwitchForge: it is
+SwitchForge's binary with 19.4 MB of the game's code written into `__TEXT,__dmcode`.
+
+The package stage now walks the running bundle and carries every file in it, except the
+binary (replaced by the linked one), the top-level `Info.plist` (rewritten for the game),
+the signature (`_CodeSignature`, `SC_Info`, `embedded.mobileprovision` — the sideloader makes
+its own), `PkgInfo`, and anything named as the game's data. A nested `Info.plist` inside a
+framework is carried; only the app's own is rewritten. The module's `CFBundleName` is set
+with its display name and executable, and `IPAPackager` is now given the game-data image so
+its "the image under another name" check actually runs.
+
+**What that does not change.** The app still has no host: `App/Sources/Backend/Host/` holds
+only `RomFSIdentity.swift`, so nothing answers the game's system calls and no shader was
+translated. The IPA is a full app that carries the game's code and does not run it. Until
+the `dm/host` tree is vendored, an IPA that plays Balatro cannot exist, and this file must
+not be read as saying one does.
+
 ## The IVFC layer count
 
 The field at IVFC `+0x0C` is **`MaxLayers`**, a count of layers, and it is `7` for an
@@ -535,7 +559,7 @@ game's own files). A stage can be all of the first three and still useless.
 | `getsectiondata` finds a section in that reservation | built, packaged as a second IPA | **never sideloaded** — this is the gate |
 | Generate the app executable (stage 9) | **in source, compiled by CI** | `EmbedPlanner` splits a module's bytes into `__TEXT,__dm<name>x0`, `__DM<name>W,__img` and `__TEXT,__dm<name>x1` at `TEXT_END`/`PATCH_OFF`; `BuildPipeline.linkStage` writes them into the template's reserved `__TEXT,__dmcode` with `MachOWriter.write`. **Never run.** The middle piece carries the module's rodata and data and drops the bss tail, which is zeros; a payload still past the 32 MiB reservation is `.skipped` by name, with both sizes, rather than truncated |
 | Write `romfs.id` for the host | in source, unit-tested, CI-tested | the identity `romfs_id_same` compares, hashed as `romfs_identity.h` does. `packageStage` now writes one into the packaged app |
-| Package the game into an IPA (stage 10) | **in source, compiled by CI** | `packageStage` builds `Payload/<App>.app` through `IPAPackager`, rewrites the template's `Info.plist` to the game (`CFBundleExecutable`, `CFBundleDisplayName`, `com.shplash.switchforge.game.<titleid>`) and writes the executable 0755. **Never run.** When stage 9 produced no executable it packages the app's own and the note says the app does not carry the game's code. The image still lands in `GameData/RomFS.img`, not `Documents/romfs.img`, so a vendored host would not find it |
+| Package the game into an IPA (stage 10) | **in source, compiled by CI** | `packageStage` builds `Payload/<App>.app` through `IPAPackager`, carries every file in the running bundle except the binary, the rewritten `Info.plist`, the signature and the game's data, rewrites the template's `Info.plist` to the game (`CFBundleExecutable`, `CFBundleName`, `CFBundleDisplayName`, `com.shplash.switchforge.game.<titleid>`) and writes the executable 0755. **Never run.** When stage 9 produced no executable it packages the app's own and the note says the app does not carry the game's code. The image still lands in `GameData/RomFS.img`, not `Documents/romfs.img`, so a vendored host would not find it |
 
 ### What the real builds proved, and what they did not
 

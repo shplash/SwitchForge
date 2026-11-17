@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct BuildsView: View {
     @EnvironmentObject private var model: AppModel
@@ -125,25 +126,39 @@ struct BuildDetailView: View {
                 }
             }
 
-            Section {
-                DisclosureGroup("Log (\(build.log.count) lines)") {
-                    ForEach(build.log) { line in
-                        Text(line.text)
-                            .font(.caption.monospaced())
-                            .foregroundStyle(tint(for: line.level))
-                            .textSelection(.enabled)
+            if let output = build.outputPath {
+                Section {
+                    ShareLink(
+                        item: URL(fileURLWithPath: output),
+                        preview: SharePreview((output as NSString).lastPathComponent)
+                    ) {
+                        Label((output as NSString).lastPathComponent, systemImage: "shippingbox")
                     }
+                    Button {
+                        UIPasteboard.general.string = output
+                    } label: {
+                        Label("Copy the path", systemImage: "doc.on.doc")
+                    }
+                } header: {
+                    Text("Output")
+                } footer: {
+                    Text("Sideload this with SideStore, AltStore or LiveContainer. It carries the game's rewritten code and none of its data.")
                 }
             }
 
             Section {
-                ShareLink(item: model.logText(for: build), preview: SharePreview("SwitchForge log")) {
-                    Label("Export log", systemImage: "square.and.arrow.up")
-                }
                 NavigationLink {
                     DiagnosticsView(buildID: build.id)
                 } label: {
                     Label("Full diagnostics", systemImage: "doc.text.magnifyingglass")
+                }
+                ShareLink(item: model.logText(for: build), preview: SharePreview("SwitchForge log")) {
+                    Label("Share the log", systemImage: "square.and.arrow.up")
+                }
+                Button {
+                    UIPasteboard.general.string = model.logText(for: build)
+                } label: {
+                    Label("Copy the log", systemImage: "doc.on.doc")
                 }
                 if build.status == .running {
                     Button(role: .destructive) {
@@ -152,18 +167,7 @@ struct BuildDetailView: View {
                         Label("Cancel build", systemImage: "stop.circle")
                     }
                 }
-            } footer: {
-                Text("The summary above is written for reading. Full diagnostics is every offset, hash and decision in the order it happened, and is the file to send when something fails.")
             }
-        }
-    }
-
-    private func tint(for level: LogLine.Level) -> Color {
-        switch level {
-        case .info: return .primary
-        case .good: return .green
-        case .warn: return .orange
-        case .bad: return .red
         }
     }
 }

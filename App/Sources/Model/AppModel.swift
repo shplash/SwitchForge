@@ -225,6 +225,26 @@ final class AppModel: ObservableObject {
             .appendingPathComponent("diagnostics.log")
     }
 
+    /// The `.ipa` a build published, so the app can offer it without the user finding it.
+    private func publishedIPA(for jobID: UUID) -> String? {
+        let folder = layout.builds
+            .appendingPathComponent(jobID.uuidString, isDirectory: true)
+            .appendingPathComponent("ipa", isDirectory: true)
+        let manager = FileManager.default
+        let names = (try? manager.contentsOfDirectory(atPath: folder.path)) ?? []
+        return names
+            .filter { $0.hasSuffix(IPAPackager.suffix) }
+            .map { folder.appendingPathComponent($0) }
+            .max { left, right in
+                let leftAt = (try? left.resourceValues(forKeys: [.contentModificationDateKey]))?
+                    .contentModificationDate ?? .distantPast
+                let rightAt = (try? right.resourceValues(forKeys: [.contentModificationDateKey]))?
+                    .contentModificationDate ?? .distantPast
+                return leftAt < rightAt
+            }?
+            .path
+    }
+
     /// The full report for a build, header and all, built from the live recorder if
     /// the build is still running or from the file it left if it is finished.
     func diagnosticsText(for build: BuildJob) -> String {
@@ -468,6 +488,7 @@ final class AppModel: ObservableObject {
         }
 
         builds[jobIndex].finishedAt = Date()
+        builds[jobIndex].outputPath = publishedIPA(for: jobID)
         if let blocker {
             builds[jobIndex].log.append(LogLine(level: .warn, text: "Build stopped: \(blocker)"))
         }
@@ -499,6 +520,7 @@ final class AppModel: ObservableObject {
         header.insert("Game: \(build.gameName) (\(build.titleID.isEmpty ? "no title ID" : build.titleID))", at: 0)
         header.append("Status: \(build.status.label)")
         if let blocker = build.blocker { header.append("Stopped: \(blocker)") }
+        if let output = build.outputPath { header.append("Output: \(output)") }
         if let finished = build.finishedAt {
             header.append("Duration: \(Int(finished.timeIntervalSince(build.startedAt))) s")
         }

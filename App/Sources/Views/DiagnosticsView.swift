@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// The detailed log for one build, in full.
 ///
@@ -50,8 +51,14 @@ struct DiagnosticsView: View {
         .navigationTitle("Diagnostics")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                ShareLink(item: text, preview: SharePreview("SwitchForge diagnostics")) {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Button {
+                    UIPasteboard.general.string = displayed
+                } label: {
+                    Image(systemName: "doc.on.doc")
+                }
+                .accessibilityLabel("Copy the log")
+                ShareLink(item: displayed, preview: SharePreview("SwitchForge diagnostics")) {
                     Image(systemName: "square.and.arrow.up")
                 }
             }
