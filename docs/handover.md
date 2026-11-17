@@ -886,6 +886,42 @@ nothing is signed yet, which changes the template and nothing else in the pipeli
 **Status: not run.** Nobody has sideloaded it. Until someone reports back, the gate is
 closed and nothing in this file should be read as saying otherwise.
 
+## The host, in the app
+
+The nxnative host is no longer vendored-and-unbuilt. It is:
+
+- **compiled.** The `host` job builds every one of its 263 C, Objective-C and assembly sources
+  for `iphoneos` — iOS 26.0, `-mcpu=apple-m1`, ARC on the `.m` files, gnu11 on the `.c` files
+  — and names each file that compiled and each that did not.
+- **linked.** Those objects plus `Host/ios/Sources/*.swift` go through `swiftc`. That is what
+  resolved `dm_show_launcher` and `dm_game_menu`: both are `@_cdecl` definitions in
+  `Launcher.swift` and `GameMenu.swift`, not C, so a link of the C and Objective-C sources
+  alone could never have found them. The other two undefined symbols in that first link
+  (`CTFontCreateUIFontForLanguage` and the three `CTFontGet*` metrics) were CoreText, used by
+  `DmGamepad.m` for its labels.
+- **in the app.** `project.yml` compiles the same trees into the `SwitchForge` target at iOS 26,
+  with the host's header paths, `-Dmain=dm_main` on `Host/host/main.c` and
+  `-Dmain=dm_ios_app_main` on `Host/ios/Sources/main.m`. The app is one executable and nothing
+  of the host sits in a library the linker could leave out.
+- **reachable.** `App/Sources/Host/HostRuntime.swift` calls `dm_ios_main()` when the player taps
+  Play and presents `front_ios_root()` — upstream's own picture, touch gamepad, settings screen
+  and in-game menu. `dm_ios_main` is the boot half of `main.m`, split out of `main` so SwiftUI's
+  `@main` stays the app's only entry point.
+
+What is still missing before a game runs, in order:
+
+1. **The loader.** `loader.c` still expects the game's modules from the symbols `gen_embed.py`
+   wrote. It has to read them out of `__TEXT,__dmcode`, where the pipeline puts them, instead.
+   Nothing loads them in the app yet.
+2. **The host's tables.** It reads `dm/shader_map.tsv`, the `msl/` libraries and the optional
+   `pso/` archive from the app bundle, which a sideloaded app cannot write. `main.m` sets
+   `DM_MSL_DIR` and `DM_NVN_SHMAP` with `setenv(..., 0)`, so a value the app sets first wins;
+   that, or a copy into the bundle at build time, is how they have to arrive.
+3. **Balatro's shaders.** `hle_gl.m` compiles, but its shader library comes from a
+   `DM_GL_CAPTURE` run of the game on a Mac, translated by `gl_shaders.py` with glslang.
+   Nothing on the phone produces either half yet.
+4. **Then the phone.** Run Balatro, read `Documents/log.txt`, and only then say what happened.
+
 ## Rules for whoever continues
 
 - Do not ask for, accept, log or upload a game dump or a key. Key **names** only;
