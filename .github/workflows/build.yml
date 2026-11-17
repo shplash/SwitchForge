@@ -2,6 +2,11 @@ name: Build SwitchForge IPA
 
 on:
   workflow_dispatch:
+    inputs:
+      clean:
+        description: Compile the host without its ccache directory (a from-scratch build)
+        type: boolean
+        default: false
   # Every pull request into `main` is built and tested, whatever branch it comes from.
   #
   # This used to be a push allowlist, and an allowlist is a promise to remember: a
@@ -87,10 +92,19 @@ jobs:
   # lose the IPA over work that does not affect it. What the job is for is the log: which
   # files compiled, which did not, and the first error in each one.
   #
-  # Four sources are not attempted, and the log names why: `hle_movie.c`,
-  # `hle_movie_av1.c` and `hle_codec_video.c` include libvpx, dav1d and stb_vorbis, which the
-  # vendored tree does not carry; `host_msl.m` includes `host_msl_gen.h`, which
-  # `dm/gfx/tools/host_msl.py` generates.
+  # **Xcode 26, not the image's default.** The replay layer uses Metal 4 (`MTL4Compiler`,
+  # `MTL4ArgumentTable`), which is iOS 26: the default toolchain on this image has no such
+  # types, so every Metal source failed on the first of them and the run said nothing about
+  # the host. The step below picks the newest Xcode installed, so the image's default no
+  # longer decides the answer, and the log prints which one was used. The game profile comes
+  # from upstream's `Host/games/game.py` for Balatro, and the host's shader libraries from
+  # `Host/gfx/tools/host_msl.py`, so neither is a stand-in.
+  #
+  # The ccache directory is keyed on the toolchain and the settings rather than on the commit,
+  # so an unchanged tree compiles nothing on a later run; ccache hashes each source, every
+  # header it includes and every flag itself, so a change misses on its own and no stale
+  # object can be handed back. `actions/cache` only moves the directory between runs. Dispatch
+  # the workflow with `clean` to skip it and compare against a from-scratch build.
   host:
     name: Compile the vendored host
     needs: sources
@@ -101,7 +115,37 @@ jobs:
       - name: Check out the repository
         uses: actions/checkout@v7
 
+      - name: Use the newest Xcode
+        id: xcode
+        run: |
+          set -euo pipefail
+          newest=$(ls -d /Applications/Xcode*.app | sort -V | tail -1)
+          echo "the image's default: $(xcodebuild -version | head -1)"
+          sudo xcode-select -s "$newest"
+          version=$(xcodebuild -version | head -1 | awk '{ print $2 }')
+          echo "using $newest: Xcode $version, iphoneos SDK $(xcrun --sdk iphoneos --show-sdk-version)"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Install ccache
+        run: brew install ccache
+
+      - name: Restore the compiler cache
+        if: inputs.clean != true
+        uses: actions/cache@v6
+        with:
+          path: ~/.ccache
+          key: ccache-${{ runner.os }}-xcode${{ steps.xcode.outputs.version }}-${{ hashFiles('Scripts/host-compile-check.py', 'Host/gfx/tools/host_msl.py') }}
+          restore-keys: ccache-${{ runner.os }}-xcode${{ steps.xcode.outputs.version }}-
+
       - name: Compile every source for iphoneos
+        env:
+          CCACHE_DIR: ~/.ccache
+          CCACHE_BASEDIR: ${{ github.workspace }}
+          CCACHE_NOHASHDIR: "1"
+          CCACHE_COMPILERCHECK: content
+          CCACHE_COMPRESS: "1"
+          CCACHE_MAXSIZE: 1G
+          HOST_COMPILE_CLEAN: ${{ inputs.clean && '1' || '0' }}
         run: python3 Scripts/host-compile-check.py
 
   build:
@@ -241,7 +285,7 @@ jobs:
         #
         # Nothing here needs a game, a key or a device. It proves the file is
         # structurally valid and that the section is where the writer says; whether
-        # iOS loads it is what the machotest IPA is for.
+        # iOS loads it is a question only an installed build on a phone answers.
         run: |
           set -euo pipefail
           mkdir -p macho-poc
@@ -296,6 +340,20 @@ jobs:
             echo "handed to the sideloader alongside pages it does not describe."
             exit 1
           fi
+          # The rule the route exists to keep: Apple allows one segment with execute
+          # permission (ITMS-90999) and it is __TEXT. Counted from otool's reading of
+          # `initprot`, not from this project's parser, so a mistake in the parser cannot
+          # make the check pass.
+          awk '
+            /^ *segname / { n = $2 }
+            /^ *initprot / { v = $2; if (v ~ /^0x/) { if (v ~ /[4567]$/) print n } }
+          ' rewritten-load-commands.txt | sort -u > macho-poc/executable-segments.txt
+          echo "segments that may execute: $(tr '\n' ' ' < macho-poc/executable-segments.txt)"
+          [ "$(grep -c . macho-poc/executable-segments.txt)" -eq 1 ] || {
+            echo "ERROR: Apple allows one segment with execute permission (ITMS-90999)."
+            exit 1; }
+          grep -qx '__TEXT' macho-poc/executable-segments.txt || {
+            echo "ERROR: the executable segment is not __TEXT."; exit 1; }
           # The marker, at the offset otool reports for the reserved section.
           SECTION_OFFSET=$(awk '
             /sectname __dmcode/ { found = 1 }
@@ -371,13 +429,7 @@ jobs:
           shasum -a 256 SwitchForge.ipa
           ls -lh SwitchForge.ipa
 
-      - name: Attach the app IPA before the executable experiment
-        # The steps after this one are the Mach-O experiment, and an experiment is
-        # allowed to fail. When it does, this step has already put the app the tests
-        # and the build produced where the user can reach it, so a research question
-        # being open no longer costs them the build they wanted. The final attach step
-        # still uploads the machotest IPA when the experiment succeeds.
-        #
+      - name: Attach the IPA to the private build draft
         # Only a `main` run publishes. A working branch runs the same job to prove its
         # tests, and must not replace the IPA a person is about to install with one
         # built from unmerged code.
@@ -398,230 +450,9 @@ jobs:
           fi
           cp SwitchForge.ipa "SwitchForge-$VERSION-$BUILD.ipa"
           gh release upload "$TAG" "SwitchForge-$VERSION-$BUILD.ipa" --clobber --repo "$GITHUB_REPOSITORY"
-          echo "attached SwitchForge-$VERSION-$BUILD.ipa"
-
-      - name: Package the executable-rewrite test build
-        # A second IPA whose executable was rewritten by the same writer, and which
-        # the same ad-hoc signing step then signs — the step a sideloader performs.
-        # Installing it answers the two questions the writer cannot: does iOS load a
-        # bundle whose load commands were written after linking, and does
-        # getsectiondata return bytes a patcher appended?
-        #
-        # It gets its own bundle identifier so it installs beside the ordinary build
-        # rather than replacing it.
-        run: |
-          set -euo pipefail
-          APP_PATH="build/Build/Products/Release-iphoneos/SwitchForge.app"
-          APP="machotest/Payload/SwitchForge.app"
-          rm -rf machotest SwitchForge-machotest.ipa
-          # An IPA is a zip whose root entry is `Payload/`. Staging under any other
-          # name produces an archive that sideloaders reject, which would look like
-          # the rewritten executable failing when it is only the folder name.
-          mkdir -p "$APP"
-          cp -R "$APP_PATH"/. "$APP"/
-
-          /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier com.shplash.switchforge.machotest" \
-            "$APP/Info.plist"
-          /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName SwitchForge Mach-O" \
-            "$APP/Info.plist"
-
-          # The reserved section has to be in the linked executable before anything is
-          # written into it. A reservation the linker dropped would turn the in-place
-          # route into a refusal, and this says which of the two failed.
-          xcrun otool -l "$APP/SwitchForge" > machotest/original-load-commands.txt
-          grep -q 'sectname __dmcode' machotest/original-load-commands.txt || {
-            echo "ERROR: the executable has no __dmcode section, so the linker dropped"
-            echo "ExecutableReservation.c. The in-place route needs it."
-            grep 'sectname ' machotest/original-load-commands.txt || true
-            exit 1; }
-          echo "the template reserves the section the writer will fill:"
-          grep -A2 'sectname __dmcode' machotest/original-load-commands.txt
-
-          # The writer replaces the executable in place, so the copy is rewritten
-          # rather than the build product the ordinary IPA already used.
-          ./macho-poc/machopoc "$APP/SwitchForge" "$APP/SwitchForge.rewritten" inplace
-          mv "$APP/SwitchForge.rewritten" "$APP/SwitchForge"
-          chmod +x "$APP/SwitchForge"
-
-          rm -rf "$APP/_CodeSignature"
-
-          # What the layout is before signing, so a change caused by signing can be
-          # seen rather than inferred. The ordinary app IPA in this same run signs and
-          # verifies, which is the control: a failure below belongs to the rewrite.
-          echo "===== segments in the rewritten executable, before signing ====="
-          xcrun otool -l "$APP/SwitchForge" | awk '
-            /^ *segname / { n = $2 }
-            /^ *vmaddr /  { a = $2 }
-            /^ *vmsize /  { v = $2 }
-            /^ *fileoff / { o = $2 }
-            /^ *filesize /{ printf "%-16s vm %s+%s  file %s+%s\n", n, a, v, o, $2; n = "" }
-          '
-
-          /usr/bin/codesign --force --deep --sign - --timestamp=none "$APP"
-
-          # The signature the signing step just made must be a valid one for the
-          # rewritten pages, which is the thing a sideloader has to be able to do.
-          echo "===== strict verification of the in-place rewrite ====="
-          if ! /usr/bin/codesign --verify --deep --strict --verbose=4 "$APP" 2>&1; then
-            echo
-            echo "ERROR: the in-place rewrite signs but does not pass strict validation."
-            echo "This route adds no load command and moves no byte, so the difference"
-            echo "from the ordinary app IPA is the bytes in __TEXT,__dmcode and the"
-            echo "removed signature. That is the whole experiment, and it has failed."
-            xcrun otool -l "$APP/SwitchForge" | awk '
-              /^ *segname / { n = $2 }
-              /^ *vmaddr /  { a = $2 }
-              /^ *vmsize /  { v = $2 }
-              /^ *fileoff / { o = $2 }
-              /^ *filesize /{ printf "%-16s vm %s+%s  file %s+%s\n", n, a, v, o, $2; n = "" }
-            '
-            exit 1
-          fi
-          echo "the rewritten bundle re-signs and passes strict validation"
-
-          /usr/bin/codesign --display --verbose=2 "$APP" 2>&1 | sed -n '1,12p'
-
-          # What signing did to the layout, printed so the device run is read against a
-          # measurement rather than a guess.
-          xcrun otool -l "$APP/SwitchForge" > machotest/signed-load-commands.txt
-          echo "===== segments in the signed executable ====="
-          awk '
-            /^ *segname / { n = $2 }
-            /^ *vmaddr /  { a = $2 }
-            /^ *vmsize /  { printf "%-16s vm %s size %s\n", n, a, $2; n = "" }
-          ' machotest/signed-load-commands.txt
-
-          # The rule this route exists to keep: exactly one segment may execute, and it
-          # is __TEXT. Counted from Apple's own reading of the file (`initprot` bit 2),
-          # not this project's parser.
-          awk '
-            /^ *segname / { n = $2 }
-            /^ *initprot / { v = $2; if (v ~ /^0x/) { if (v ~ /[4567]$/) print n } }
-          ' machotest/signed-load-commands.txt | sort -u > machotest/executable-segments.txt
-          echo "segments that may execute: $(tr '\n' ' ' < machotest/executable-segments.txt)"
-          [ "$(grep -c . machotest/executable-segments.txt)" -eq 1 ] || {
-            echo "ERROR: Apple allows one segment with execute permission (ITMS-90999)."
-            exit 1; }
-          grep -qx '__TEXT' machotest/executable-segments.txt || {
-            echo "ERROR: the executable segment is not __TEXT."; exit 1; }
-
-          # dyld's ordering rule, checked on the **signed** artifact with numbers otool
-          # printed rather than with this project's parser.
-          #
-          # `dyld3::UnsafeHeader::validSemanticsSegments` walks the segment commands in
-          # order and refuses a segment whose `fileoff` is below the previous one's, and
-          # the same for `vmaddr`. `codesign` checks neither, which is how a bundle that
-          # verified here was refused on a phone at `dlopen` with
-          # "segment '__LINKEDIT' file offset out of order". The in-place route adds no
-          # command and moves no byte, so this must pass trivially — which is exactly why
-          # it is worth asserting: if it ever stops being trivial, this says so here
-          # rather than on a device.
-          #
-          # The file offset is decimal and compared as a number; otool pads vmaddr to 16
-          # hex digits, so comparing those as text is the same as comparing them as
-          # numbers.
-          awk '
-            /^ *segname / { n = $2 }
-            /^ *vmaddr /  { a = $2 }
-            /^ *fileoff / { o = $2 }
-            /^ *filesize /{ printf "%s %s %s %s\n", n, o, a, $2; n = "" }
-          ' machotest/signed-load-commands.txt > machotest/segment-ranges.txt
-          echo "===== segment order, as dyld reads it ====="
-          cat machotest/segment-ranges.txt
-          awk '
-            NR == 1 { pf = $2; pv = $3; pn = $1; next }
-            {
-              if ($4 != 0 && ($2 + 0) < (pf + 0)) {
-                printf "ERROR: %s at file offset %s is listed after %s at %s.\n", $1, $2, pn, pf
-                printf "dyld reports: segment %s file offset out of order\n", pn
-                bad = 1
-              }
-              if ($3 < pv) {
-                printf "ERROR: %s at address %s is listed after %s at %s.\n", $1, $3, pn, pv
-                printf "dyld reports: segment %s vm address out of order\n", $1
-                bad = 1
-              }
-              pf = $2; pv = $3; pn = $1
-            }
-            END { exit bad ? 1 : 0 }
-          ' machotest/segment-ranges.txt || {
-            echo
-            echo "ERROR: the load commands do not list the segments in the order dyld"
-            echo "requires, so the chip refuses this executable before any of its code runs."
-            exit 1
-          }
-          echo "the segments are listed in file order and address order, as dyld requires"
-
-          ( cd machotest && /usr/bin/zip -qry ../SwitchForge-machotest.ipa Payload )
-          /usr/bin/unzip -t SwitchForge-machotest.ipa
-          /usr/bin/unzip -Z1 SwitchForge-machotest.ipa > machotest/contents.txt
-          grep -qx 'Payload/SwitchForge.app/SwitchForge' machotest/contents.txt || {
-            echo "ERROR: the machotest IPA has no Payload/SwitchForge.app/SwitchForge."; exit 1; }
-          grep -q '^Payload/SwitchForge.app/_CodeSignature/' machotest/contents.txt || {
-            echo "ERROR: the machotest IPA is not signed."; exit 1; }
-
-          # The section `getsectiondata` will be asked for, by the exact (segment,
-          # section) pair it matches, and the marker at the offset otool reports for it.
-          xcrun otool -l "$APP/SwitchForge" | awk '
-            /^ *sectname / { s = $2 }
-            /^ *segname /  { g = $2; if (s != "") { print g "," s; s = "" } }
-          ' > machotest/sections.txt
-          grep -qx '__TEXT,__dmcode' machotest/sections.txt || {
-            echo "ERROR: the rewritten executable has no __TEXT,__dmcode section."
-            echo "sections found:"; cat machotest/sections.txt; exit 1; }
-          SECTION_OFFSET=$(awk '
-            /sectname __dmcode/ { found = 1 }
-            found && /^ *offset / { print $2; exit }
-          ' machotest/signed-load-commands.txt)
-          [ -n "$SECTION_OFFSET" ] || { echo "ERROR: no offset for __dmcode."; exit 1; }
-          echo "__dmcode is at file offset $SECTION_OFFSET"
-          MARKER=$(xxd -s "$SECTION_OFFSET" -l 7 -p "$APP/SwitchForge" | tr 'a-f' 'A-F')
-          echo "bytes there: $MARKER"
-          [ "$MARKER" = "5357464F524745" ] || {
-            echo "ERROR: the marker is not at the offset otool reports."; exit 1; }
-
-          # The executable inside the IPA must be the executable that was rewritten, byte
-          # for byte. A zip that verified but stored a truncated executable would install
-          # and then fail to launch, which reads like the rewrite being refused.
-          STAGED=$(shasum -a 256 "$APP/SwitchForge" | awk '{print $1}')
-          PACKED=$(unzip -p SwitchForge-machotest.ipa Payload/SwitchForge.app/SwitchForge | shasum -a 256 | awk '{print $1}')
-          [ "$STAGED" = "$PACKED" ] || {
-            echo "ERROR: the executable in the IPA is not the one that was rewritten."
-            echo "staged $STAGED"; echo "packed $PACKED"; exit 1; }
-          echo "the IPA carries the rewritten executable unchanged ($STAGED)"
-
-          SIZE=$(stat -f%z SwitchForge-machotest.ipa)
-          echo "machotest IPA: $SIZE bytes"
-          shasum -a 256 SwitchForge-machotest.ipa
-
-      - name: Attach the IPA to the private build draft
-        # Same rule as the earlier attach: only `main` publishes.
-        if: github.ref == 'refs/heads/main'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          PLIST="build/Build/Products/Release-iphoneos/SwitchForge.app/Info.plist"
-          VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$PLIST")
-          BUILD=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$PLIST")
-          TAG="builds"
-          if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release create "$TAG" --draft \
-              --title "SwitchForge builds" \
-              --notes "Draft release holding CI builds. It is never published, so only people with write access can see it." \
-              --repo "$GITHUB_REPOSITORY"
-          fi
-          cp SwitchForge.ipa "SwitchForge-$VERSION-$BUILD.ipa"
-          gh release upload "$TAG" "SwitchForge-$VERSION-$BUILD.ipa" --clobber --repo "$GITHUB_REPOSITORY"
-          if [ -f SwitchForge-machotest.ipa ]; then
-            cp SwitchForge-machotest.ipa "SwitchForge-machotest-$VERSION-$BUILD.ipa"
-            gh release upload "$TAG" "SwitchForge-machotest-$VERSION-$BUILD.ipa" --clobber \
-              --repo "$GITHUB_REPOSITORY"
-          fi
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' |
             while read -r asset; do
               [ -z "$asset" ] && continue
               [ "$asset" = "SwitchForge-$VERSION-$BUILD.ipa" ] && continue
-              [ "$asset" = "SwitchForge-machotest-$VERSION-$BUILD.ipa" ] && continue
               gh release delete-asset "$TAG" "$asset" --yes --repo "$GITHUB_REPOSITORY" || true
             done
