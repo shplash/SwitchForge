@@ -69,10 +69,9 @@ targets:
           - "LICENSE"
           - "PATENTS"
           - "README.md"
-      - path: Host/third_party/stb_vorbis
-        excludes:
-          - "LICENSE"
-          - "README.md"
+      # `stb_vorbis.c` is not a source of its own: `hle_movie.c` includes it (`#include
+      # "stb_vorbis.c"`, with its own numeric limits), so compiling it here as well defines
+      # every one of its functions twice.
       - path: Host/third_party/vulkan-headers/include
     preBuildScripts:
       - name: Generate the host's game profile and shader libraries
