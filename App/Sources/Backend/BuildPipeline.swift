@@ -1503,7 +1503,17 @@ struct BuildPipeline {
             )
         }
 
-        let payload = plan.modules.flatMap { $0.pieces }.reduce([UInt8]()) { $0 + $1.bytes }
+        let embedded: EmbedPlanner.Embedding
+        do {
+            embedded = try EmbedPlanner.embed(for: plan)
+        } catch {
+            Diagnostics.error(.macho, "The module layout could not be indexed", error)
+            return .failed(
+                "The game's modules could not be indexed inside __TEXT,__dmcode: "
+                    + "\(error.localizedDescription) Nothing was written."
+            )
+        }
+        let payload = embedded.payload
         // **Trailing zeros are trimmed.** The section this is written into is a reservation of
         // zeros in the template, so writing N bytes and leaving the rest alone produces exactly
         // the same section as writing N plus a tail of zeros. A module's bss is the tail of its
@@ -1516,6 +1526,7 @@ struct BuildPipeline {
             "template \(template.lastPathComponent), \(templateBytes.count) byte(s)",
             "reserved \(reserved.size) byte(s) at file \(reserved.offset)",
             "needed \(payload.count) byte(s), \(writable.count) after trimming trailing zeros",
+            "manifest \(embedded.manifest.modules.count) module(s) in \(ModuleManifest.manifestRegion) byte(s)",
             "sections \(plan.sectionList.joined(separator: ", "))"
         ])
 
@@ -1594,13 +1605,16 @@ struct BuildPipeline {
 
         let identities = plan.modules.map { "\($0.name)=\($0.buildID)" }.joined(separator: ", ")
         return .done(
-            "The game's code is in the executable: \(payload.count) byte(s) written into __TEXT,__dmcode at file "
+            "The game's code is in the executable: \(writable.count) byte(s) written into __TEXT,__dmcode at file "
                 + "offset \(written.written.fileOffset), and the executable still has "
                 + "\(written.image.segments.count) segment(s) with exactly one able to execute "
                 + "(\(executableSegments.map { $0.name }.joined(separator: ", "))). Modules: \(identities). "
+                + "An index of \(embedded.manifest.modules.count) module(s) sits in the first "
+                + "\(ModuleManifest.manifestRegion) bytes of the section, so a loader can find each one without a "
+                + "segment or a symbol the linker would have had to declare. "
                 + "The stale signature was removed, so the sideloader signs this. "
-                + "**This is not yet a runnable game**: the code is in the app, and nothing in this app is the "
-                + "host that would answer its system calls, so it is not executed."
+                + "**This is not yet a runnable game**: the app carries the host, but nothing in it reads this index "
+                + "yet, so the game's code is in the executable and is not executed."
         )
     }
 

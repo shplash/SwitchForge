@@ -222,4 +222,72 @@ enum EmbedPlanner {
             return MachOWriter.SegmentPlan.writable(segment, sections: sections)
         }
     }
+
+    struct Embedding {
+        /// The bytes for `__TEXT,__dmcode`: the manifest, then each module on its own page.
+        var payload: [UInt8]
+        var manifest: ModuleManifest.Image
+        /// How many zero bytes were left at the end for the section's own reservation.
+        var trimmedTail: Int
+    }
+
+    /// The payload a section carries: the manifest first, then every module image on a page
+    /// boundary, its pieces in the order the planner made them.
+    ///
+    /// Offsets in the manifest are positions in the section, so the manifest is written at
+    /// byte 0 and a module may start no earlier than `ModuleManifest.manifestRegion`. Each
+    /// module's image begins on a 16 KB page because that is what the manifest demands of
+    /// `imageBase` and what mapping its pieces wants.
+    ///
+    /// A tail of zeros is not carried: `__dmcode` is a zero-filled reservation, so the
+    /// section already holds those bytes. The manifest still describes them, which is why a
+    /// piece may extend past the last byte written.
+    static func embed(for plan: Plan) throws -> Embedding {
+        var body: [UInt8] = []
+        var modules: [ModuleManifest.Module] = []
+        for module in plan.modules {
+            let base = ModuleManifest.manifestRegion + roundUp(UInt64(body.count), ModuleManifest.pageAlignment)
+            while ModuleManifest.manifestRegion + UInt64(body.count) < base { body.append(0) }
+            var pieces: [ModuleManifest.Piece] = []
+            var offset = base
+            for piece in module.pieces {
+                pieces.append(ModuleManifest.Piece(
+                    section: piece.section,
+                    offset: offset,
+                    length: UInt64(piece.bytes.count),
+                    executable: piece.executable
+                ))
+                body.append(contentsOf: piece.bytes)
+                offset += UInt64(piece.bytes.count)
+            }
+            var imageSize = UInt64(pieces.reduce(0) { $0 + Int($1.length) })
+            if module.patchOffset > imageSize, let last = pieces.indices.last {
+                let pad = module.patchOffset - imageSize
+                pieces[last].length += pad
+                body.append(contentsOf: [UInt8](repeating: 0, count: Int(pad)))
+                imageSize += pad
+            }
+            modules.append(ModuleManifest.Module(
+                name: module.name,
+                buildID: module.buildID,
+                imageBase: base,
+                imageSize: imageSize,
+                textEnd: module.textEnd,
+                patchOffset: module.patchOffset,
+                pieces: pieces
+            ))
+        }
+
+        let manifest = ModuleManifest.Image(modules: modules)
+        let header = try ModuleManifest.write(manifest)
+        var payload = [UInt8](repeating: 0, count: Int(ModuleManifest.manifestRegion))
+        payload.replaceSubrange(0..<header.count, with: header)
+        payload.append(contentsOf: body)
+        var trimmed = 0
+        while let last = payload.last, last == 0 {
+            payload.removeLast()
+            trimmed += 1
+        }
+        return Embedding(payload: payload, manifest: manifest, trimmedTail: trimmed)
+    }
 }
