@@ -246,7 +246,10 @@ enum EmbedPlanner {
         var body: [UInt8] = []
         var modules: [ModuleManifest.Module] = []
         for module in plan.modules {
-            let base = ModuleManifest.manifestRegion + roundUp(UInt64(body.count), ModuleManifest.pageAlignment)
+            let base = roundUp(
+                ModuleManifest.manifestRegion + UInt64(body.count),
+                ModuleManifest.pageAlignment
+            )
             while ModuleManifest.manifestRegion + UInt64(body.count) < base { body.append(0) }
             var pieces: [ModuleManifest.Piece] = []
             var offset = base

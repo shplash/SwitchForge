@@ -42,7 +42,12 @@ final class ModuleEmbeddingTests: XCTestCase {
 
     func testEveryModuleStartsOnAPageAfterTheManifestRegion() throws {
         let embedded = try EmbedPlanner.embed(for: try plan())
-        XCTAssertEqual(embedded.manifest.modules[0].imageBase, ModuleManifest.manifestRegion)
+        XCTAssertGreaterThanOrEqual(embedded.manifest.modules[0].imageBase, ModuleManifest.manifestRegion)
+        XCTAssertLessThan(
+            embedded.manifest.modules[0].imageBase,
+            ModuleManifest.manifestRegion + ModuleManifest.pageAlignment,
+            "the first image starts on the first page after the region"
+        )
         XCTAssertEqual(embedded.manifest.modules[0].imageBase % ModuleManifest.pageAlignment, 0)
         XCTAssertEqual(embedded.manifest.modules[1].imageBase % ModuleManifest.pageAlignment, 0)
         XCTAssertGreaterThanOrEqual(
@@ -107,6 +112,51 @@ final class ModuleEmbeddingTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(module.imageSize, module.patchOffset)
         XCTAssertEqual(module.imageSize, module.pieces.reduce(0) { $0 + $1.length })
         XCTAssertNoThrow(try ModuleManifest.read(embedded.payload, sectionLength: sectionLength))
+    }
+
+    func testTheIndexMatchesTheSectionItIsWrittenInto() throws {
+        let planned = try plan()
+        let embedded = try EmbedPlanner.embed(for: planned)
+        let built = SyntheticMachO.buildWithGameSections(
+            textSectionNames: ["__dmcode"],
+            gameSectionSize: 0x14000
+        )
+        let reserved = try XCTUnwrap(
+            try MachO.parse(built.bytes, fileLength: built.fileLength).section("__TEXT", "__dmcode")
+        )
+        XCTAssertLessThanOrEqual(UInt64(embedded.payload.count + embedded.trimmedTail), reserved.size)
+
+        let written = try MachOWriter.write(
+            embedded.payload,
+            toSectionIn: "__TEXT",
+            section: "__dmcode",
+            of: built.bytes,
+            fileLength: built.fileLength
+        )
+        let section = try XCTUnwrap(written.image.section("__TEXT", "__dmcode"))
+        XCTAssertEqual(section.offset, reserved.offset, "the section must not move")
+        XCTAssertEqual(section.size, reserved.size)
+
+        let start = Int(section.offset)
+        let inSection = Array(written.bytes[start..<(start + Int(section.size))])
+        let decoded = try ModuleManifest.read(inSection, sectionLength: section.size)
+        XCTAssertEqual(decoded, embedded.manifest, "the file carries the index that was built with it")
+
+        for (index, module) in decoded.modules.enumerated() {
+            let source = planned.modules[index]
+            XCTAssertEqual(module.imageBase % ModuleManifest.pageAlignment, 0)
+            for (pieceIndex, piece) in module.pieces.enumerated() {
+                let expected = source.pieces[pieceIndex].bytes
+                let low = Int(piece.offset)
+                let high = min(Int(piece.end), inSection.count)
+                XCTAssertLessThanOrEqual(high, inSection.count)
+                XCTAssertEqual(
+                    Array(inSection[low..<high].prefix(expected.count)),
+                    expected,
+                    "\(module.name) \(piece.section) is at the offset the index gives, counted from the section"
+                )
+            }
+        }
     }
 
     func testAFailedLayoutIsNotWrittenAsAHalfIndex() throws {

@@ -57,9 +57,10 @@ enum SyntheticMachO {
     /// own, each at the start of a 16 KB page.
     static func buildWithGameSections(
         textSectionNames: [String] = ["__dmtestx0", "__dmtestx1"],
-        writableSegment: String = "__DMTESTW"
+        writableSegment: String = "__DMTESTW",
+        gameSectionSize: UInt64 = 0x100
     ) -> Built {
-        build(gameSections: textSectionNames, writableSegment: writableSegment)
+        build(gameSections: textSectionNames, writableSegment: writableSegment, gameSectionSize: gameSectionSize)
     }
 
     // MARK: - Building
@@ -122,7 +123,8 @@ enum SyntheticMachO {
     private static func build(
         gameSections: [String],
         writableSegment: String?,
-        headerPad: UInt64 = 0x400
+        headerPad: UInt64 = 0x400,
+        gameSectionSize: UInt64 = 0x100
     ) -> Built {
         // __TEXT: the real text at `headerPad`, then one page per game text section.
         var textSections: [SectionSpec] = [
@@ -139,12 +141,12 @@ enum SyntheticMachO {
         for name in gameSections {
             textSections.append(SectionSpec(
                 name: name, segment: "__TEXT",
-                address: textAddress + textEnd, size: 0x100, offset: textEnd,
+                address: textAddress + textEnd, size: gameSectionSize, offset: textEnd,
                 alignLog2: 14, flags: 0x8000_0400
             ))
             gameOffsets.append(textEnd)
             gameAddresses.append(textAddress + textEnd)
-            textEnd += page
+            textEnd += ((gameSectionSize + page - 1) / page) * page
         }
 
         // __DATA holds __data; __img gets a segment of its own, because a section's
