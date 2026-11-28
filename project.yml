@@ -212,6 +212,11 @@ targets:
       # The game-data image is Foundation and CryptoKit only: one image file, an index
       # of 24-byte entries and a manifest that covers both, all over ordinary file I/O.
       - path: App/Sources/Backend/Archive
+      # The module manifest is the index of what was written into the reserved
+      # `__TEXT,__dmcode`: plain bytes over plain offsets, and its tests are the only
+      # place a bad manifest (a wrapped offset, an overlap, a missing build ID) can be
+      # caught before a phone maps it.
+      - path: App/Sources/Backend/Modules
       # The detailed log is plain Foundation, and its tests prove it streams, is
       # bounded and cannot carry a key.
       - path: App/Sources/Backend/Diagnostics.swift
