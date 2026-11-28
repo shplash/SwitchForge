@@ -10,22 +10,30 @@ final class ModuleEmbeddingTests: XCTestCase {
         "# BUILD_ID\t\(buildID)\nTEXT_END\t0x1000\nPATCH_OFF\t0x4000\n"
     }
 
-    private func patched(_ seed: UInt8) -> [UInt8] {
+    private func patched(_ seed: UInt8, patchAreaIsZero: Bool = false) -> [UInt8] {
         var bytes = [UInt8](repeating: 0, count: 0x4400)
         for index in 0..<0x1000 { bytes[index] = seed | 1 }
         for index in 0x1000..<0x4000 { bytes[index] = seed ^ 0x5A }
-        for index in 0x4000..<0x4400 { bytes[index] = 0xC0 | seed }
+        if !patchAreaIsZero {
+            for index in 0x4000..<0x4400 { bytes[index] = 0xC0 | seed }
+        }
         return bytes
     }
 
-    private func module(_ name: String, _ buildID: String, seed: UInt8) throws -> EmbedPlanner.ModulePlan {
-        try EmbedPlanner.plan(fixups: fixups(buildID), patched: patched(seed), name: name)
+    private func module(
+        _ name: String, _ buildID: String, seed: UInt8, patchAreaIsZero: Bool = false
+    ) throws -> EmbedPlanner.ModulePlan {
+        try EmbedPlanner.plan(
+            fixups: fixups(buildID),
+            patched: patched(seed, patchAreaIsZero: patchAreaIsZero),
+            name: name
+        )
     }
 
     private func plan() throws -> EmbedPlanner.Plan {
         EmbedPlanner.Plan(modules: [
             try module("main", firstBuildID, seed: 0x01),
-            try module("sdk", secondBuildID, seed: 0x41)
+            try module("sdk", secondBuildID, seed: 0x41, patchAreaIsZero: true)
         ])
     }
 
