@@ -1,0 +1,35 @@
+name: Check the embedded module index
+
+on:
+  push:
+    branches:
+      - runtime/embedded-modules
+    paths:
+      - 'App/Sources/Backend/Modules/**'
+      - 'App/Sources/Backend/MachO/**'
+      - 'App/Tests/Fixtures/SyntheticMachO.swift'
+      - 'Scripts/check-module-index.sh'
+      - 'Scripts/module-index-check/**'
+      - '.github/workflows/module-index.yml'
+  pull_request:
+    paths:
+      - 'App/Sources/Backend/Modules/**'
+      - 'App/Sources/Backend/MachO/**'
+      - 'App/Tests/Fixtures/SyntheticMachO.swift'
+      - 'Scripts/check-module-index.sh'
+      - 'Scripts/module-index-check/**'
+      - '.github/workflows/module-index.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  contract:
+    name: Swift writer and C reader
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: bash Scripts/check-module-index.sh

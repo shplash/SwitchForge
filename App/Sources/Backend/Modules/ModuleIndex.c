@@ -1,6 +1,5 @@
 #include "ModuleIndex.h"
 
-#include <stdio.h>
 #include <string.h>
 
 enum {
@@ -27,14 +26,14 @@ static int nonzero(const uint8_t *bytes, size_t count) {
     return 0;
 }
 
-static int module_name(const uint8_t *field) {
+static size_t module_name_length(const uint8_t *field) {
     size_t i = 0;
     while (i < 10 && field[i]) {
         uint8_t c = field[i++];
         if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
               (c >= '0' && c <= '9') || c == '_' || c == '-')) return 0;
     }
-    return i && !nonzero(field + i, 16 - i);
+    return nonzero(field + i, 16 - i) ? 0 : i;
 }
 
 static int read_piece(const uint8_t *record, const char name[16], uint32_t flags,
@@ -42,7 +41,7 @@ static int read_piece(const uint8_t *record, const char name[16], uint32_t flags
     if (memcmp(record, name, 16) || read_le(record + 32, 4) != flags ||
         read_le(record + 36, 4) != 0) return 0;
     uint64_t length = read_le(record + 24, 8);
-    if (read_le(record + 16, 8) != offset || offset % 4 ||
+    if (read_le(record + 16, 8) != offset || offset % 4 || length % 4 ||
         offset > end || length > end - offset) return 0;
     *piece = (SFModulePiece){offset, length};
     return 1;
@@ -70,7 +69,8 @@ const char *sf_module_index_read(const uint8_t *section, size_t length, SFModule
     for (uint32_t i = 0; i < count; i++) {
         const uint8_t *record = section + HEADER_SIZE + i * MODULE_SIZE;
         SFIndexedModule *m = &parsed.modules[i];
-        if (!module_name(record) || !nonzero(record + 16, 16))
+        size_t name_length = module_name_length(record);
+        if (!name_length || !nonzero(record + 16, 16))
             return "An embedded module has an invalid name or build ID.";
         memcpy(m->name, record, sizeof m->name);
         memcpy(m->build_id, record + 16, sizeof m->build_id);
@@ -94,9 +94,11 @@ const char *sf_module_index_read(const uint8_t *section, size_t length, SFModule
         uint64_t text_length = ((m->text_end - 1) / PAGE_SIZE_16K + 1) * PAGE_SIZE_16K;
         uint64_t end = m->image_base + m->image_size;
         const uint8_t *piece = section + piece_table + first * PIECE_SIZE;
-        char x0[16] = {0}, x1[16] = {0};
-        snprintf(x0, sizeof x0, "__dm%.10sx0", m->name);
-        snprintf(x1, sizeof x1, "__dm%.10sx1", m->name);
+        char x0[16] = "__dm", x1[16] = "__dm";
+        memcpy(x0 + 4, m->name, name_length);
+        memcpy(x1 + 4, m->name, name_length);
+        memcpy(x0 + 4 + name_length, "x0", 2);
+        memcpy(x1 + 4 + name_length, "x1", 2);
         if (!read_piece(piece, x0, 1, m->image_base, end, &m->text) ||
             m->text.length != text_length ||
             !read_piece(piece + PIECE_SIZE, (const char[16]){"__img"}, 0,
