@@ -7,8 +7,8 @@ trap 'rm -rf "$work"' EXIT
 nso=App/Sources/Backend/Package
 check=Scripts/nso-rewriter-check
 tests="$work/Tests/RewriteTests"
-mkdir -p "$tests"
-cp "$nso/NSO.swift" "$nso/NSORewriter.swift" "$nso/NxNativeStubs.swift" \
+mkdir -p "$tests" "$work/signed-sidecars"
+cp "$nso/NSO.swift" "$nso/NSORewriter.swift" "$nso/NxNativeStubs.swift" "$nso/NSORewriteArtifacts.swift" \
   App/Tests/NSORewriterTests.swift "$check/Support.swift" "$tests/"
 cp "$check/main.swift" "$tests/LoaderSidecarTests.swift"
 cat > "$work/Package.swift" <<'SWIFT'
@@ -20,6 +20,39 @@ let package = Package(name: "RewriteCheck", platforms: [.macOS(.v13)], targets: 
 SWIFT
 SWITCHFORGE_SYNTHETIC_REWRITE_DIR="$work" xcrun swift test --package-path "$work"
 
+# This fixture uses NxNative's named sections, not the app's DMMODIDX reader.
+# Independently expect the two exact file geometries; don't infer slice bounds
+# from the headers the test is meant to check. Both x pieces are in __TEXT.
+for name in main sdk; do
+  patch=131072
+  if [[ "$name" == sdk ]]; then patch=49152; fi
+  stem="$work/rewrite-nxnative/$name"
+  test "$(wc -c < "$stem.patched.bin" | tr -d '[:space:]')" = "$((patch + 16384))"
+  cat >> "$work/pieces.S" <<ASM
+.section __TEXT,__dm${name}x0,regular,no_dead_strip
+.p2align 14
+.incbin "$stem.patched.bin", 0, 16384
+.section __DM${name}W,__img,regular,no_dead_strip
+.p2align 14
+.incbin "$stem.patched.bin", 16384, $((patch - 16384))
+.section __TEXT,__dm${name}x1,regular,no_dead_strip
+.p2align 14
+.incbin "$stem.patched.bin", $patch, 16384
+.section __TEXT,__${name}_fixups,regular,no_dead_strip
+.incbin "$stem.fixups.tsv"
+.section __TEXT,__${name}_gates,regular,no_dead_strip
+.incbin "$stem.gates.tsv"
+ASM
+done
+
 python3 Host/games/game.py header 0100CD801CE5E000 "$work/game_profile.h"
-xcrun clang -std=gnu11 -O2 -Wl,-dead_strip -I "$work" "$check/loader.c" -o "$work/loader"
-"$work/loader" "$work"
+xcrun --sdk macosx clang -std=gnu11 -O2 -Wl,-dead_strip -I "$work" \
+  -Wl,-segprot,__DMmainW,rw,rw -Wl,-segprot,__DMsdkW,rw,rw \
+  "$check/loader.c" "$work/pieces.S" -o "$work/loader"
+xcrun codesign --force --sign - --timestamp=none "$work/loader"
+xcrun codesign --verify --strict --verbose "$work/loader"
+xcrun otool -l "$work/loader" > "$work/load-commands"
+awk '/^ *cmd LC_SEGMENT_64$/ { segment=1; next } segment && /^ *segname / { name=$2 } segment && /^ *initprot / { if ($2 ~ /[4567]$/) print name; segment=0 }' \
+  "$work/load-commands" > "$work/executable-segments"
+test "$(cat "$work/executable-segments")" = __TEXT
+"$work/loader" "$work/signed-sidecars"
