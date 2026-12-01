@@ -382,7 +382,7 @@ final class AppModel: ObservableObject {
                 }
             },
             body: { stage in
-                await BuildPipeline.run(stage: stage, context: context) { line in
+                await BuildPipeline.runForConverter(stage: stage, context: context) { line in
                     Task { @MainActor [weak self] in self?.appendLog(jobID: jobID, line) }
                 }
             }
@@ -603,8 +603,8 @@ final class AppModel: ObservableObject {
     /// **What was wrong before.** This cancelled `runningTask`, set it to `nil` and marked
     /// the build cancelled — all immediately. But a stage runs its real work in
     /// `Task.detached`, which does not inherit cancellation, so the extraction carried on
-    /// reading the disc and writing files while the screen said the build had stopped. And
-    /// because the reference was cleared at once, `isBuilding` went false and a new build
+    /// reading the disc and writing files while the screen said the build had stopped.
+    /// And because the reference was cleared at once, `isBuilding` went false and a new build
     /// could start while the old one was still writing into its own folder.
     ///
     /// **What it does now.** It sets the token the work actually asks, which reaches the
@@ -643,8 +643,8 @@ final class AppModel: ObservableObject {
     /// Records what a stage read out of the game's own bytes.
     ///
     /// Only ever called with values that came from a header or a module. Each is saved
-    /// immediately, so the library shows it after a relaunch rather than only until the
-    /// app is closed.
+    /// immediately, so the library shows it after a relaunch rather than only until
+    /// the app is closed.
     private func record(_ facts: BuildPipeline.GameFacts, forGameID gameID: UUID) {
         guard let index = games.firstIndex(where: { $0.id == gameID }) else { return }
         var changed = false
@@ -665,9 +665,8 @@ final class AppModel: ObservableObject {
     ///
     /// **The folders go with the records.** Trimming this array used to leave
     /// `Builds/<uuid>/` behind, so a phone kept every extraction and every game-data
-    /// image of every build it had ever run — tens of gigabytes for a handful of games —
+    /// image of every build it had ever run — tens of gigabytes for a handful of games,
     /// while the screen said only twenty builds were kept.
-    ///
     /// `BuildPruner` decides which records go, and it never names the active one. Only
     /// those folders are removed, only when they are a direct child of `Builds`, and off
     /// the main actor because a folder can hold gigabytes.
@@ -697,7 +696,7 @@ final class AppModel: ObservableObject {
     // MARK: - Log export
 
     func logText(for build: BuildJob) -> String {
-        let formatter = ISO8601DateFormatter()
+        let formatter = DateFormatter()
         var lines = [
             "SwitchForge build log",
             "Game: \(build.gameName)",
@@ -736,7 +735,7 @@ final class AppModel: ObservableObject {
 
         var entries = sizes
             .map { StorageEntry(name: $0.name, bytes: $0.bytes, url: nil) }
-            .sorted { $0.name < $1.name }
+            .sorted { $0.bytes > $1.bytes }
         entries.append(StorageEntry(name: "Free on device", bytes: available, url: nil))
         return entries
     }
