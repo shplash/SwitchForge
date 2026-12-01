@@ -37,7 +37,8 @@ static void protection(const uint8_t *ptr, vm_prot_t current, vm_prot_t maximum,
     printf("%s: current %#x, max %#x\n", label, info.protection, info.max_protection);
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+    if (argc != 2) return 2;
     SFEmbeddedModuleMapping mapping;
     SFModuleLayoutMetadata bad = fixture;
     bad.gate_count = 1;
@@ -48,14 +49,17 @@ int main(void) {
     memcpy(m.name, mapping.layout.stored.name, sizeof m.name);
     m.base = mapping.base;
     m.size = mapping.layout.vm_size;
-    m.text_end = mapping.layout.stored.text_end;
-    m.patch_off = (int64_t)mapping.layout.stored.patch_offset;
-    m.ro_off = mapping.layout.metadata.ro_offset;
-    m.data_off = mapping.layout.metadata.data_offset;
-    m.key_page_off = mapping.layout.metadata.key_page_offset;
-    m.key_page_size = SF_MODULE_PAGE;
-    for (unsigned i = 0; i < KEY_N; i++) m.key_idx[i] = mapping.layout.metadata.key_indices[i];
-    for (unsigned i = 0; i < 16; i++) snprintf(m.build_id + 2 * i, 3, "%02x", mapping.layout.stored.build_id[i]);
+    read_layout(&m, argv[1]);
+    char build_id[33];
+    for (unsigned i = 0; i < 16; i++) snprintf(build_id + 2 * i, 3, "%02x", mapping.layout.stored.build_id[i]);
+    require(!strcmp(m.build_id, build_id), "NxNative fixups build ID matches the manifest");
+    require(m.text_end == mapping.layout.stored.text_end &&
+            m.patch_off == (int64_t)mapping.layout.stored.patch_offset &&
+            m.ro_off == mapping.layout.metadata.ro_offset && m.data_off == mapping.layout.metadata.data_offset &&
+            m.key_page_off == mapping.layout.metadata.key_page_offset && m.key_page_size == SF_MODULE_PAGE,
+            "NxNative fixups match the validated guest layout");
+    for (unsigned i = 0; i < KEY_N; i++)
+        require(m.key_idx[i] == mapping.layout.metadata.key_indices[i], "NxNative fixups thread-slot index");
 
     const vm_prot_t r = VM_PROT_READ, rw = r | VM_PROT_WRITE, rx = r | VM_PROT_EXECUTE;
     protection(m.base, rx, rx, "text RX");
@@ -78,6 +82,7 @@ int main(void) {
     require(((const uint64_t *)(m.base + 0x10000))[4] == (uint64_t)g_key18 * 8, "NxNative installed its thread slot");
     parse_dynamic(&m);
     require((const uint8_t *)m.dyn == m.base + 0x4100 && m.nsym == 1, "NxNative read MOD0 and dynamic tables");
+    register_gates(&m, argv[1]);
     relocate(&m);
     require(*(const uint64_t *)(m.base + 0x8000) == (uintptr_t)(m.base + 0x8020), "NxNative relocated data-to-data");
     require(*(const uint64_t *)(m.base + 0xc008) == (uintptr_t)(m.base + 0x14000), "NxNative relocated BSS-to-patch");

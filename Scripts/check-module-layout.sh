@@ -9,8 +9,8 @@ macho=App/Sources/Backend/MachO
 host=App/Sources/Host
 check=Scripts/module-layout-check
 common=("$index/ModuleIndex.c" "$index/ModuleLayout.c")
-swiftc "$index/ModuleManifest.swift" "$macho/EmbedPlanner.swift" "$macho/MachO.swift" \
-  "$macho/MachOWriter.swift" App/Tests/Fixtures/SyntheticMachO.swift \
+swift=("$index/ModuleManifest.swift" "$macho/EmbedPlanner.swift" "$macho/MachO.swift" "$macho/MachOWriter.swift")
+swiftc "${swift[@]}" App/Tests/Fixtures/SyntheticMachO.swift \
   "$check/main.swift" -o "$work/write-module-fixture"
 
 case "${1:-}" in
@@ -19,6 +19,18 @@ case "${1:-}" in
       -I "$index" "${common[@]}" "$check/layout.c" -o "$work/layout"
     "$work/write-module-fixture" --section "$work/reservation.bin"
     "$work/layout" "$work/reservation.bin"
+    cat > "$work/main.swift" <<'SWIFT'
+import XCTest
+
+XCTMain([testCase([
+    ("testRefusesPatchOffsetsBeyondThePageRoundedFile", EmbedBoundsTests.testRefusesPatchOffsetsBeyondThePageRoundedFile),
+    ("testRefusesTextRoundingOverflow", EmbedBoundsTests.testRefusesTextRoundingOverflow),
+    ("testCompactionKeepsTheLastDataWordEvenWhenItsTailIsZero", EmbedBoundsTests.testCompactionKeepsTheLastDataWordEvenWhenItsTailIsZero),
+    ("testNamesMatchTheHostContractIncludingFullWidthSections", EmbedBoundsTests.testNamesMatchTheHostContractIncludingFullWidthSections),
+])])
+SWIFT
+    swiftc -swift-version 5 "${swift[@]}" App/Tests/EmbedBoundsTests.swift "$work/main.swift" -o "$work/embed-tests"
+    "$work/embed-tests"
     ;;
   --darwin)
     test "$(uname -sm)" = 'Darwin arm64'
@@ -34,7 +46,19 @@ case "${1:-}" in
     awk '/^ *cmd LC_SEGMENT_64$/ { segment=1; next } segment && /^ *segname / { name=$2 } segment && /^ *initprot / { if ($2 ~ /[4567]$/) print name; segment=0 }' \
       "$work/load-commands" > "$work/executable-segments"
     test "$(cat "$work/executable-segments")" = __TEXT
-    "$work/mapped-module"
+    printf '# %s\n' $'BUILD_ID\t0102030405060708090a0b0c0d0e0f10' $'TEXT_END\t0x1000' \
+      $'PATCH_OFF\t0x14000' $'RO_OFF\t0x4000' $'DATA_OFF\t0x8000' $'KEY_PAGE_OFF\t0x10000' \
+      $'KEY_PAGE_SIZE\t0x4000' $'KEY_K18_IDX\t4' $'KEY_KTLS_IDX\t7' $'KEY_KTLR_IDX\t11' \
+      $'KEY_KGATE_IDX\t15' > "$work/main.fixups.tsv"
+    : > "$work/main.gates.tsv"
+    "$work/mapped-module" "$work"
     ;;
-  *) echo 'usage: check-module-layout.sh --portable|--darwin' >&2; exit 2 ;;
+  --iphoneos)
+    sdk=$(xcrun --sdk iphoneos --show-sdk-path)
+    for file in "${common[@]}" "$host/EmbeddedModuleMapping.c"; do
+      xcrun --sdk iphoneos clang -target arm64-apple-ios26.0 -isysroot "$sdk" -std=gnu11 \
+        -Wall -Wextra -Werror -c "$file" -o "$work/$(basename "$file" .c).o"
+    done
+    ;;
+  *) echo 'usage: check-module-layout.sh --portable|--darwin|--iphoneos' >&2; exit 2 ;;
 esac
