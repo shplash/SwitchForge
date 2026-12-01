@@ -95,7 +95,7 @@ enum NSORewriter {
             case .invalidLayout: return "The NSO segments do not match the initialized image."
             case .invalidModuleHeader: return "The NSO does not have a bounded MOD0 header."
             case .textSharesWritablePage: return "The NSO text shares a 16 KB page with writable data."
-            case .imageLargerThanPatchArea(let n): return "The dense NSO output would exceed the rewrite size limit (\(n) bytes)."
+            case .imageLargerThanPatchArea(let n): return "The NSO output would exceed the rewrite size limit (\(n) bytes)."
             case .textEndNotAligned(let end): return "NSO text ends at an incomplete instruction (0x\(String(end, radix: 16)))."
             case .branchOutOfRange(let from, let to): return "NSO patch branch \(from) → \(to) is unaligned or out of range."
             case .keyPageOutOfRange: return "The NSO key page is outside ADRP reach of the patch area."
@@ -129,7 +129,7 @@ enum NSORewriter {
             trailingPatch = try roundUp(keyPage + keyPageSize, patchAlignment)
         }
 
-        func fixups(patch: Int64, buildID: String, fileImageLength: UInt64? = nil) -> String {
+        func fixups(patch: Int64, buildID: String, nxNativeFileLength: UInt64? = nil) -> String {
             let hexPatch = (patch < 0 ? "-0x" : "0x") + String(patch.magnitude, radix: 16)
             var lines = [
                 "# PATCH_OFF\t\(hexPatch)",
@@ -140,14 +140,17 @@ enum NSORewriter {
                 "# DATA_OFF\t0x\(String(data, radix: 16))",
                 "# BUILD_ID\t\(buildID)"
             ]
-            if patch < 0, let length = fileImageLength {
-                lines += [
-                    "# IMAGE_SIZE\t0x\(String(keyPage + keyPageSize, radix: 16))",
-                    "# FILE_IMAGE_LEN\t0x\(String(length, radix: 16))"
-                ]
+            if let length = nxNativeFileLength {
+                if patch < 0 {
+                    lines += [
+                        "# IMAGE_SIZE\t0x\(String(keyPage + keyPageSize, radix: 16))",
+                        "# FILE_IMAGE_LEN\t0x\(String(length, radix: 16))"
+                    ]
+                }
+                // loader.c reads these fields as decimal after a literal tab. Do
+                // not emit them for diagnostics: those bytes still have raw SVCs.
+                lines += NxNativeStubs.Slot.allCases.map { "# KEY_\($0.label)_IDX\t\($0.rawValue)" }
             }
-            // loader.c reads these last fields as decimal after a literal tab.
-            lines += NxNativeStubs.Slot.allCases.map { "# KEY_\($0.label)_IDX\t\($0.rawValue)" }
             return lines.joined(separator: "\n") + "\n"
         }
     }
@@ -186,7 +189,12 @@ enum NSORewriter {
 
         let front = layout.trailingPatch > trailingLimit
         let patchOffset = front ? -frontReservation : Int64(layout.trailingPatch)
-        let fileOffset = front ? try roundUp(UInt64(module.image.count), pageAlignment) : layout.trailingPatch
+        let fileOffset: UInt64
+        if front {
+            fileOffset = try roundUp(UInt64(module.image.count), pageAlignment)
+        } else {
+            fileOffset = layout.trailingPatch
+        }
         guard fileOffset <= NSO.maxLoadedBytes else { throw Error.imageLargerThanPatchArea(fileOffset) }
         var stubs = NxNativeStubs(patchOffset: patchOffset, keyPage: Int64(layout.keyPage),
                                  capacity: Int(frontReservation))
@@ -202,12 +210,12 @@ enum NSORewriter {
         scan.image.append(contentsOf: repeatElement(0, count: Int(paddedPatchSize) - stubs.bytes.count))
         return NxNativeResult(
             patched: scan.image,
-            fixups: layout.fixups(patch: patchOffset, buildID: module.header.buildID, fileImageLength: fileOffset),
+            fixups: layout.fixups(patch: patchOffset, buildID: module.header.buildID, nxNativeFileLength: fileOffset),
             gates: stubs.gateTable, patchOffset: patchOffset, patchFileOffset: fileOffset, outstanding: scan.outstanding
         )
     }
 
-    private enum Site: CaseIterable {
+    private enum Site: CaseIterable, Hashable {
         case tls, tlr, cntpct, cntvct, cntfrq, ctr, svc, stack
 
         var report: Outstanding {

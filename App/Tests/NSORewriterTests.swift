@@ -16,7 +16,7 @@ final class NSORewriterTests: XCTestCase {
     private static let svc64: UInt32 = 0xD400_0801
     private static let nop: UInt32 = 0xD503_201F
 
-    static func module(text: [UInt32], bss: UInt32 = 0, fixtureHeader: Bool = false) -> NSO.Module {
+    private static func module(text: [UInt32], bss: UInt32 = 0, fixtureHeader: Bool = false) -> NSO.Module {
         let rx = fixtureHeader ? 0x4000 : 0x1000
         let words = fixtureHeader ? [0x1400_0002, UInt32(rx)] + text : text
         var image = [UInt8](repeating: 0, count: 3 * rx)
@@ -89,6 +89,7 @@ final class NSORewriterTests: XCTestCase {
             XCTAssertTrue(result.patched.dropFirst(fixture.image.count).allSatisfy { $0 == 0 })
             XCTAssertTrue(result.fixups.contains("# KEY_PAGE_OFF\t0x\(String(keyPage, radix: 16))\n"))
             XCTAssertTrue(result.fixups.contains("# BUILD_ID\t" + String(repeating: "11", count: 16) + "\n"))
+            XCTAssertFalse(result.fixups.contains("KEY_KGATE_IDX"), "diagnostics must not claim the gate ABI")
         }
     }
 
@@ -143,7 +144,7 @@ final class NSORewriterTests: XCTestCase {
         XCTAssertEqual(NSORewriter.readU32(result.patched, 0x18), Self.nop)
         let patch = Int(result.patchFileOffset)
         XCTAssertEqual(words(result.patched, at: patch, count: 7), [
-            0xF81F_03F1, 0xD53B_D070, 0xF0FF_FFF1, 0xF940_0631,
+            0xF81F_03F1, 0xD53B_D070, 0x90FF_FFF1, 0xF940_0631,
             0x8B11_0210, 0xF940_0210, 0xF85F_03F1
         ])
         let read = patch + 32, write = read + 68
@@ -175,6 +176,9 @@ final class NSORewriterTests: XCTestCase {
         XCTAssertThrowsError(try NSORewriter.rewriteForNxNative(module: input)) {
             XCTAssertEqual($0 as? NSORewriter.Error, .keyPageOutOfRange)
         }
+        XCTAssertThrowsError(try NSORewriter.rewriteForNxNative(module: Self.module(text: [Self.svc64]))) {
+            XCTAssertEqual($0 as? NSORewriter.Error, .textSharesWritablePage)
+        }
     }
 
     func testBranchRangeAndOverflow() throws {
@@ -186,5 +190,15 @@ final class NSORewriterTests: XCTestCase {
         XCTAssertThrowsError(try NxNativeStubs.branch(from: 2, to: 6))
         XCTAssertThrowsError(try NxNativeStubs.branch(from: Int64.min, to: 0))
         XCTAssertThrowsError(try NSORewriter.roundUp(UInt64.max, 0x1000))
+    }
+
+    func testRejectedPatchDoesNotEmitAnOrphanGate() throws {
+        var stubs = NxNativeStubs(patchOffset: 0x2_0000, keyPage: 0x1_0000, capacity: 40)
+        XCTAssertNotNil(try stubs.rewrite(0xD41F_FFE1, at: 8)) // svc #65535
+        XCTAssertThrowsError(try stubs.rewrite(Self.svc64, at: 12)) {
+            XCTAssertEqual($0 as? NSORewriter.Error, .patchTooLarge)
+        }
+        XCTAssertEqual(stubs.gateTable, "0x20020\tsvc\t65535\t0x8\n")
+        XCTAssertEqual(stubs.bytes.count, 40)
     }
 }
