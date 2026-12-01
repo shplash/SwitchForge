@@ -47,7 +47,7 @@ SWIFT
       "$work/load-commands" > "$work/executable-segments"
     test "$(cat "$work/executable-segments")" = __TEXT
     printf '# %s\n' $'BUILD_ID\t0102030405060708090a0b0c0d0e0f10' $'TEXT_END\t0x1000' \
-      $'PATCH_OFF\t0x14000' $'RO_OFF\t0x4000' $'DATA_OFF\t0x8000' $'KEY_PAGE_OFF\t0x10000' \
+      $'PATCH_OFF\t0x2004000' $'RO_OFF\t0x4000' $'DATA_OFF\t0x8000' $'KEY_PAGE_OFF\t0x2000000' \
       $'KEY_PAGE_SIZE\t0x4000' $'KEY_K18_IDX\t4' $'KEY_KTLS_IDX\t7' $'KEY_KTLR_IDX\t11' \
       $'KEY_KGATE_IDX\t15' > "$work/main.fixups.tsv"
     : > "$work/main.gates.tsv"

@@ -65,35 +65,37 @@ int main(int argc, char **argv) {
     protection(m.base, rx, rx, "text RX");
     protection(m.base + 0x4000, r, r, "rodata R");
     protection(m.base + 0x8000, rw, rw, "initialized data RW");
-    protection(m.base + 0xc000, rw, rw, "BSS RW");
-    protection(m.base + 0x14000, rx, rx, "patch RX");
-    protection(m.base + 0x18000, rx, rx, "last patch page RX");
+    protection(m.base + 0xc000, rw, rw, "first full BSS page RW");
+    protection(m.base + 0x1ffc000, rw, rw, "last BSS page RW");
+    protection(m.base + 0x2004000, rx, rx, "patch RX");
     require(*(const uint32_t *)m.base == UINT32_C(0xd65f03c0), "text matches fixture");
-    require(*(const uint32_t *)(m.base + 0x14000) == UINT32_C(0xd65f03c0), "patch starts at guest offset");
-    require(*(const uint32_t *)(m.base + 0x18000) == UINT32_C(0xd65f03c0), "last patch page bytes");
-    require(m.base[0x8020] == 0x5a && m.base[0xb003] == 0xa5, "initialized data matches fixture");
+    require(*(const uint32_t *)(m.base + 0x2004000) == UINT32_C(0xd65f03c0), "patch starts at guest offset");
+    require(m.size == 0x2008000 && mapping.layout.stored.image_size == 0x10000, "compact stored image and large VM span");
+    require(m.base[0x8020] == 0x5a && m.base[0xb002] == 0xa5, "initialized data matches fixture");
     static const uint8_t zero_page[0x4000];
-    require(!memcmp(m.base + 0xb004, zero_page, 0xffc), "BSS starts at the unaligned end of initialized data");
-    require(!memcmp(m.base + 0xc000, zero_page, sizeof zero_page), "BSS is initially all zero");
+    require(!memcmp(m.base + 0xb003, zero_page, 0xffd), "BSS starts at the unaligned end of initialized data");
+    require(!memcmp(m.base + 0xc000, zero_page, sizeof zero_page) &&
+            !memcmp(m.base + 0x1000000, zero_page, sizeof zero_page) &&
+            !memcmp(m.base + 0x1ffc000, zero_page, sizeof zero_page), "first, middle and last BSS pages are initially zero");
     require(*(const uint64_t *)(m.base + 0x8000) == 0, "relocation slot initially zero");
 
     create_keys();
     install_key_page(&m);
-    protection(m.base + 0x10000, r, rw, "installed thread-slot page R");
-    require(((const uint64_t *)(m.base + 0x10000))[4] == (uint64_t)g_key18 * 8, "NxNative installed its thread slot");
+    protection(m.base + 0x2000000, r, rw, "installed thread-slot page R");
+    require(((const uint64_t *)(m.base + 0x2000000))[4] == (uint64_t)g_key18 * 8, "NxNative installed its thread slot");
     parse_dynamic(&m);
     require((const uint8_t *)m.dyn == m.base + 0x4100 && m.nsym == 1, "NxNative read MOD0 and dynamic tables");
     register_gates(&m, argv[1]);
     relocate(&m);
     require(*(const uint64_t *)(m.base + 0x8000) == (uintptr_t)(m.base + 0x8020), "NxNative relocated data-to-data");
-    require(*(const uint64_t *)(m.base + 0xc008) == (uintptr_t)(m.base + 0x14000), "NxNative relocated BSS-to-patch");
-    require(!memcmp(m.base + 0xc010, zero_page, 0x3ff0), "unrelocated BSS remains zero");
+    require(*(const uint64_t *)(m.base + 0x1fffff8) == (uintptr_t)(m.base + 0x2004000), "NxNative relocated the last BSS slot to the patch");
+    require(!memcmp(m.base + 0x1ffc000, zero_page, 0x3ff8), "unrelocated BSS remains zero");
     free(m.symh);
     for (unsigned i = 0; i < KEY_N; i++) require(!pthread_key_delete(key_value(i)), "release test thread slot");
     vm_address_t base = (vm_address_t)mapping.base;
     require(sf_embedded_module_unmap(&mapping) && !mapping.base, "release guest module range");
     vm_region_basic_info_data_64_t info;
-    require(!region(base, &info) && !region(base + 0x18000, &info), "guest range is unmapped");
+    require(!region(base, &info) && !region(base + 0x2004000, &info), "guest range is unmapped");
     printf("Signed Darwin mapping and NxNative relocation: %u assertions passed\n", checks);
     return 0;
 }

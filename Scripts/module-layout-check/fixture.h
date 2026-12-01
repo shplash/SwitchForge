@@ -9,10 +9,10 @@ static const SFModuleLayoutMetadata fixture = {
     .build_id = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16},
     .ro_offset = 0x4000,
     .data_offset = 0x8000,
-    .initialized_end = 0xb004,
-    .bss_end = 0x10000,
-    .key_page_offset = 0x10000,
-    .patch_size = 0x8000,
+    .initialized_end = 0xb003,
+    .bss_end = 0x2000000,
+    .key_page_offset = 0x2000000,
+    .patch_size = 0x4000,
     .key_indices = {4, 7, 11, 15},
 };
 
