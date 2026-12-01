@@ -1,0 +1,28 @@
+name: Check NSO rewrite ABI
+
+on:
+  push:
+    branches: [runtime/embedded-modules]
+    paths:
+      - 'App/Sources/Backend/Package/NSO*.swift'
+      - 'App/Sources/Backend/Package/NxNativeStubs.swift'
+      - 'App/Tests/NSORewriterTests.swift'
+      - 'Host/host/loader.c'
+      - 'Host/host/entry.S'
+      - 'Host/host/hle.c'
+      - 'Scripts/check-nso-rewriter.sh'
+      - 'Scripts/nso-rewriter-check/**'
+      - '.github/workflows/nso-rewriter.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  rewriter:
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: bash Scripts/check-nso-rewriter.sh
