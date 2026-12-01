@@ -1,0 +1,223 @@
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "ModuleIndexV3.h"
+#include "ModuleIndexV3Write.h"
+
+static int checks;
+
+static void require(int ok, const char *why) {
+    if (!ok) { fprintf(stderr, "FAIL: %s\n", why); exit(1); }
+    checks++;
+}
+
+static void put32(uint8_t *bytes, size_t at, uint32_t value) {
+    for (unsigned i = 0; i < 4; i++) bytes[at + i] = (uint8_t)(value >> (i * 8));
+}
+
+static void put64(uint8_t *bytes, size_t at, uint64_t value) {
+    for (unsigned i = 0; i < 8; i++) bytes[at + i] = (uint8_t)(value >> (i * 8));
+}
+
+static void set_piece(SFModuleV3Piece *piece, uint32_t kind, uint64_t offset, uint64_t length) {
+    memset(piece, 0, sizeof *piece);
+    piece->kind = kind;
+    piece->offset = offset;
+    piece->length = length;
+    memcpy(piece->name, "x0", 2);
+}
+
+static void make_module(SFModuleV3 *module, const char *name, uint8_t seed,
+                        uint32_t first_piece, int64_t delta, int back) {
+    memset(module, 0, sizeof *module);
+    memcpy(module->name, name, strlen(name));
+    for (unsigned i = 0; i < 16; i++) module->build_id[i] = (uint8_t)(seed + i);
+    module->first_piece = first_piece;
+    module->piece_count = back ? 4 : 3;
+    module->patch_delta = delta;
+    module->image_size = delta < 0 ? (back ? 0x12014000 : 0x12010000) : 0xc000;
+    module->file_image_len = 0x8000;
+    module->back_off = back ? 0x12010000 : 0;
+    module->back_len = back ? 0x4000 : 0;
+    module->key_page_off = delta < 0 ? 0x1200c000 : 0x8000;
+    module->text_end = 0x1000;
+    module->ro_offset = 0x4000;
+    module->data_offset = 0x8000;
+    module->key_indices[0] = 4;
+    module->key_indices[1] = 7;
+    module->key_indices[2] = 11;
+    module->key_indices[3] = 15;
+}
+
+static uint32_t make_basic(SFModuleV3 modules[2], SFModuleV3Piece pieces[8],
+                           int64_t delta, int back) {
+    memset(modules, 0, 2 * sizeof *modules);
+    memset(pieces, 0, 8 * sizeof *pieces);
+    make_module(&modules[0], "main", 0x10, 0, delta, back);
+    make_module(&modules[1], "sdk", 0x40, back ? 4 : 3, 0x8000, 0);
+
+    if (delta < 0) {
+        set_piece(&pieces[0], 1, 0x8000, 0x4000);
+        set_piece(&pieces[1], 2, 0xc000, 0x4000);
+        set_piece(&pieces[2], 3, 0x4000, 0x4000);
+        if (back) set_piece(&pieces[3], 4, 0x10000, 0x4000);
+    } else {
+        set_piece(&pieces[0], 1, 0x4000, 0x4000);
+        set_piece(&pieces[1], 2, 0x8000, 0x4000);
+        set_piece(&pieces[2], 3, 0xc000, 0x4000);
+    }
+
+    uint32_t first = back ? 4 : 3;
+    set_piece(&pieces[first], 1, 0x14000, 0x4000);
+    set_piece(&pieces[first + 1], 2, 0x18000, 0x4000);
+    set_piece(&pieces[first + 2], 3, 0x1c000, 0x4000);
+    return first + 3;
+}
+
+static const char *write_basic(uint8_t *section, size_t capacity, int64_t delta, int back) {
+    SFModuleV3 modules[2];
+    SFModuleV3Piece pieces[8];
+    uint32_t piece_count = make_basic(modules, pieces, delta, back);
+    return sf_module_index_v3_write(section, capacity, modules, 2, pieces, piece_count);
+}
+
+static int read_section(const uint8_t *section, size_t length, SFModuleIndexV3 *index) {
+    return sf_module_index_v3_read(section, length, index) == NULL;
+}
+
+static uint32_t make_many(SFModuleV3 modules[15], SFModuleV3Piece pieces[45], uint32_t count) {
+    memset(modules, 0, 15 * sizeof *modules);
+    memset(pieces, 0, 45 * sizeof *pieces);
+    for (uint32_t i = 0; i < count; i++) {
+        char name[16];
+        snprintf(name, sizeof name, "m%u", i);
+        make_module(&modules[i], name, (uint8_t)(i + 1), i * 3, 0x8000, 0);
+        uint64_t base = 0x4000 + (uint64_t)i * 0xc000;
+        set_piece(&pieces[i * 3], 1, base, 0x4000);
+        set_piece(&pieces[i * 3 + 1], 2, base + 0x4000, 0x4000);
+        set_piece(&pieces[i * 3 + 2], 3, base + 0x8000, 0x4000);
+    }
+    return count * 3;
+}
+
+int main(void) {
+    static uint8_t section[0x200000];
+    SFModuleIndexV3 index;
+    const char *error;
+
+    error = write_basic(section, sizeof section, 0x8000, 0);
+    require(!error, error ? error : "valid trailing index was rejected");
+    require(read_section(section, sizeof section, &index), "trailing index did not read");
+    require(index.count == 2 && index.piece_count == 6 && index.gate_count == 0, "wrong trailing counts");
+    require(index.modules[0].patch_delta == 0x8000, "positive delta not preserved");
+    require(index.modules[0].first_piece == 0 && index.modules[0].piece_count == 3,
+            "trailing first module references the wrong pieces");
+    require(index.modules[1].first_piece == 3 && index.modules[1].piece_count == 3,
+            "trailing second module references the wrong pieces");
+    require(!memcmp(index.modules[0].name, "main", 4) &&
+            !memcmp(index.modules[1].name, "sdk", 3), "module names not preserved");
+    require(index.modules[0].build_id[0] == 0x10 && index.modules[0].build_id[15] == 0x1f,
+            "build ID not preserved");
+    require(index.modules[0].key_indices[0] == 4 && index.modules[0].key_indices[3] == 15,
+            "thread-slot indices not preserved");
+
+    error = write_basic(section, sizeof section, -0x1000000, 0);
+    require(!error, error ? error : "valid front index was rejected");
+    require(read_section(section, sizeof section, &index), "front index did not read");
+    require(index.modules[0].patch_delta == -0x1000000, "negative delta not preserved");
+    require(index.piece_count == 6, "front index piece count");
+
+    error = write_basic(section, sizeof section, -0x1000000, 1);
+    require(!error, error ? error : "valid back-patch index was rejected");
+    require(read_section(section, sizeof section, &index), "back-patch index did not read");
+    require(index.piece_count == 7 && index.modules[0].piece_count == 4,
+            "back-patch piece count");
+    require(index.modules[0].back_off == 0x12010000 && index.modules[0].back_len == 0x4000,
+            "back-patch fields not preserved");
+
+    write_basic(section, sizeof section, 0x8000, 0);
+    put32(section + 8, 2);
+    require(!read_section(section, sizeof section, &index) && index.count == 0,
+            "version 2 accepted by the v3 reader");
+
+    write_basic(section, sizeof section, 0x8000, 0);
+    put32(section + 24, 0);
+    require(!read_section(section, sizeof section, &index), "bad index bytes accepted");
+
+    write_basic(section, sizeof section, 0x8000, 0);
+    put64(section + 32, 1);
+    require(!read_section(section, sizeof section, &index), "nonzero header reserved bytes accepted");
+
+    write_basic(section, sizeof section, 0x8000, 0);
+    put64(section + 64 + 56, (uint64_t)INT64_MIN);
+    require(!read_section(section, sizeof section, &index), "INT64_MIN delta accepted");
+
+    write_basic(section, sizeof section, 0x8000, 0);
+    put32(section + 64 + 128, 0x1000);
+    require(!read_section(section, sizeof section, &index), "out-of-range key index accepted");
+
+    write_basic(section, sizeof section, 0x8000, 0);
+    memcpy(section + 64 + 144, "main", 4);
+    require(!read_section(section, sizeof section, &index), "duplicate module name accepted");
+
+    write_basic(section, sizeof section, 0x8000, 0);
+    put64(section + 64 + 2 * 144 + 32, 1);
+    require(!read_section(section, sizeof section, &index), "nonzero piece reserved bytes accepted");
+
+    write_basic(section, sizeof section, 0x8000, 0);
+    put32(section + 64 + 2 * 144, 2);
+    require(!read_section(section, sizeof section, &index), "pieces out of order accepted");
+
+    write_basic(section, sizeof section, 0x8000, 0);
+    put64(section + 64 + 2 * 144 + 3 * 40 + 16, 0x14001);
+    require(!read_section(section, sizeof section, &index), "misaligned stored piece accepted");
+
+    write_basic(section, sizeof section, -0x1000000, 1);
+    put64(section + 64 + 80, 0x12014000);
+    require(!read_section(section, sizeof section, &index), "back-patch end mismatch accepted");
+
+    write_basic(section, sizeof section, -0x1000000, 1);
+    put64(section + 64 + 88, 0);
+    require(!read_section(section, sizeof section, &index), "missing back-patch length accepted");
+
+    write_basic(section, sizeof section, -0x1000000, 1);
+    put64(section + 64 + 96, UINT64_MAX - 0x1000);
+    require(!read_section(section, sizeof section, &index), "overflowing key page accepted");
+
+    write_basic(section, sizeof section, 0x8000, 0);
+    require(!read_section(section, 0x800, &index), "truncated section accepted");
+
+    SFModuleV3 modules[15];
+    SFModuleV3Piece pieces[45];
+    uint32_t piece_count = make_many(modules, pieces, 14);
+    error = sf_module_index_v3_write(section, sizeof section, modules, 14, pieces, piece_count);
+    require(!error, error ? error : "14-module capacity boundary rejected");
+    require(read_section(section, sizeof section, &index) && index.count == 14,
+            "14-module capacity boundary did not read");
+    require(index.piece_count == 42, "14-module piece count");
+
+    piece_count = make_many(modules, pieces, 15);
+    error = sf_module_index_v3_write(section, sizeof section, modules, 15, pieces, piece_count);
+    require(error != NULL, "15 modules accepted");
+
+    uint32_t small_count = make_basic(modules, pieces, 0x8000, 0);
+    error = sf_module_index_v3_write(section, sizeof section, modules, 2, pieces, small_count);
+    require(!error, "writer rejected its own valid index");
+    modules[0].patch_delta = 0;
+    error = sf_module_index_v3_write(section, sizeof section, modules, 2, pieces, small_count);
+    require(error != NULL, "writer accepted a zero patch delta");
+
+    small_count = make_basic(modules, pieces, 0x8000, 0);
+    modules[0].key_indices[0] = UINT64_C(0x100000000);
+    error = sf_module_index_v3_write(section, sizeof section, modules, 2, pieces, small_count);
+    require(error != NULL, "writer truncated an oversized key index");
+
+    small_count = make_basic(modules, pieces, 0x8000, 0);
+    error = sf_module_index_v3_write(section, 0x200, modules, 2, pieces, small_count);
+    require(error != NULL, "writer accepted a section below the index size");
+
+    printf("DMMODIDX v3 codec: %d checks passed\n", checks);
+    return 0;
+}

@@ -12,3 +12,7 @@ swiftc -import-objc-header "$index/ModuleIndex.h" \
   "$macho/MachOWriter.swift" App/Tests/Fixtures/SyntheticMachO.swift \
   Scripts/module-index-check/main.swift "$work/index.o" -o "$work/module-index-check"
 "$work/module-index-check"
+clang -std=c11 -Wall -Wextra -Werror -I "$index" \
+  "$index/ModuleIndexV3.c" "$index/ModuleIndexV3Write.c" \
+  Scripts/module-index-v3-check/main.c -o "$work/module-index-v3-check"
+"$work/module-index-v3-check"

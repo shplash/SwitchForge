@@ -19,8 +19,9 @@ will not pretend to.**
 | Write the game data as a separate image | runs; no host has mounted one yet |
 | Choose the base game when an update is beside it | in source, unit-tested; not yet run on a dump |
 | Merge an update (BKTR patch RomFS) | not built |
-| Rewrite modules, translate shaders, build an executable | not built |
-| Package an IPA of a converted game | not built |
+| Rewrite supported NSO modules into NxNative sidecars | in source, tested on a synthetic fixture; not run on a real dump |
+| Bind rewritten modules into a signed executable and boot them | not built; DMMODIDX v3 format work is in progress |
+| Translate shaders, build and package a converted game IPA | not built |
 
 Two titles have been through the first five steps on a physical iPhone: *The King is
 Watching* and *Balatro (0100CD801CE5E000, v0)* — this paragraph said "one title" until
@@ -55,7 +56,7 @@ to a bug report.
 
 ## Honest limitations
 
-- **No IPA for a game yet.** The steps after the game-data image do not exist.
+- **No IPA for a game yet.** The steps after the game-data image do not produce a playable app.
 - **The executable gate is half proven.** Whether iOS will load an app whose bytes
   were changed after linking decides whether the product can exist. The route now
   used reserves a section inside `__TEXT` before the executable is linked and writes
@@ -88,6 +89,7 @@ to a bug report.
 - [docs/roadmap.md](docs/roadmap.md) — the order of work.
 - [docs/executable-generation.md](docs/executable-generation.md) — the gate in full.
 - [docs/troubleshooting.md](docs/troubleshooting.md) — what to look at when a build stops.
+- [handover/ACTIVE.md](handover/ACTIVE.md) — current embedded-module work, design status and evidence.
 
 ## Building
 
