@@ -4,6 +4,8 @@ on:
   push:
     branches: [runtime/embedded-modules]
     paths:
+      - 'App/Sources/Backend/ConverterPipeline.swift'
+      - 'App/Sources/Model/AppModel.swift'
       - 'App/Sources/Backend/Package/NSO*.swift'
       - 'App/Sources/Backend/Package/NxNativeStubs.swift'
       - 'App/Tests/NSORewriterTests.swift'
@@ -17,12 +19,17 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: nso-rewriter-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   rewriter:
     runs-on: macos-15
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - run: bash Scripts/check-nso-rewriter.sh
+      - name: Check staged Swift output against the signed NxNative loader fixture
+        run: bash Scripts/check-nso-rewriter.sh
