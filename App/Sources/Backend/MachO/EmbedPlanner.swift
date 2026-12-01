@@ -47,6 +47,7 @@ enum EmbedPlanner {
         case textEndNotAligned(String, UInt64)
         case imageLargerThanFile(String, UInt64, UInt64)
         case unreadable(String, String)
+        case invalidEmbedding(String)
 
         var errorDescription: String? {
             switch self {
@@ -74,6 +75,8 @@ enum EmbedPlanner {
                     + "the rewrite is shorter than its own fixups say."
             case .unreadable(let path, let why):
                 return "\(path) could not be read: \(why)"
+            case .invalidEmbedding(let name):
+                return "The module index cannot represent the name or layout of \(name)."
             }
         }
     }
@@ -100,14 +103,6 @@ enum EmbedPlanner {
         return value
     }
 
-    private static func roundUp(_ value: UInt64, _ alignment: UInt64) -> UInt64 {
-        guard alignment > 1 else { return value }
-        let remainder = value % alignment
-        guard remainder != 0 else { return value }
-        let (sum, overflow) = value.addingReportingOverflow(alignment - remainder)
-        return overflow ? value : sum
-    }
-
     static func plan(fixups: String, patched: [UInt8], name: String) throws -> ModulePlan {
         let fields = parseFixups(fixups)
         let textEnd = try number(fields, "TEXT_END", name)
@@ -117,13 +112,16 @@ enum EmbedPlanner {
         guard textEnd % 4 == 0 else { throw Failure.textEndNotAligned(name, textEnd) }
         guard patchOffset % page == 0 else { throw Failure.patchAreaNotAligned(name, patchOffset) }
 
-        let textPieceEnd = roundUp(textEnd, page)
+        let textPieceEnd = try MachOWriter.roundUp(textEnd, page)
         guard textPieceEnd <= patchOffset else {
             throw Failure.patchAreaBeforeText(name, patchOffset, textEnd)
         }
 
         let fileBytes = UInt64(patched.count)
-        let imageEnd = roundUp(fileBytes, page)
+        let imageEnd = try MachOWriter.roundUp(fileBytes, page)
+        guard textEnd <= fileBytes, patchOffset <= imageEnd, imageEnd <= UInt64(Int.max) else {
+            throw Failure.imageLargerThanFile(name, max(textEnd, patchOffset), fileBytes)
+        }
 
         func slice(_ low: UInt64, _ high: UInt64) -> [UInt8] {
             let start = Int(low)
@@ -136,16 +134,16 @@ enum EmbedPlanner {
             return piece
         }
 
-        // The middle piece is the module's rodata and data, then its bss, its key page and
-        // its patch area. **bss is zeros by definition** — the loader allocates it and never
-        // reads it from the file — and this rewriter emits no stubs yet, so the key page and
-        // the patch area are zeros too. Carrying that tail as file bytes made a 5.4 MB module
-        // a 283 MB payload, which is what stopped Balatro from fitting any sane reservation.
-        // The section is still declared, so `loader.c` finds `__img` by name; only the zeros
-        // at the end of it are left to the template, and everything a module actually holds
-        // is still carried.
-        var middle = slice(textPieceEnd, patchOffset)
-        while let last = middle.last, last == 0 { middle.removeLast() }
+        // The middle piece is the module's rodata and data, then its bss and its key page.
+        // The compact index omits trailing zero words. The loader must restore the omitted
+        // zero range using the guest layout rather than treating the stored length as a VM size.
+        let middleStart = Int(textPieceEnd)
+        let middleStop = min(Int(patchOffset), patched.count)
+        var middle: [UInt8] = []
+        if middleStart < middleStop,
+           let last = patched[middleStart..<middleStop].lastIndex(where: { $0 != 0 }) {
+            middle = slice(textPieceEnd, try MachOWriter.roundUp(UInt64(last) + 1, ModuleManifest.pieceAlignment))
+        }
 
         let pieces = [
             Piece(
@@ -223,6 +221,15 @@ enum EmbedPlanner {
         }
     }
 
+    private static func validIndexedName(_ name: String) -> Bool {
+        (1...10).contains(name.utf8.count) && name.utf8.allSatisfy { byte in
+            switch byte {
+            case 45, 48...57, 65...90, 95, 97...122: return true
+            default: return false
+            }
+        }
+    }
+
     struct Embedding {
         /// The bytes for `__TEXT,__dmcode`: the manifest, then each module on its own page.
         var payload: [UInt8]
@@ -243,10 +250,23 @@ enum EmbedPlanner {
     /// section already holds those bytes. The manifest still describes them, which is why a
     /// piece may extend past the last byte written.
     static func embed(for plan: Plan) throws -> Embedding {
+        guard !plan.modules.isEmpty else { throw Failure.invalidEmbedding("an empty module list") }
         var body: [UInt8] = []
         var modules: [ModuleManifest.Module] = []
         for module in plan.modules {
-            let base = roundUp(
+            let name = module.name
+            let textLength = try MachOWriter.roundUp(module.textEnd, page)
+            guard validIndexedName(name), module.textEnd > 0, module.textEnd % 4 == 0,
+                  module.patchOffset <= UInt64(Int.max), module.patchOffset % page == 0,
+                  textLength <= module.patchOffset,
+                  module.pieces.map(\.section) == ["__dm\(name)x0", "__img", "__dm\(name)x1"],
+                  module.pieces.map(\.executable) == [true, false, true],
+                  module.pieces.allSatisfy({ $0.bytes.count % 4 == 0 }),
+                  UInt64(module.pieces[0].bytes.count) == textLength,
+                  UInt64(module.pieces[1].bytes.count) <= module.patchOffset - textLength else {
+                throw Failure.invalidEmbedding(name)
+            }
+            let base = try MachOWriter.roundUp(
                 ModuleManifest.manifestRegion + UInt64(body.count),
                 ModuleManifest.pageAlignment
             )
@@ -263,7 +283,7 @@ enum EmbedPlanner {
                 body.append(contentsOf: piece.bytes)
                 offset += UInt64(piece.bytes.count)
             }
-            var imageSize = UInt64(pieces.reduce(0) { $0 + Int($1.length) })
+            var imageSize = offset - base
             if module.patchOffset > imageSize, let last = pieces.indices.last {
                 let pad = module.patchOffset - imageSize
                 pieces[last].length += pad
