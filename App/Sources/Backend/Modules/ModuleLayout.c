@@ -108,13 +108,20 @@ const char *sf_module_layout_validate(const uint8_t *section, size_t length, uin
         !in_range(meta->key_page_offset, SF_MODULE_PAGE, m.text.length, m.patch_offset))
         return "Invalid guest data, BSS or thread-slot layout.";
     uint64_t initialized_size = meta->initialized_end - meta->ro_offset;
-    uint64_t stored_data_size = initialized_size;
-    if (m.patch.length)
-        stored_data_size = (initialized_size + SF_MODULE_PAGE - 1) & ~(uint64_t)(SF_MODULE_PAGE - 1);
-    if (m.data.length != stored_data_size) return "Invalid stored module data size.";
+    uint64_t vm_size = m.patch_offset + meta->patch_size;
     const uint8_t *data = section + m.data.offset;
-    for (uint64_t i = initialized_size; i < stored_data_size; i++) {
-        if (data[i]) return "The signed patch alignment padding is not zero.";
+    if (index.version == 2) {
+        if (m.vm_size != vm_size || m.initialized_size != initialized_size ||
+            m.bss_size != meta->bss_end - meta->initialized_end)
+            return "The indexed guest extents do not match the module layout.";
+    } else {
+        uint64_t stored_size = initialized_size;
+        if (m.patch.length)
+            stored_size = (initialized_size + SF_MODULE_PAGE - 1) & ~(uint64_t)(SF_MODULE_PAGE - 1);
+        if (m.data.length != stored_size) return "Invalid stored module data size.";
+        for (uint64_t i = initialized_size; i < stored_size; i++) {
+            if (data[i]) return "The signed patch alignment padding is not zero.";
+        }
     }
     if (meta->gate_count) return "Indexed gate records are not supported by this adapter.";
     for (unsigned i = 0; i < SF_MODULE_KEY_COUNT; i++) {
@@ -136,7 +143,7 @@ const char *sf_module_layout_validate(const uint8_t *section, size_t length, uin
         contains_unsupported_instruction(section + m.patch.offset, m.patch.length))
         return "Module contains an instruction that requires an unsupported gate or rewrite.";
 
-    SFModuleLayout layout = {m, *meta, m.patch_offset + meta->patch_size};
+    SFModuleLayout layout = {m, *meta, vm_size};
     error = validate_dynamic(data, meta->ro_offset, meta->data_offset, dyn, &layout);
     if (error) return error;
     *result = layout;

@@ -21,10 +21,14 @@ typedef struct {
     SFModulePiece text;
     SFModulePiece data;
     SFModulePiece patch;
+    uint64_t vm_size;
+    uint64_t initialized_size;
+    uint64_t bss_size;
 } SFIndexedModule;
 
 typedef struct {
     uint32_t count;
+    uint32_t version;
     SFIndexedModule modules[SF_MODULE_INDEX_CAPACITY];
 } SFModuleIndex;
 

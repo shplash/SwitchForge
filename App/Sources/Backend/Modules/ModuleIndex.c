@@ -4,7 +4,8 @@
 
 enum {
     HEADER_SIZE = 32,
-    MODULE_SIZE = 72,
+    MODULE_V1_SIZE = 72,
+    MODULE_V2_SIZE = 96,
     PIECE_SIZE = 40,
     MANIFEST_REGION = 0x1000,
     PAGE_SIZE_16K = 0x4000,
@@ -12,7 +13,7 @@ enum {
 };
 
 _Static_assert(SF_MODULE_INDEX_CAPACITY ==
-               (MANIFEST_REGION - HEADER_SIZE) / (MODULE_SIZE + PIECES_PER_MODULE * PIECE_SIZE),
+               (MANIFEST_REGION - HEADER_SIZE) / (MODULE_V1_SIZE + PIECES_PER_MODULE * PIECE_SIZE),
                "module index capacity");
 
 static uint64_t read_le(const uint8_t *bytes, unsigned length) {
@@ -47,19 +48,37 @@ static int read_piece(const uint8_t *record, const char name[16], uint32_t flags
     return 1;
 }
 
+static int read_guest_extent(const uint8_t *record, const uint8_t *section, SFIndexedModule *m) {
+    m->vm_size = read_le(record + 72, 8);
+    m->initialized_size = read_le(record + 80, 8);
+    m->bss_size = read_le(record + 88, 8);
+    uint64_t middle = m->patch_offset - m->text.length;
+    if (m->initialized_size > middle || m->bss_size > middle - m->initialized_size ||
+        m->patch_offset > m->vm_size || m->patch.length != m->vm_size - m->patch_offset ||
+        m->patch.length % PAGE_SIZE_16K || (m->patch.length && m->patch.offset % PAGE_SIZE_16K) ||
+        m->initialized_size > m->data.length) return 0;
+    uint64_t alignment = m->patch.length ? PAGE_SIZE_16K : 4;
+    uint64_t padding = (alignment - m->initialized_size % alignment) % alignment;
+    if (m->data.length - m->initialized_size != padding) return 0;
+    return !nonzero(section + m->data.offset + m->initialized_size, (size_t)padding);
+}
+
 const char *sf_module_index_read(const uint8_t *section, size_t length, SFModuleIndex *result) {
     *result = (SFModuleIndex){0};
     if (!section || length < MANIFEST_REGION) return "The embedded module index is truncated.";
     if (memcmp(section, "DMMODIDX", 8)) return "The embedded module index has an invalid signature.";
-    if (read_le(section + 8, 4) != 1) return "The embedded module index version is unsupported.";
+    uint32_t version = (uint32_t)read_le(section + 8, 4);
+    if (version != 1 && version != 2) return "The embedded module index version is unsupported.";
+    size_t module_size = version == 1 ? MODULE_V1_SIZE : MODULE_V2_SIZE;
     if (read_le(section + 12, 4) || read_le(section + 28, 4))
         return "The embedded module index has unsupported header flags.";
 
     uint64_t count = read_le(section + 16, 4);
     uint64_t piece_count = read_le(section + 20, 4);
-    if (!count || count > SF_MODULE_INDEX_CAPACITY || piece_count != count * PIECES_PER_MODULE)
+    size_t capacity = (MANIFEST_REGION - HEADER_SIZE) / (module_size + PIECES_PER_MODULE * PIECE_SIZE);
+    if (!count || count > capacity || piece_count != count * PIECES_PER_MODULE)
         return "The embedded module index has an invalid record count.";
-    size_t piece_table = HEADER_SIZE + (size_t)count * MODULE_SIZE;
+    size_t piece_table = HEADER_SIZE + (size_t)count * module_size;
     size_t encoded_size = piece_table + (size_t)piece_count * PIECE_SIZE;
     if (read_le(section + 24, 4) != encoded_size)
         return "The embedded module index has an invalid record table size.";
@@ -67,7 +86,7 @@ const char *sf_module_index_read(const uint8_t *section, size_t length, SFModule
     SFModuleIndex parsed = {0};
     uint64_t previous_end = MANIFEST_REGION;
     for (uint32_t i = 0; i < count; i++) {
-        const uint8_t *record = section + HEADER_SIZE + i * MODULE_SIZE;
+        const uint8_t *record = section + HEADER_SIZE + i * module_size;
         SFIndexedModule *m = &parsed.modules[i];
         size_t name_length = module_name_length(record);
         if (!name_length || !nonzero(record + 16, 16))
@@ -89,7 +108,7 @@ const char *sf_module_index_read(const uint8_t *section, size_t length, SFModule
             m->image_base > length || m->image_size > length - m->image_base)
             return "An embedded module is misaligned, overlapping or outside the reservation.";
         if (!m->text_end || m->text_end % 4 || m->text_end > m->patch_offset ||
-            m->patch_offset % PAGE_SIZE_16K || m->patch_offset > m->image_size)
+            m->patch_offset % PAGE_SIZE_16K || (version == 1 && m->patch_offset > m->image_size))
             return "An embedded module has invalid text or patch boundaries.";
         uint64_t text_length = ((m->text_end - 1) / PAGE_SIZE_16K + 1) * PAGE_SIZE_16K;
         uint64_t end = m->image_base + m->image_size;
@@ -108,9 +127,12 @@ const char *sf_module_index_read(const uint8_t *section, size_t length, SFModule
                         m->data.offset + m->data.length, end, &m->patch) ||
             m->patch.length != end - m->patch.offset)
             return "An embedded module has invalid text, data or patch pieces.";
+        if (version == 2 && !read_guest_extent(record, section, m))
+            return "An embedded module has invalid guest extents or storage padding.";
         previous_end = end;
     }
     parsed.count = (uint32_t)count;
+    parsed.version = version;
     *result = parsed;
     return NULL;
 }

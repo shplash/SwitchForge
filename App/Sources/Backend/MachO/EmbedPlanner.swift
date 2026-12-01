@@ -11,12 +11,18 @@ enum EmbedPlanner {
         var executable: Bool
     }
 
+    struct GuestExtent {
+        var initializedSize: UInt64
+        var bssSize: UInt64
+    }
+
     struct ModulePlan {
         var name: String
         var buildID: String
         var textEnd: UInt64
         var patchOffset: UInt64
         var pieces: [Piece]
+        var guest: GuestExtent? = nil
 
         var reservedBytes: UInt64 { pieces.reduce(UInt64(0)) { $0 + UInt64($1.bytes.count) } }
 
@@ -107,6 +113,24 @@ enum EmbedPlanner {
         return value
     }
 
+    private static func guestExtent(
+        in bytes: [UInt8], textLength: UInt64, patchOffset: UInt64, name: String
+    ) throws -> GuestExtent? {
+        let end = min(Int(patchOffset), bytes.count)
+        guard end >= 16 else { return nil }
+        let mod0 = Int(MachO.readU32(bytes, 4))
+        guard mod0 >= 8, mod0 <= end - 16,
+              bytes[mod0..<(mod0 + 4)].elementsEqual("MOD0".utf8) else { return nil }
+        let initializedEnd = Int64(mod0) + Int64(Int32(bitPattern: MachO.readU32(bytes, mod0 + 8)))
+        let bssEnd = Int64(mod0) + Int64(Int32(bitPattern: MachO.readU32(bytes, mod0 + 12)))
+        guard initializedEnd >= Int64(textLength), bssEnd >= initializedEnd,
+              bssEnd <= end, bytes[Int(initializedEnd)..<end].allSatisfy({ $0 == 0 }) else {
+            throw Failure.invalidEmbedding(name)
+        }
+        return GuestExtent(initializedSize: UInt64(initializedEnd) - textLength,
+                           bssSize: UInt64(bssEnd - initializedEnd))
+    }
+
     static func plan(fixups: String, patched: [UInt8], name: String) throws -> ModulePlan {
         let fields = parseFixups(fixups)
         let textEnd = try number(fields, "TEXT_END", name)
@@ -138,45 +162,27 @@ enum EmbedPlanner {
             return piece
         }
 
-        // The middle piece is the module's rodata and data, then its bss and its key page.
-        // The compact index omits trailing zero words. The loader must restore the omitted
-        // zero range using the guest layout rather than treating the stored length as a VM size.
+        // The middle piece carries rodata and initialized data. With no MOD0 extent,
+        // the legacy diagnostic layout omits only trailing zero words.
+        let guest = try guestExtent(in: patched, textLength: textPieceEnd, patchOffset: patchOffset, name: name)
         let middleStart = Int(textPieceEnd)
         let middleStop = min(Int(patchOffset), patched.count)
         var middle: [UInt8] = []
-        if middleStart < middleStop,
-           let last = patched[middleStart..<middleStop].lastIndex(where: { $0 != 0 }) {
+        if let guest {
+            middle = slice(textPieceEnd, textPieceEnd + guest.initializedSize)
+        } else if middleStart < middleStop,
+                  let last = patched[middleStart..<middleStop].lastIndex(where: { $0 != 0 }) {
             middle = slice(textPieceEnd, try MachOWriter.roundUp(UInt64(last) + 1, ModuleManifest.pieceAlignment))
         }
 
         let pieces = [
-            Piece(
-                segment: "__TEXT",
-                section: "__dm\(name)x0",
-                bytes: slice(0, textPieceEnd),
-                executable: true
-            ),
-            Piece(
-                segment: "__DM\(name)W",
-                section: "__img",
-                bytes: middle,
-                executable: false
-            ),
-            Piece(
-                segment: "__TEXT",
-                section: "__dm\(name)x1",
-                bytes: slice(patchOffset, imageEnd),
-                executable: true
-            )
+            Piece(segment: "__TEXT", section: "__dm\(name)x0", bytes: slice(0, textPieceEnd), executable: true),
+            Piece(segment: "__DM\(name)W", section: "__img", bytes: middle, executable: false),
+            Piece(segment: "__TEXT", section: "__dm\(name)x1", bytes: slice(patchOffset, imageEnd), executable: true)
         ]
 
-        return ModulePlan(
-            name: name,
-            buildID: buildID,
-            textEnd: textEnd,
-            patchOffset: patchOffset,
-            pieces: pieces
-        )
+        return ModulePlan(name: name, buildID: buildID, textEnd: textEnd, patchOffset: patchOffset,
+                          pieces: pieces, guest: guest)
     }
 
     static func read(folder: URL, modules: [String]) throws -> Plan {
@@ -213,11 +219,9 @@ enum EmbedPlanner {
                 grouped[piece.segment]?.append(piece)
             }
         }
-        return order.compactMap { segment -> MachOWriter.SegmentPlan? in
+        return order.compactMap { segment in
             guard let pieces = grouped[segment], !pieces.isEmpty else { return nil }
-            let sections = pieces.map {
-                MachOWriter.SectionPlan(name: $0.section, bytes: $0.bytes)
-            }
+            let sections = pieces.map { MachOWriter.SectionPlan(name: $0.section, bytes: $0.bytes) }
             if pieces[0].executable {
                 return MachOWriter.SegmentPlan.executable(segment, sections: sections)
             }
@@ -255,6 +259,13 @@ enum EmbedPlanner {
     /// piece may extend past the last byte written.
     static func embed(for plan: Plan) throws -> Embedding {
         guard !plan.modules.isEmpty else { throw Failure.invalidEmbedding("an empty module list") }
+        let guests = plan.modules.compactMap(\.guest)
+        guard guests.isEmpty || guests.count == plan.modules.count else {
+            throw Failure.invalidEmbedding("a mix of known and unknown guest extents")
+        }
+        let v2 = !guests.isEmpty
+        let moduleLimit = v2 ? 18 : 21
+        guard plan.modules.count <= moduleLimit else { throw Failure.invalidEmbedding("too many modules") }
         var body: [UInt8] = []
         var modules: [ModuleManifest.Module] = []
         for module in plan.modules {
@@ -265,61 +276,52 @@ enum EmbedPlanner {
                   textLength <= module.patchOffset,
                   module.pieces.map(\.section) == ["__dm\(name)x0", "__img", "__dm\(name)x1"],
                   module.pieces.map(\.executable) == [true, false, true],
-                  module.pieces.allSatisfy({ $0.bytes.count % 4 == 0 }),
-                  UInt64(module.pieces[0].bytes.count) == textLength,
-                  UInt64(module.pieces[1].bytes.count) <= module.patchOffset - textLength else {
+                  UInt64(module.pieces[0].bytes.count) == textLength else {
                 throw Failure.invalidEmbedding(name)
             }
             let dataLength = UInt64(module.pieces[1].bytes.count)
             let patchLength = UInt64(module.pieces[2].bytes.count)
-            guard patchLength % page == 0 else { throw Failure.invalidEmbedding(name) }
-            let storedDataLength = patchLength == 0 ? dataLength : try MachOWriter.roundUp(dataLength, page)
-            let (storedSize, overflow) = (textLength + storedDataLength).addingReportingOverflow(patchLength)
-            guard !overflow, storedSize <= UInt64(Int.max) else { throw Failure.invalidEmbedding(name) }
-            if patchLength > 0 && module.patchOffset > storedSize {
+            let middleSpan = module.patchOffset - textLength
+            guard dataLength <= middleSpan, patchLength % page == 0 else { throw Failure.invalidEmbedding(name) }
+            if let guest = module.guest {
+                guard guest.initializedSize == dataLength, guest.bssSize <= middleSpan - dataLength else {
+                    throw Failure.invalidEmbedding(name)
+                }
+            } else if dataLength % ModuleManifest.pieceAlignment != 0 {
+                throw Failure.invalidEmbedding(name)
+            }
+            let dataAlignment = patchLength != 0 ? page : ModuleManifest.pieceAlignment
+            let storedDataLength = try MachOWriter.roundUp(dataLength, dataAlignment)
+            let (prefix, prefixOverflow) = textLength.addingReportingOverflow(storedDataLength)
+            let (storedSize, overflow) = prefix.addingReportingOverflow(patchLength)
+            guard !prefixOverflow, !overflow else { throw Failure.invalidEmbedding(name) }
+            if !v2 && patchLength > 0 && module.patchOffset > storedSize {
                 throw Failure.patchOutsideStoredImage(name, module.patchOffset, storedSize)
             }
-            let base = try MachOWriter.roundUp(
-                ModuleManifest.manifestRegion + UInt64(body.count),
-                ModuleManifest.pageAlignment
-            )
-            while ModuleManifest.manifestRegion + UInt64(body.count) < base { body.append(0) }
+            let imageSize = v2 ? storedSize : max(storedSize, module.patchOffset)
+            let base = try MachOWriter.roundUp(ModuleManifest.manifestRegion + UInt64(body.count), page)
+            guard base <= UInt64(Int.max), imageSize <= UInt64(Int.max) - base else {
+                throw Failure.invalidEmbedding(name)
+            }
+            body.append(contentsOf: repeatElement(0, count: Int(base - ModuleManifest.manifestRegion) - body.count))
+            let lengths = [textLength, storedDataLength, patchLength + imageSize - storedSize]
             var pieces: [ModuleManifest.Piece] = []
             var offset = base
             for (index, piece) in module.pieces.enumerated() {
-                let length = index == 1 ? storedDataLength : UInt64(piece.bytes.count)
-                pieces.append(ModuleManifest.Piece(
-                    section: piece.section,
-                    offset: offset,
-                    length: length,
-                    executable: piece.executable
-                ))
+                let length = lengths[index]
+                pieces.append(ModuleManifest.Piece(section: piece.section, offset: offset,
+                                                   length: length, executable: piece.executable))
                 body.append(contentsOf: piece.bytes)
-                if index == 1 && storedDataLength > dataLength {
-                    body.append(contentsOf: repeatElement(0, count: Int(storedDataLength - dataLength)))
-                }
+                body.append(contentsOf: repeatElement(0, count: Int(length) - piece.bytes.count))
                 offset += length
             }
-            var imageSize = storedSize
-            if module.patchOffset > imageSize, let last = pieces.indices.last {
-                let pad = module.patchOffset - imageSize
-                pieces[last].length += pad
-                body.append(contentsOf: [UInt8](repeating: 0, count: Int(pad)))
-                imageSize += pad
-            }
-            modules.append(ModuleManifest.Module(
-                name: name,
-                buildID: module.buildID,
-                imageBase: base,
-                imageSize: imageSize,
-                textEnd: module.textEnd,
-                patchOffset: module.patchOffset,
-                pieces: pieces
-            ))
+            modules.append(ModuleManifest.Module(name: name, buildID: module.buildID, imageBase: base,
+                                                 imageSize: imageSize, textEnd: module.textEnd,
+                                                 patchOffset: module.patchOffset, pieces: pieces))
         }
 
         let manifest = ModuleManifest.Image(modules: modules)
-        let header = try ModuleManifest.write(manifest)
+        let header = try v2 ? encodeV2(manifest, guests: guests) : ModuleManifest.write(manifest)
         var payload = [UInt8](repeating: 0, count: Int(ModuleManifest.manifestRegion))
         payload.replaceSubrange(0..<header.count, with: header)
         payload.append(contentsOf: body)
@@ -329,5 +331,54 @@ enum EmbedPlanner {
             trimmed += 1
         }
         return Embedding(payload: payload, manifest: manifest, trimmedTail: trimmed)
+    }
+
+    private static func encodeV2(_ image: ModuleManifest.Image, guests: [GuestExtent]) throws -> [UInt8] {
+        let modules = image.modules
+        let headerSize = 32 + modules.count * (96 + 3 * 40)
+        var out = Array("DMMODIDX".utf8)
+        out.reserveCapacity(headerSize)
+        func word(_ value: UInt64, _ width: Int) {
+            for i in 0..<width { out.append(UInt8(truncatingIfNeeded: value >> (i * 8))) }
+        }
+        func field(_ value: String) {
+            out.append(contentsOf: value.utf8)
+            out.append(contentsOf: repeatElement(0, count: 16 - value.utf8.count))
+        }
+        for value in [2, 0, modules.count, modules.count * 3, headerSize, 0] { word(UInt64(value), 4) }
+        var names = Set<String>()
+        for (i, module) in modules.enumerated() {
+            guard names.insert(module.name).inserted else { throw ModuleManifest.Failure.duplicateName(module.name) }
+            let digits = Array(module.buildID.utf8)
+            guard digits.count == 32 else { throw ModuleManifest.Failure.badBuildID(module.name) }
+            var id: [UInt8] = []
+            for j in stride(from: 0, to: digits.count, by: 2) {
+                let pair = digits[j...j+1]
+                guard pair.allSatisfy({ (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0) }),
+                      let byte = UInt8(String(decoding: pair, as: UTF8.self), radix: 16) else {
+                    throw ModuleManifest.Failure.buildIDNotHexadecimal(module.name)
+                }
+                id.append(byte)
+            }
+            guard id.contains(where: { $0 != 0 }) else { throw ModuleManifest.Failure.zeroBuildID(module.name) }
+            let (vmSize, overflow) = module.patchOffset.addingReportingOverflow(module.pieces[2].length)
+            guard !overflow else { throw Failure.invalidEmbedding(module.name) }
+            field(module.name)
+            out.append(contentsOf: id)
+            word(UInt64(i * 3), 4)
+            word(3, 4)
+            for value in [module.imageBase, module.imageSize, module.textEnd, module.patchOffset,
+                          vmSize, guests[i].initializedSize, guests[i].bssSize] { word(value, 8) }
+        }
+        for module in modules {
+            for piece in module.pieces {
+                field(piece.section)
+                word(piece.offset, 8)
+                word(piece.length, 8)
+                word(UInt64(piece.encodedFlags), 4)
+                word(0, 4)
+            }
+        }
+        return out
     }
 }
