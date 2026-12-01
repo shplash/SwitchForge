@@ -1,116 +1,59 @@
 import Foundation
 
-/// Rewrites a Switch code module so its instructions run on an Apple chip.
-///
-/// **What this is, and what it is not.** Upstream's rewriter is `patch_nso.py`, 2,069
-/// lines of Python over the Capstone disassembler, and an iOS app can neither run
-/// Python nor link Capstone. This is a Swift rewriter for the instruction classes whose
-/// encoding is fixed enough to recognise without a disassembler — and it says exactly
-/// which classes those are rather than implying it is the whole thing.
-///
-/// The split is the point:
-///
-/// - **Rewritten in place.** An exclusive access gains acquire/release ordering. That
-///   is one bit in the instruction word, so it needs no patch area, changes no size and
-///   moves nothing. `patch_nso.py`'s header describes why it matters: "ldxr* / ldxp →
-///   ldaxr* / ldaxp, stxr* / stxp → stlxr* / stlxp: every exclusive access gets acquire
-///   or release ordering (the games ran on the Switch's Cortex-A57 without it, Apple
-///   cores need it)".
-/// - **Found and reported, not rewritten.** The system-register reads and `svc` gates
-///   need a stub in a patch area plus a host that answers it. Each site is counted and
-///   its first offsets recorded, so the next step starts from a measurement.
-/// - **Not attempted.** `x18` is the platform register on Apple systems and Horizon code
-///   uses it freely. Finding every use of it needs a real decoder, and a partial scan
-///   would miss sites silently — which is worse than saying it is not done.
-///
-/// **What the output is for.** `<name>.patched.bin` and `<name>.fixups.tsv` are the two
-/// files `dm/ios/tools/gen_embed.py` reads, in its own layout, so a module this writes
-/// can be embedded by upstream's toolchain unchanged.
+/// Fixed-width pre-sign rewriting. The indexed converter still uses the diagnostic
+/// path; the NxNative path produces loader-format bytes, not a launch decision.
 enum NSORewriter {
-
-    // MARK: - The instruction words this recognises
-
-    /// `LDXR`/`LDAR`-class single-register load-exclusive, either width, either ordering.
-    ///
-    /// The mask clears the size bit (30), the ordering bit (15), `Rn` (9–5) and `Rt`
-    /// (4–0), which are the fields that vary between the forms. What is left —
-    /// `10 001000 01 0 11111 0 11111` — is `LDXR` and nothing else.
     static let loadExclusiveMask: UInt32 = 0xBFFF_7C00
     static let loadExclusiveValue: UInt32 = 0x885F_7C00
-
-    /// `STXR`-class store-exclusive. The mask additionally clears `Rs` (20–16), which
-    /// holds the status register the store writes its result to.
     static let storeExclusiveMask: UInt32 = 0xBFE0_7C00
     static let storeExclusiveValue: UInt32 = 0x8800_7C00
-
-    /// The acquire/release bit in both forms: `o1`, bit 15. Setting it turns `LDXR`
-    /// into `LDAXR` and `STXR` into `STLXR`.
     static let orderingBit: UInt32 = 0x0000_8000
 
-    /// `MRS`/`MSR` of a system register, with `Rt` masked off.
     static let systemRegisterMask: UInt32 = 0xFFFF_FFE0
-    /// `mrs Rt, tpidr_el0` — `S3_3_C13_C0_2`.
     static let mrsThreadPointer: UInt32 = 0xD53B_D040
-    /// `mrs Rt, tpidrro_el0` — `S3_3_C13_C0_3`, Horizon's `ThreadLocalRegion`.
     static let mrsThreadLocalRegion: UInt32 = 0xD53B_D060
-    /// `msr tpidr_el0, Rt`.
     static let msrThreadPointer: UInt32 = 0xD51B_D040
-    /// `msr tpidrro_el0, Rt`.
     static let msrThreadLocalRegion: UInt32 = 0xD51B_D060
-    /// `mrs Rt, cntpct_el0`, which has no Apple equivalent at the same address.
-    static let mrsCounter: UInt32 = 0xD53B_E000
-
-    /// `svc #imm16`: a supervisor call into Horizon's kernel, which does not exist here.
+    static let mrsCounterFrequency: UInt32 = 0xD53B_E000
+    static let mrsCounter: UInt32 = 0xD53B_E020 // CNTPCT_EL0, not CNTFRQ_EL0
+    static let mrsVirtualCounter: UInt32 = 0xD53B_E040
+    static let mrsCacheType: UInt32 = 0xD53B_0020
     static let supervisorCallMask: UInt32 = 0xFFE0_001F
     static let supervisorCallValue: UInt32 = 0xD400_0001
 
-    /// `sub sp, sp, #imm12` and `add sp, sp, #imm12`, `sh = 0`.
-    ///
-    /// Apple's kernel faults on a misaligned stack pointer and Horizon's does not, so
-    /// an immediate that is not a multiple of 16 is a crash waiting on this side. These
-    /// are **found and counted, not rewritten**: rounding one changes the size of a
-    /// stack frame, and doing that safely needs to know the frame's matching `add` and
-    /// that nothing in between reaches past it. `patch_nso.py` does that analysis; this
-    /// does not, so it reports instead of guessing.
     static let stackAdjustMask: UInt32 = 0xFFC0_03FF
     static let stackSubtractValue: UInt32 = 0xD100_03FF
     static let stackAddValue: UInt32 = 0x9100_03FF
 
-    /// The page the host's key table lives in, and the alignment every piece needs.
     static let keyPageSize: UInt64 = 0x4000
-    static let pageAlignment: UInt64 = keyPageSize
+    static let pageAlignment = keyPageSize
     static let patchAlignment: UInt64 = 0x1_0000
+    private static let trailingLimit: UInt64 = 0x0700_0000
+    private static let frontReservation: Int64 = 0x0100_0000
 
-    // MARK: - What was found
-
-    /// One instruction this changed, with both words so a reader can check it.
     struct Rewrite {
         var offset: UInt64
         var before: UInt32
         var after: UInt32
-        /// `LDXR` → `LDAXR`, or `STXR` → `STLXR`.
         var kind: String
     }
 
-    /// A class of instruction that needs a patch-area stub, counted rather than
-    /// rewritten.
     struct Outstanding {
         var kind: String
-        var count: Int
-        /// The first few offsets, so the log names where they are without listing
-        /// thousands.
-        var firstOffsets: [UInt64]
+        var count = 0
+        var firstOffsets: [UInt64] = []
         var why: String
+
+        mutating func record(_ offset: UInt64) {
+            count += 1
+            if firstOffsets.count < 8 { firstOffsets.append(offset) }
+        }
     }
 
     struct Result {
         var module: String
-        /// The module image: text, then ro and data at the offsets the header gives.
         var image: [UInt8]
-        /// The file `gen_embed.py` reads: the image, its bss, the key page, then the
-        /// patch area.
         var patched: [UInt8]
-        /// `<name>.fixups.tsv`, in the layout `gen_embed.py` parses.
         var fixups: String
         var textEnd: UInt64
         var readOnlyOffset: UInt64
@@ -119,204 +62,227 @@ enum NSORewriter {
         var patchOffset: UInt64
         var rewrites: [Rewrite]
         var outstanding: [Outstanding]
-        /// Words that are an exclusive access already carrying ordering, which this left
-        /// exactly as they were.
         var alreadyOrdered: Int
     }
 
-    enum Error: LocalizedError {
+    struct NxNativeResult {
+        /// A positive patch follows the dense guest image. A front patch follows
+        /// page-rounded initialized bytes in the file, but maps before the base.
+        let patched: [UInt8]
+        let fixups: String
+        let gates: String
+        let patchOffset: Int64
+        let patchFileOffset: UInt64
+        let outstanding: [Outstanding]
+    }
+
+    enum Error: LocalizedError, Equatable {
         case noText
+        case invalidLayout
+        case invalidModuleHeader
+        case textSharesWritablePage
         case imageLargerThanPatchArea(UInt64)
         case textEndNotAligned(UInt64)
+        case branchOutOfRange(from: Int64, to: Int64)
+        case keyPageOutOfRange
+        case unsupportedSystemInstruction(UInt64, UInt32)
+        case tooManyGates
+        case patchTooLarge
 
         var errorDescription: String? {
             switch self {
-            case .noText:
-                return "The module has no text segment, so there are no instructions to rewrite."
-            case .imageLargerThanPatchArea(let bytes):
-                return "The module's image is \(bytes) bytes, past what one module's patch area can address."
-            case .textEndNotAligned(let end):
-                return "The text segment ends at 0x\(String(end, radix: 16)), which is not a whole number of "
-                    + "instructions."
+            case .noText: return "The module has no text to rewrite."
+            case .invalidLayout: return "The NSO segments do not match the initialized image."
+            case .invalidModuleHeader: return "The NSO does not have a bounded MOD0 header."
+            case .textSharesWritablePage: return "The NSO text shares a 16 KB page with writable data."
+            case .imageLargerThanPatchArea(let n): return "The dense NSO output would exceed the rewrite size limit (\(n) bytes)."
+            case .textEndNotAligned(let end): return "NSO text ends at an incomplete instruction (0x\(String(end, radix: 16)))."
+            case .branchOutOfRange(let from, let to): return "NSO patch branch \(from) → \(to) is unaligned or out of range."
+            case .keyPageOutOfRange: return "The NSO key page is outside ADRP reach of the patch area."
+            case .unsupportedSystemInstruction(let offset, let word):
+                return "Unsupported system instruction 0x\(String(word, radix: 16)) at 0x\(String(offset, radix: 16))."
+            case .tooManyGates: return "This module exceeds the NxNative gate table limit."
+            case .patchTooLarge: return "The NSO patch exceeds its reserved span."
             }
         }
     }
 
-    // MARK: - Rewriting
+    private struct Geometry {
+        let textEnd: UInt64
+        let ro: UInt64
+        let data: UInt64
+        let keyPage: UInt64
+        let trailingPatch: UInt64
 
-    /// Rewrites `module` and returns both files it produces.
-    ///
-    /// The walk is over the text segment only, one 32-bit word at a time, in address
-    /// order. rodata and data are bytes, not instructions, and rewriting them would
-    /// corrupt whatever happens to look like an opcode.
+        init(_ module: NSO.Module) throws {
+            let segments = module.header.segments
+            guard let text = segments.first, text.size > 0 else { throw Error.noText }
+            textEnd = text.memoryEnd
+            guard textEnd % 4 == 0 else { throw Error.textEndNotAligned(textEnd) }
+            guard segments.count == 3, text.memoryOffset == 0,
+                  module.header.moduleID.count == NSO.moduleIDBytes,
+                  segments[2].memoryEnd == UInt64(module.image.count) else { throw Error.invalidLayout }
+            ro = UInt64(segments[1].memoryOffset)
+            data = UInt64(segments[2].memoryOffset)
+            guard textEnd <= ro, segments[1].memoryEnd <= data else { throw Error.invalidLayout }
+            keyPage = try roundUp(UInt64(module.image.count) + UInt64(module.header.bssSize), pageAlignment)
+            trailingPatch = try roundUp(keyPage + keyPageSize, patchAlignment)
+        }
+
+        func fixups(patch: Int64, buildID: String, fileImageLength: UInt64? = nil) -> String {
+            let hexPatch = (patch < 0 ? "-0x" : "0x") + String(patch.magnitude, radix: 16)
+            var lines = [
+                "# PATCH_OFF\t\(hexPatch)",
+                "# KEY_PAGE_OFF\t0x\(String(keyPage, radix: 16))",
+                "# KEY_PAGE_SIZE\t0x4000",
+                "# TEXT_END\t0x\(String(textEnd, radix: 16))",
+                "# RO_OFF\t0x\(String(ro, radix: 16))",
+                "# DATA_OFF\t0x\(String(data, radix: 16))",
+                "# BUILD_ID\t\(buildID)"
+            ]
+            if patch < 0, let length = fileImageLength {
+                lines += [
+                    "# IMAGE_SIZE\t0x\(String(keyPage + keyPageSize, radix: 16))",
+                    "# FILE_IMAGE_LEN\t0x\(String(length, radix: 16))"
+                ]
+            }
+            // loader.c reads these last fields as decimal after a literal tab.
+            lines += NxNativeStubs.Slot.allCases.map { "# KEY_\($0.label)_IDX\t\($0.rawValue)" }
+            return lines.joined(separator: "\n") + "\n"
+        }
+    }
+
     static func rewrite(module: NSO.Module, name: String) throws -> Result {
-        guard let text = module.header.segments.first, text.size > 0 else { throw Error.noText }
-        let textEnd = UInt64(text.memoryEnd)
-        guard textEnd % 4 == 0 else { throw Error.textEndNotAligned(textEnd) }
-        guard textEnd <= UInt64(module.image.count) else { throw Error.noText }
-
-        var image = module.image
-        var rewrites: [Rewrite] = []
-        var alreadyOrdered = 0
-        var threadPointer: [UInt64] = []
-        var threadRegion: [UInt64] = []
-        var counter: [UInt64] = []
-        var supervisor: [UInt64] = []
-        var stackAdjust: [UInt64] = []
-
-        var offset: UInt64 = 0
-        while offset < textEnd {
-            let at = Int(offset)
-            let word = readU32(image, at)
-
-            // 1. An exclusive access gains ordering. One bit, no size change, no stub.
-            if (word & loadExclusiveMask) == loadExclusiveValue
-                || (word & storeExclusiveMask) == storeExclusiveValue {
-                if word & orderingBit != 0 {
-                    // LDAXR/STLXR already: leave the word exactly as it is and say so,
-                    // rather than counting a rewrite that changed nothing.
-                    alreadyOrdered += 1
-                } else {
-                    let rewritten = word | orderingBit
-                    writeU32(&image, at, rewritten)
-                    let isLoad = (word & loadExclusiveMask) == loadExclusiveValue
-                    rewrites.append(Rewrite(
-                        offset: offset,
-                        before: word,
-                        after: rewritten,
-                        kind: isLoad ? "LDXR -> LDAXR" : "STXR -> STLXR"
-                    ))
-                }
-                offset += 4
-                continue
-            }
-
-            // 2. The classes that need a stub. Counted, with the first offsets kept.
-            if (word & systemRegisterMask) == mrsThreadPointer
-                || (word & systemRegisterMask) == msrThreadPointer {
-                if threadPointer.count < 8 { threadPointer.append(offset) }
-                offset += 4
-                continue
-            }
-            if (word & systemRegisterMask) == mrsThreadLocalRegion
-                || (word & systemRegisterMask) == msrThreadLocalRegion {
-                if threadRegion.count < 8 { threadRegion.append(offset) }
-                offset += 4
-                continue
-            }
-            if (word & systemRegisterMask) == mrsCounter {
-                if counter.count < 8 { counter.append(offset) }
-                offset += 4
-                continue
-            }
-            if (word & supervisorCallMask) == supervisorCallValue {
-                if supervisor.count < 8 { supervisor.append(offset) }
-                offset += 4
-                continue
-            }
-            if (word & stackAdjustMask) == stackSubtractValue
-                || (word & stackAdjustMask) == stackAddValue {
-                // Only an immediate that is not a multiple of 16 is a problem; a frame
-                // already aligned is what Apple's kernel wants.
-                let immediate = (word >> 10) & 0xFFF
-                if immediate % 16 != 0, stackAdjust.count < 8 { stackAdjust.append(offset) }
-                offset += 4
-                continue
-            }
-
-            offset += 4
+        let layout = try Geometry(module)
+        guard layout.trailingPatch <= NSO.maxLoadedBytes else {
+            throw Error.imageLargerThanPatchArea(layout.trailingPatch)
         }
-
-        // The layout, in `patch_nso.py`'s order: image, bss, key page, patch area.
-        let readOnlyOffset = UInt64(module.header.segments[1].memoryOffset)
-        let dataOffset = UInt64(module.header.segments[2].memoryOffset)
-        let withBSS = UInt64(image.count) + UInt64(module.header.bssSize)
-        let keyPageOffset = try roundUp(withBSS, pageAlignment)
-        let patchOffset = try roundUp(keyPageOffset + keyPageSize, patchAlignment)
-        guard patchOffset <= UInt64(UInt32.max) * 4 else {
-            throw Error.imageLargerThanPatchArea(patchOffset)
-        }
-
-        // No stub is emitted yet, so the patch area is empty and the file ends at
-        // `patchOffset`. That is a shape `loader.c` accepts — it skips a zero-length
-        // `vm_remap` — and `gen_embed.py` reads the empty `x1` piece without complaint.
-        var patched = image
-        patched.append(contentsOf: [UInt8](repeating: 0, count: Int(keyPageOffset) - image.count))
-        patched.append(contentsOf: [UInt8](repeating: 0, count: Int(patchOffset) - Int(keyPageOffset)))
-        guard UInt64(patched.count) == patchOffset else { throw Error.imageLargerThanPatchArea(patchOffset) }
-
-        var outstanding: [Outstanding] = []
-        func add(_ kind: String, _ offsets: [UInt64], _ why: String, count: Int) {
-            guard count > 0 else { return }
-            outstanding.append(Outstanding(kind: kind, count: count, firstOffsets: offsets, why: why))
-        }
-        add("mrs/msr tpidr_el0", threadPointer,
-            "Horizon's thread pointer. Apple owns this register, so the access has to be "
-                + "redirected to a slot the host keeps.", count: threadPointer.count)
-        add("mrs/msr tpidrro_el0", threadRegion,
-            "Horizon's ThreadLocalRegion pointer. Same reason, different slot.",
-            count: threadRegion.count)
-        add("mrs cntpct_el0", counter,
-            "Horizon's counter has no Apple equivalent at this address; the host has to "
-                + "answer it.", count: counter.count)
-        add("svc", supervisor,
-            "A supervisor call into Horizon's kernel, which does not exist on iOS. Each "
-                + "one becomes a gate the host answers.", count: supervisor.count)
-        add("misaligned sp adjustment", stackAdjust,
-            "Apple's kernel faults on a misaligned stack pointer and Horizon's does not. "
-                + "Rounding one changes a frame's size, which needs the frame's other end "
-                + "found first, so these are reported rather than changed.",
-            count: stackAdjust.count)
-
+        let scan = try scanText(module.image, end: layout.textEnd)
+        var patched = scan.image
+        patched.append(contentsOf: repeatElement(0, count: Int(layout.trailingPatch) - patched.count))
         return Result(
-            module: name,
-            image: image,
-            patched: patched,
-            fixups: fixupsText(
-                patchOffset: patchOffset,
-                keyPageOffset: keyPageOffset,
-                textEnd: textEnd,
-                readOnlyOffset: readOnlyOffset,
-                dataOffset: dataOffset,
-                buildID: module.header.buildID
-            ),
-            textEnd: textEnd,
-            readOnlyOffset: readOnlyOffset,
-            dataOffset: dataOffset,
-            keyPageOffset: keyPageOffset,
-            patchOffset: patchOffset,
-            rewrites: rewrites,
-            outstanding: outstanding,
-            alreadyOrdered: alreadyOrdered
+            module: name, image: scan.image, patched: patched,
+            fixups: layout.fixups(patch: Int64(layout.trailingPatch), buildID: module.header.buildID),
+            textEnd: layout.textEnd, readOnlyOffset: layout.ro, dataOffset: layout.data,
+            keyPageOffset: layout.keyPage, patchOffset: layout.trailingPatch, rewrites: scan.rewrites,
+            outstanding: scan.outstanding, alreadyOrdered: scan.alreadyOrdered
         )
     }
 
-    /// `gen_embed.py` reads this with `dict(l[2:].split() for l in open(...))`, so each
-    /// line is `# ` then a key and a hex value. The keys are the ones it asks for.
-    static func fixupsText(
-        patchOffset: UInt64,
-        keyPageOffset: UInt64,
-        textEnd: UInt64,
-        readOnlyOffset: UInt64,
-        dataOffset: UInt64,
-        buildID: String
-    ) -> String {
-        var lines = [
-            "# PATCH_OFF\t0x\(String(patchOffset, radix: 16))",
-            "# KEY_PAGE_OFF\t0x\(String(keyPageOffset, radix: 16))",
-            "# KEY_PAGE_SIZE\t0x\(String(keyPageSize, radix: 16))",
-            "# TEXT_END\t0x\(String(textEnd, radix: 16))",
-            "# RO_OFF\t0x\(String(readOnlyOffset, radix: 16))",
-            "# DATA_OFF\t0x\(String(dataOffset, radix: 16))",
-            "# BUILD_ID\t\(buildID)"
-        ]
-        lines.append("")
-        return lines.joined(separator: "\n")
+    /// An opt-in producer for the vendored loader ABI, not the DMMODIDX launch path.
+    /// Stubs and sidecars must stay together. Callers must validate the complete code
+    /// layout, counted-but-unhandled sites, and process-wide gate budget before use.
+    static func rewriteForNxNative(module: NSO.Module) throws -> NxNativeResult {
+        let layout = try Geometry(module)
+        guard try roundUp(layout.textEnd, pageAlignment) <= layout.data else {
+            throw Error.textSharesWritablePage
+        }
+        // Word 1 is the MOD0 pointer, not an instruction. MOD0 can also be in text.
+        let mod0 = UInt64(readU32(module.image, 4))
+        let mod0End = mod0 + 0x1C
+        guard layout.textEnd >= 8, mod0 >= 8, mod0 % 4 == 0,
+              mod0End <= UInt64(module.image.count), mod0 >= layout.textEnd || mod0End <= layout.textEnd,
+              readU32(module.image, Int(mod0)) == 0x3044_4F4D else { throw Error.invalidModuleHeader }
+
+        let front = layout.trailingPatch > trailingLimit
+        let patchOffset = front ? -frontReservation : Int64(layout.trailingPatch)
+        let fileOffset = front ? try roundUp(UInt64(module.image.count), pageAlignment) : layout.trailingPatch
+        guard fileOffset <= NSO.maxLoadedBytes else { throw Error.imageLargerThanPatchArea(fileOffset) }
+        var stubs = NxNativeStubs(patchOffset: patchOffset, keyPage: Int64(layout.keyPage),
+                                 capacity: Int(frontReservation))
+        var scan = try scanText(module.image, end: layout.textEnd, mod0: mod0..<mod0End) { word, offset in
+            try stubs.rewrite(word, at: offset)
+        }
+        let paddedPatchSize = try roundUp(UInt64(stubs.bytes.count), pageAlignment)
+        guard fileOffset + paddedPatchSize <= NSO.maxLoadedBytes else {
+            throw Error.imageLargerThanPatchArea(fileOffset + paddedPatchSize)
+        }
+        scan.image.append(contentsOf: repeatElement(0, count: Int(fileOffset) - scan.image.count))
+        scan.image.append(contentsOf: stubs.bytes)
+        scan.image.append(contentsOf: repeatElement(0, count: Int(paddedPatchSize) - stubs.bytes.count))
+        return NxNativeResult(
+            patched: scan.image,
+            fixups: layout.fixups(patch: patchOffset, buildID: module.header.buildID, fileImageLength: fileOffset),
+            gates: stubs.gateTable, patchOffset: patchOffset, patchFileOffset: fileOffset, outstanding: scan.outstanding
+        )
     }
 
-    // MARK: - Arithmetic and little-endian access
+    private enum Site: CaseIterable {
+        case tls, tlr, cntpct, cntvct, cntfrq, ctr, svc, stack
 
-    /// Rounds up to a multiple of `alignment`, refusing to wrap.
+        var report: Outstanding {
+            switch self {
+            case .tls: return Outstanding(kind: "mrs/msr tpidr_el0", why: "Needs the host TLS slot.")
+            case .tlr: return Outstanding(kind: "mrs/msr tpidrro_el0", why: "Needs the host TLR slot.")
+            case .cntpct: return Outstanding(kind: "mrs cntpct_el0", why: "Needs the host counter gate.")
+            case .cntvct: return Outstanding(kind: "mrs cntvct_el0", why: "Needs the host counter gate.")
+            case .cntfrq: return Outstanding(kind: "mrs cntfrq_el0", why: "Must match the guest clock frequency.")
+            case .ctr: return Outstanding(kind: "mrs ctr_el0", why: "Needs guest cache geometry.")
+            case .svc: return Outstanding(kind: "svc", why: "Needs the Horizon service gate.")
+            case .stack: return Outstanding(kind: "misaligned sp adjustment", why: "Needs matching frame analysis.")
+            }
+        }
+
+        static func classify(_ word: UInt32) -> Site? {
+            switch word & systemRegisterMask {
+            case mrsThreadPointer, msrThreadPointer: return .tls
+            case mrsThreadLocalRegion, msrThreadLocalRegion: return .tlr
+            case mrsCounter: return .cntpct
+            case mrsVirtualCounter: return .cntvct
+            case mrsCounterFrequency: return .cntfrq
+            case mrsCacheType: return .ctr
+            default: break
+            }
+            if word & supervisorCallMask == supervisorCallValue { return .svc }
+            let adjust = word & stackAdjustMask
+            if (adjust == stackSubtractValue || adjust == stackAddValue), ((word >> 10) & 15) != 0 {
+                return .stack
+            }
+            return nil
+        }
+    }
+
+    private struct Scan {
+        var image: [UInt8]
+        var rewrites: [Rewrite] = []
+        var outstanding: [Outstanding] = []
+        var alreadyOrdered = 0
+    }
+
+    private static func scanText(
+        _ input: [UInt8], end: UInt64, mod0: Range<UInt64>? = nil,
+        emit: ((UInt32, UInt64) throws -> UInt32?)? = nil
+    ) throws -> Scan {
+        var result = Scan(image: input)
+        var reports: [Site: Outstanding] = [:]
+        for offset in stride(from: 0, to: Int(end), by: 4) {
+            let address = UInt64(offset)
+            if let mod0, offset == 4 || mod0.contains(address) { continue }
+            let word = readU32(input, offset)
+            let isLoad = (word & loadExclusiveMask) == loadExclusiveValue
+            if isLoad || (word & storeExclusiveMask) == storeExclusiveValue {
+                if word & orderingBit != 0 {
+                    result.alreadyOrdered += 1
+                } else {
+                    let replacement = word | orderingBit
+                    writeU32(&result.image, offset, replacement)
+                    if emit == nil {
+                        result.rewrites.append(Rewrite(offset: address, before: word, after: replacement,
+                                                      kind: isLoad ? "LDXR -> LDAXR" : "STXR -> STLXR"))
+                    }
+                }
+            } else if let site = Site.classify(word) {
+                if let emit, let replacement = try emit(word, address) {
+                    writeU32(&result.image, offset, replacement)
+                } else {
+                    reports[site, default: site.report].record(address)
+                }
+            }
+        }
+        result.outstanding = Site.allCases.compactMap { reports[$0] }
+        return result
+    }
+
     static func roundUp(_ value: UInt64, _ alignment: UInt64) throws -> UInt64 {
         guard alignment > 1 else { return value }
         let remainder = value % alignment
@@ -327,18 +293,13 @@ enum NSORewriter {
     }
 
     static func readU32(_ bytes: [UInt8], _ at: Int) -> UInt32 {
-        guard at >= 0, at + 4 <= bytes.count else { return 0 }
-        return UInt32(bytes[at])
-            | UInt32(bytes[at + 1]) << 8
-            | UInt32(bytes[at + 2]) << 16
-            | UInt32(bytes[at + 3]) << 24
+        guard at >= 0, at <= bytes.count - 4 else { return 0 }
+        return UInt32(bytes[at]) | UInt32(bytes[at + 1]) << 8
+            | UInt32(bytes[at + 2]) << 16 | UInt32(bytes[at + 3]) << 24
     }
 
     static func writeU32(_ bytes: inout [UInt8], _ at: Int, _ value: UInt32) {
-        guard at >= 0, at + 4 <= bytes.count else { return }
-        bytes[at] = UInt8(truncatingIfNeeded: value)
-        bytes[at + 1] = UInt8(truncatingIfNeeded: value >> 8)
-        bytes[at + 2] = UInt8(truncatingIfNeeded: value >> 16)
-        bytes[at + 3] = UInt8(truncatingIfNeeded: value >> 24)
+        guard at >= 0, at <= bytes.count - 4 else { return }
+        for i in 0..<4 { bytes[at + i] = UInt8(truncatingIfNeeded: value >> (8 * i)) }
     }
 }
