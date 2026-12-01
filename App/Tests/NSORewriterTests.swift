@@ -141,6 +141,7 @@ final class NSORewriterTests: XCTestCase {
             bytes.append(UInt8(truncatingIfNeeded: word >> 24))
         }
         let textSize = UInt32(bytes.count)
+        bytes.append(contentsOf: repeatElement(0, count: 0x1000 - bytes.count))
         bytes.append(contentsOf: [UInt8](repeating: 0xAA, count: 0x1000))   // rodata
         bytes.append(contentsOf: [UInt8](repeating: 0xBB, count: 0x1000))   // data
 
@@ -232,7 +233,7 @@ final class NSORewriterTests: XCTestCase {
 
         let imageEnd = UInt64(fixture.image.count)
         XCTAssertEqual(result.textEnd, 4)
-        XCTAssertEqual(result.keyPageOffset, try NSORewriter.roundUp(imageEnd + 0x2000, 0x1000))
+        XCTAssertEqual(result.keyPageOffset, 0x8000)
         XCTAssertEqual(result.patchOffset, try NSORewriter.roundUp(result.keyPageOffset + 0x4000, 0x1_0000))
         XCTAssertEqual(UInt64(result.patched.count), result.patchOffset)
 
@@ -245,6 +246,19 @@ final class NSORewriterTests: XCTestCase {
         // area is empty because nothing needed a stub.
         for byte in result.patched[Int(result.keyPageOffset)...] {
             XCTAssertEqual(byte, 0)
+        }
+    }
+
+    func testTheKeyPageStartsOnTheFirst16KBPageAfterBSS() throws {
+        let cases: [(bssSize: UInt32, keyPageOffset: UInt64)] = [
+            (0, 0x4000), (0x1000, 0x4000), (0x1001, 0x8000)
+        ]
+        for entry in cases {
+            let fixture = module(text: [Self.nop], bss: entry.bssSize)
+            XCTAssertEqual(fixture.image.count, 0x3000)
+            let result = try NSORewriter.rewrite(module: fixture, name: "main")
+            XCTAssertEqual(result.keyPageOffset, entry.keyPageOffset)
+            XCTAssertTrue(result.fixups.contains("# KEY_PAGE_OFF\t0x\(String(entry.keyPageOffset, radix: 16))\n"))
         }
     }
 

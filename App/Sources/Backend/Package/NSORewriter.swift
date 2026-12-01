@@ -78,7 +78,7 @@ enum NSORewriter {
 
     /// The page the host's key table lives in, and the alignment every piece needs.
     static let keyPageSize: UInt64 = 0x4000
-    static let pageAlignment: UInt64 = 0x1000
+    static let pageAlignment: UInt64 = keyPageSize
     static let patchAlignment: UInt64 = 0x1_0000
 
     // MARK: - What was found
