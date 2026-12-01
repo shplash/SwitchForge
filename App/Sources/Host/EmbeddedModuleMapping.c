@@ -31,12 +31,12 @@ const char *sf_embedded_module_map(uint32_t ordinal, const SFModuleLayoutMetadat
     if (vm_allocate(mach_task_self(), &base, layout.vm_size, VM_FLAGS_ANYWHERE) != KERN_SUCCESS)
         return "Could not allocate a guest module range.";
     SFIndexedModule m = layout.stored;
-    vm_address_t ro = base + metadata->ro_offset;
+    vm_address_t ro = base + layout.metadata.ro_offset;
     error = "Could not establish guest module memory protections.";
     if (vm_protect(mach_task_self(), base, layout.vm_size, TRUE, VM_PROT_READ | VM_PROT_WRITE) != KERN_SUCCESS)
         goto failed;
-    memcpy((void *)ro, section + m.data.offset, m.data.length);
-    if (vm_protect(mach_task_self(), ro, metadata->data_offset - metadata->ro_offset,
+    memcpy((void *)ro, section + m.data.offset, layout.metadata.initialized_end - layout.metadata.ro_offset);
+    if (vm_protect(mach_task_self(), ro, layout.metadata.data_offset - layout.metadata.ro_offset,
                    TRUE, VM_PROT_READ) != KERN_SUCCESS) goto failed;
     error = "Could not remap the signed guest code pages.";
     if (!remap_code(base, section + m.text.offset, m.text.length) ||

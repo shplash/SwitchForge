@@ -12,7 +12,7 @@ func fixturePlan() throws -> EmbedPlanner.Plan {
     put(0x100, at: 4, width: 4, in: &image)
     image.replaceSubrange(0x100..<0x104, with: "MOD0".utf8)
     put(0x4100 - 0x100, at: 0x104, width: 4, in: &image)
-    put(0xc000 - 0x100, at: 0x108, width: 4, in: &image)
+    put(0xb004 - 0x100, at: 0x108, width: 4, in: &image)
     put(0x10000 - 0x100, at: 0x10c, width: 4, in: &image)
     let dynamic: [(UInt64, UInt64)] = [(5, 0x4218), (6, 0x4200), (7, 0x4300), (8, 48),
                                        (9, 24), (10, 1), (11, 24), (0, 0)]
@@ -27,7 +27,7 @@ func fixturePlan() throws -> EmbedPlanner.Plan {
     put(1027, at: 0x4320, width: 8, in: &image)
     put(0x14000, at: 0x4328, width: 8, in: &image)
     image[0x8020] = 0x5a
-    image[0xbfff] = 0xa5
+    image[0xb003] = 0xa5
     put(0xd65f03c0, at: 0x14000, width: 4, in: &image)
     put(0xd65f03c0, at: 0x18000, width: 4, in: &image)
     let fixups = "# BUILD_ID\t0102030405060708090a0b0c0d0e0f10\n# TEXT_END\t0x1000\n# PATCH_OFF\t0x14000\n"

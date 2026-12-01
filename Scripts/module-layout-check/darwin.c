@@ -71,8 +71,9 @@ int main(int argc, char **argv) {
     require(*(const uint32_t *)m.base == UINT32_C(0xd65f03c0), "text matches fixture");
     require(*(const uint32_t *)(m.base + 0x14000) == UINT32_C(0xd65f03c0), "patch starts at guest offset");
     require(*(const uint32_t *)(m.base + 0x18000) == UINT32_C(0xd65f03c0), "last patch page bytes");
-    require(m.base[0x8020] == 0x5a && m.base[0xbfff] == 0xa5, "initialized data matches fixture");
+    require(m.base[0x8020] == 0x5a && m.base[0xb003] == 0xa5, "initialized data matches fixture");
     static const uint8_t zero_page[0x4000];
+    require(!memcmp(m.base + 0xb004, zero_page, 0xffc), "BSS starts at the unaligned end of initialized data");
     require(!memcmp(m.base + 0xc000, zero_page, sizeof zero_page), "BSS is initially all zero");
     require(*(const uint64_t *)(m.base + 0x8000) == 0, "relocation slot initially zero");
 

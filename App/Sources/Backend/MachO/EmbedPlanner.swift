@@ -48,6 +48,7 @@ enum EmbedPlanner {
         case imageLargerThanFile(String, UInt64, UInt64)
         case unreadable(String, String)
         case invalidEmbedding(String)
+        case patchOutsideStoredImage(String, UInt64, UInt64)
 
         var errorDescription: String? {
             switch self {
@@ -77,6 +78,9 @@ enum EmbedPlanner {
                 return "\(path) could not be read: \(why)"
             case .invalidEmbedding(let name):
                 return "The module index cannot represent the name or layout of \(name)."
+            case .patchOutsideStoredImage(let name, let patch, let size):
+                return "\(name) starts its guest patch at \(patch), beyond its \(size)-byte stored image. "
+                    + "The v1 module index cannot describe this layout without inflating the executable patch."
             }
         }
     }
@@ -243,8 +247,8 @@ enum EmbedPlanner {
     ///
     /// Offsets in the manifest are positions in the section, so the manifest is written at
     /// byte 0 and a module may start no earlier than `ModuleManifest.manifestRegion`. Each
-    /// module's image begins on a 16 KB page because that is what the manifest demands of
-    /// `imageBase` and what mapping its pieces wants.
+    /// module's image begins on a 16 KB page. Before a nonempty patch, the stored data is
+    /// padded to the next page so the patch can be mapped without mapping initialized data.
     ///
     /// A tail of zeros is not carried: `__dmcode` is a zero-filled reservation, so the
     /// section already holds those bytes. The manifest still describes them, which is why a
@@ -266,6 +270,15 @@ enum EmbedPlanner {
                   UInt64(module.pieces[1].bytes.count) <= module.patchOffset - textLength else {
                 throw Failure.invalidEmbedding(name)
             }
+            let dataLength = UInt64(module.pieces[1].bytes.count)
+            let patchLength = UInt64(module.pieces[2].bytes.count)
+            guard patchLength % page == 0 else { throw Failure.invalidEmbedding(name) }
+            let storedDataLength = patchLength == 0 ? dataLength : try MachOWriter.roundUp(dataLength, page)
+            let (storedSize, overflow) = (textLength + storedDataLength).addingReportingOverflow(patchLength)
+            guard !overflow, storedSize <= UInt64(Int.max) else { throw Failure.invalidEmbedding(name) }
+            if patchLength > 0 && module.patchOffset > storedSize {
+                throw Failure.patchOutsideStoredImage(name, module.patchOffset, storedSize)
+            }
             let base = try MachOWriter.roundUp(
                 ModuleManifest.manifestRegion + UInt64(body.count),
                 ModuleManifest.pageAlignment
@@ -273,17 +286,21 @@ enum EmbedPlanner {
             while ModuleManifest.manifestRegion + UInt64(body.count) < base { body.append(0) }
             var pieces: [ModuleManifest.Piece] = []
             var offset = base
-            for piece in module.pieces {
+            for (index, piece) in module.pieces.enumerated() {
+                let length = index == 1 ? storedDataLength : UInt64(piece.bytes.count)
                 pieces.append(ModuleManifest.Piece(
                     section: piece.section,
                     offset: offset,
-                    length: UInt64(piece.bytes.count),
+                    length: length,
                     executable: piece.executable
                 ))
                 body.append(contentsOf: piece.bytes)
-                offset += UInt64(piece.bytes.count)
+                if index == 1 && storedDataLength > dataLength {
+                    body.append(contentsOf: repeatElement(0, count: Int(storedDataLength - dataLength)))
+                }
+                offset += length
             }
-            var imageSize = offset - base
+            var imageSize = storedSize
             if module.patchOffset > imageSize, let last = pieces.indices.last {
                 let pad = module.patchOffset - imageSize
                 pieces[last].length += pad
@@ -291,7 +308,7 @@ enum EmbedPlanner {
                 imageSize += pad
             }
             modules.append(ModuleManifest.Module(
-                name: module.name,
+                name: name,
                 buildID: module.buildID,
                 imageBase: base,
                 imageSize: imageSize,
