@@ -50,10 +50,9 @@ static void check_versions(void) {
     legacy[25] = 0;
     require(sf_module_index_read(legacy, sizeof legacy, &index) != NULL, "v1 still refuses a patch beyond stored bytes");
     memset(legacy + 96, 0, 8);
-    legacy[97] = 0x40;
     legacy[98] = 1;
     require(!sf_module_index_read(legacy, sizeof legacy, &index) && index.version == 1 &&
-            index.modules[0].patch_offset == 0x14000 && index.modules[0].patch.length == 0x4000 &&
+            index.modules[0].patch_offset == 0x10000 && index.modules[0].patch.length == 0x4000 &&
             !index.modules[0].vm_size && !index.modules[0].initialized_size && !index.modules[0].bss_size,
             "valid v1 preserves legacy fields without inventing VM extents");
 }
