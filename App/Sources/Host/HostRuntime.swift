@@ -17,14 +17,26 @@ struct HostRuntimeView: UIViewControllerRepresentable {
 /// that publishes nothing leaves the reason for the player rather than a dead screen.
 enum HostRuntime {
     private static var booted = false
+    private static var indexMessage: String?
 
     static func prepare() -> Bool {
         if booted { return true }
+        var moduleCount: UInt32 = 0
+        if let error = sf_loaded_module_index(&moduleCount) {
+            indexMessage = String(cString: error)
+            return false
+        }
+        if moduleCount != 0 {
+            indexMessage = "The executable contains \(moduleCount) indexed game module(s), but this build cannot map them for play."
+            return false
+        }
+        indexMessage = nil
         booted = dm_ios_main() != 0
         return booted
     }
 
     static var gameFilesMessage: String? {
+        if let indexMessage { return indexMessage }
         guard booted == false, let text = front_ios_boot_message() else { return nil }
         return String(cString: text)
     }
