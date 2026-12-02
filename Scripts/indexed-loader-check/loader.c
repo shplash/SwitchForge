@@ -232,12 +232,12 @@ int main(int argc, char **argv) {
     fprintf(stderr, "anonymous RW memcpy rtld source=[%p,%p) target=[%p,%p) bytes=0x4000 equality=PASS\n",
             empty_source->pieces[1].bytes, empty_source->pieces[1].bytes + 0x4000,
             empty_m->base + 0x4000, empty_m->base + 0x8000);
-    assert(!memcmp(m->base + 0x4000, source->pieces[1].bytes, 0x4100));
-    assert(read64(m->base + 0x8100) == relative);
-    assert(!memcmp(m->base + 0x8108, source->pieces[1].bytes + 0x4108, 0x8000 - 0x4108));
+    assert(!memcmp(m->base + 0x4000, source->pieces[1].bytes, 0x4000));
+    assert(read64(m->base + 0x8000) == relative);
+    assert(!memcmp(m->base + 0x8008, source->pieces[1].bytes + 0x4008, 0x8000 - 0x4008));
     fprintf(stderr, "anonymous RW memcpy main source=[%p,%p) target=[%p,%p) bytes=0x8000 equality=PASS relocated_slot=[%p,%p) relocated_value=%#llx\n",
             source->pieces[1].bytes, source->pieces[1].bytes + 0x8000,
-            m->base + 0x4000, m->base + 0xc000, m->base + 0x8100, m->base + 0x8108,
+            m->base + 0x4000, m->base + 0xc000, m->base + 0x8000, m->base + 0x8008,
             (unsigned long long)relative);
     private_mapping("anonymous RW memcpy rtld/W", empty_m->base + 0x4000, 0x4000);
     private_mapping("anonymous RW memcpy main/W", m->base + 0x4000, 0x8000);
