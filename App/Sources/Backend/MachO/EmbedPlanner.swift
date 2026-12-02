@@ -433,6 +433,7 @@ enum EmbedPlanner {
         var gates: [Gate] = []
         var names = Set<String>()
         var offset = try MachOWriter.roundUp(ModuleManifest.manifestRegion, page)
+        body.append(contentsOf: repeatElement(0, count: Int(offset - ModuleManifest.manifestRegion)))
         for module in plan.modules {
             guard let layout = module.layout, names.insert(module.name).inserted,
                   module.patchOffset > 0, module.patchOffset % page == 0 else {

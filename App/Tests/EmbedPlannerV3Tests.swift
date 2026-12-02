@@ -141,8 +141,6 @@ final class EmbedPlannerV3Tests: XCTestCase {
 
     func testASecondModuleStartsWhereItsRecordSays() throws {
         var first = Self.patched()
-        // A 0x1000-byte initialized image: module 0 then ends at 0xd000, so module 1 can only
-        // start where the page rounding puts it, and the body has to be padded to match.
         Self.store32(&first, 0x1008, 0x4000)
         Self.store32(&first, 0x100c, 0x7000)
         let main = try EmbedPlanner.plan(fixups: Self.fixups(), patched: first, name: "main",
@@ -151,9 +149,16 @@ final class EmbedPlannerV3Tests: XCTestCase {
         let embedded = try EmbedPlanner.embed(for: EmbedPlanner.Plan(modules: [main, sdk]))
         XCTAssertEqual(embedded.version, 3)
         let table = 64 + 2 * 144
+        XCTAssertTrue(embedded.payload[0x1000..<0x4000].allSatisfy { $0 == 0 },
+                      "the alignment gap after the index stays zero-filled")
+        XCTAssertEqual(u64(embedded.payload, table + 16), 0x4000,
+                       "the first module's text piece begins after the index reservation")
+        XCTAssertEqual(Array(embedded.payload[0x4000..<0x8000]), Array(first[0..<0x4000]),
+                       "the first module's text bytes are where its record says they are")
         XCTAssertEqual(u64(embedded.payload, table + 3 * 40 + 16), 0x10000,
                        "the second module's text piece is on the next page")
-        XCTAssertEqual(embedded.payload[0x10000], 0x1f,
+        XCTAssertEqual(Array(embedded.payload[0x10000..<0x14000]),
+                       Array(Self.patched()[0..<0x4000]),
                        "the second module's bytes are where its record says they are")
     }
 
