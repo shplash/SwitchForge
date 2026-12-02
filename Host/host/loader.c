@@ -845,6 +845,10 @@ static void map_image(module_t *m, const char *dir) {
     if (z0 + zw != (front ? m->file_image_len : (uint64_t)m->patch_off) || (z0 & 0x3FFF) || (zw & 0x3FFF) || (z1 & 0x3FFF) || ((uintptr_t)x0 & 0x3FFF) || ((uintptr_t)w & 0x3FFF) || ((uintptr_t)x1 & 0x3FFF))
         die("%s embedded section layout mismatch (x0 %#lx w %#lx x1 %#lx, PATCH_OFF %#llx)", m->name, z0, zw, z1, (unsigned long long)m->patch_off);
     m->size = front ? m->image_size : m->patch_off + z1;
+    // The key page is written where the module is mapped: bound it before any address
+    // space is reserved or any piece remapped, so a record the parser accepted with a
+    // larger image size cannot reach install_key_page() with a page outside the mapping.
+    if (m->key_page_off + m->key_page_size > m->size) die("%s: key page outside the mapped module", m->name);
     uint64_t pre = front ? (uint64_t)-m->patch_off : 0;
     if (front) m->patch_len = z1;
     vm_address_t base = 0; uint8_t *slot = jit_slot(m, m->size, pre);
@@ -873,6 +877,10 @@ static void map_index_image(module_t *m, const dm_source_module *s) {
         (z2 && ((z2 & 0x3FFF) || ((uintptr_t)x2 & 0x3FFF))))
         die("%s packed piece layout mismatch (x0 %#lx w %#lx x1 %#lx x2 %#lx, PATCH_OFF %#llx)", m->name, z0, zw, z1, z2, (unsigned long long)m->patch_off);
     m->size = front ? m->image_size : m->patch_off + z1;
+    // The key page is written where the module is mapped: bound it before any address
+    // space is reserved or any piece remapped, so a record the parser accepted with a
+    // larger image size cannot reach install_key_page() with a page outside the mapping.
+    if (m->key_page_off + m->key_page_size > m->size) die("%s: key page outside the mapped module", m->name);
     uint64_t pre = front ? (uint64_t)-m->patch_off : 0;
     if (front) m->patch_len = z1;
     vm_address_t base = 0; uint8_t *slot = jit_slot(m, m->size, pre);
