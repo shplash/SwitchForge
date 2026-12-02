@@ -1406,7 +1406,12 @@ struct BuildPipeline {
         return note
     }
 
-    static func linkStage(context: Context, report: Reporter) async -> StageOutcome {
+    /// The converter's link stage: same stage, with the NxNative artifacts as its input.
+    static func linkConverterStage(context: Context, report: Reporter) async -> StageOutcome {
+        await linkStage(context: context, report: report)
+    }
+
+    private static func linkStage(context: Context, report: Reporter) async -> StageOutcome {
         let buildFolder = context.layout.builds
             .appendingPathComponent(context.jobID.uuidString, isDirectory: true)
         let output = buildFolder.appendingPathComponent("linked", isDirectory: true)

@@ -34,7 +34,7 @@ extension BuildPipeline {
             // module it cannot describe (a front patch, no MOD0 extent, a gate row the
             // loader would refuse) makes the stage skip with its reason rather than embed
             // a record the loader would reject.
-            return await linkStage(context: context, report: report)
+            return await linkConverterStage(context: context, report: report)
         default:
             return await run(stage: stage, context: context, report: report)
         }
