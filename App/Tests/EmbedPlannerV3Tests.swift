@@ -139,6 +139,24 @@ final class EmbedPlannerV3Tests: XCTestCase {
         XCTAssertEqual(embedded.gates.count, 0, "and writes no gate table")
     }
 
+    func testASecondModuleStartsWhereItsRecordSays() throws {
+        var first = Self.patched()
+        // A 0x1000-byte initialized image: module 0 then ends at 0xd000, so module 1 can only
+        // start where the page rounding puts it, and the body has to be padded to match.
+        Self.store32(&first, 0x1008, 0x4000)
+        Self.store32(&first, 0x100c, 0x7000)
+        let main = try EmbedPlanner.plan(fixups: Self.fixups(), patched: first, name: "main",
+                                         gates: "0x10020\tsvc\t64\t0x100\n")
+        let sdk = try EmbedPlanner.plan(fixups: Self.fixups(), patched: Self.patched(), name: "sdk")
+        let embedded = try EmbedPlanner.embed(for: EmbedPlanner.Plan(modules: [main, sdk]))
+        XCTAssertEqual(embedded.version, 3)
+        let table = 64 + 2 * 144
+        XCTAssertEqual(u64(embedded.payload, table + 3 * 40 + 16), 0xe000,
+                       "the second module's text piece is on the next page")
+        XCTAssertEqual(embedded.payload[0xe000], 0x1f,
+                       "the second module's bytes are where its record says they are")
+    }
+
     func testAGateTheLoaderWouldRefuseIsNotProduced() {
         for row in ["0x10020\tcntpct\t29\t0x100", "0x10020\tsvc\t0x10000\t0x100",
                     "0x10010\tsvc\t64\t0x100", "0x10020\tsvc\t64\t0x2000"] {

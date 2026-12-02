@@ -67,8 +67,10 @@ const char *sf_loaded_module_index_summary(uint32_t *version, uint32_t *modules,
         error = sf_gate_table_read(gatesSection, gateLength, &gateCount);
         if (error) return error;
         if (gateCount != index.gate_count) return "The gate table does not match the module index.";
-    } else if (gatesSection && !sf_gate_table_read(gatesSection, gateLength, &gateCount) && gateCount) {
-        return "The gate table holds records the module index does not describe.";
+    } else if (gatesSection) {
+        error = sf_gate_table_read(gatesSection, gateLength, &gateCount);
+        if (error) return error;
+        if (gateCount) return "The gate table holds records the module index does not describe.";
     }
     *version = 3;
     *modules = index.count;

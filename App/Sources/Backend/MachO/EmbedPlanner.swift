@@ -463,7 +463,15 @@ enum EmbedPlanner {
             guard !prefixOverflow, !spanOverflow, !endOverflow else {
                 throw Failure.invalidEmbedding(module.name)
             }
-            offset = try MachOWriter.roundUp(end, page)
+            let next = try MachOWriter.roundUp(end, page)
+            guard next >= ModuleManifest.manifestRegion,
+                  next - ModuleManifest.manifestRegion >= UInt64(body.count) else {
+                throw Failure.invalidEmbedding(module.name)
+            }
+            body.append(contentsOf: repeatElement(
+                0, count: Int(next - ModuleManifest.manifestRegion) - body.count
+            ))
+            offset = next
         }
 
         let header = try encodeV3(modules: modules, layouts: layouts, gates: gates)
