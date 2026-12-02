@@ -150,6 +150,18 @@ enum EmbedPlanner {
         return value
     }
 
+    private static func decimal(
+        _ fields: [String: String], _ field: String, _ name: String
+    ) throws -> UInt64 {
+        guard let raw = fields[field] else { throw Failure.missingField(name, field) }
+        let hexadecimal = raw.hasPrefix("0x") || raw.hasPrefix("0X")
+        let digits = hexadecimal ? String(raw.dropFirst(2)) : raw
+        guard let value = UInt64(digits, radix: hexadecimal ? 16 : 10) else {
+            throw Failure.badValue(name, field, raw)
+        }
+        return value
+    }
+
     private static func guestExtent(
         in bytes: [UInt8], textLength: UInt64, patchOffset: UInt64, name: String
     ) throws -> GuestExtent? {
@@ -610,7 +622,9 @@ enum EmbedPlanner {
         let data = try number(fields, "DATA_OFF", name)
         var indices: [UInt32] = []
         for slot in ["K18", "KTLS", "KTLR", "KGATE"] {
-            let value = try number(fields, "KEY_\(slot)_IDX", name)
+            // The fixups table states these in decimal after a literal tab, as `loader.c`
+            // reads them; every offset beside them is hexadecimal.
+            let value = try decimal(fields, "KEY_\(slot)_IDX", name)
             guard value < 0x800, !indices.contains(UInt32(value)) else {
                 throw Failure.unsupportedProducerLayout(name, "the \(slot) thread-slot index")
             }
