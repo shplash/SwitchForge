@@ -32,6 +32,7 @@ static size_t module_name_length(const uint8_t *field) {
 }
 
 const char *sf_module_index_v3_read(const uint8_t *section, size_t length, SFModuleIndexV3 *result) {
+    if (!result) return "The embedded module index reader was given no result.";
     *result = (SFModuleIndexV3){0};
     if (!section || length < SF_MODULE_V3_REGION_BYTES)
         return "The embedded module index is truncated.";
@@ -47,7 +48,8 @@ const char *sf_module_index_v3_read(const uint8_t *section, size_t length, SFMod
     uint64_t count = read_le(section + 16, 4);
     uint64_t piece_count = read_le(section + 20, 4);
     uint64_t index_bytes = read_le(section + 24, 4);
-    if (!count || count > SF_MODULE_V3_CAPACITY || piece_count < count * 3 || piece_count > 48)
+    if (!count || count > SF_MODULE_V3_CAPACITY || piece_count < count * 3 ||
+        piece_count > SF_MODULE_V3_PIECE_CAPACITY)
         return "The embedded module index has an invalid record count.";
     uint64_t expected_index = SF_MODULE_V3_HEADER_BYTES +
                               count * SF_MODULE_V3_MODULE_BYTES +
@@ -57,7 +59,7 @@ const char *sf_module_index_v3_read(const uint8_t *section, size_t length, SFMod
 
     SFModuleIndexV3 parsed = {0};
     uint64_t expected_piece = 0, expected_gate = 0, total_gates = 0;
-    uint64_t ranges[48][2];
+    uint64_t ranges[SF_MODULE_V3_PIECE_CAPACITY][2];
     size_t range_count = 0;
 
     for (uint32_t i = 0; i < count; i++) {
@@ -87,7 +89,8 @@ const char *sf_module_index_v3_read(const uint8_t *section, size_t length, SFMod
         m->text_end = read_le(record + 104, 8);
         m->ro_offset = read_le(record + 112, 8);
         m->data_offset = read_le(record + 120, 8);
-        for (unsigned k = 0; k < 4; k++) m->key_indices[k] = read_le(record + 128 + k * 4, 4);
+        for (unsigned k = 0; k < 4; k++)
+            m->key_indices[k] = (uint32_t)read_le(record + 128 + k * 4, 4);
 
         if (m->first_piece != expected_piece || m->first_gate != expected_gate ||
             m->piece_count < 3 || m->piece_count > 4 || m->flags || m->reserved_u32)
@@ -142,6 +145,7 @@ const char *sf_module_index_v3_read(const uint8_t *section, size_t length, SFMod
             return "An embedded module has inconsistent stored bytes.";
         if (m->patch_delta > 0) {
             if (m->back_len || m->back_off ||
+                (uint64_t)m->patch_delta > UINT64_MAX - pieces[2].length ||
                 (uint64_t)m->patch_delta != pieces[2].offset - pieces[0].offset ||
                 pieces[2].offset != pieces[1].offset + pieces[1].length ||
                 m->image_size < (uint64_t)m->patch_delta + pieces[2].length)

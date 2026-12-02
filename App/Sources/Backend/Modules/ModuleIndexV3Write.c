@@ -2,12 +2,12 @@
 
 #include <string.h>
 
-static void put32(uint8_t *bytes, size_t at, uint32_t value) {
-    for (unsigned i = 0; i < 4; i++) bytes[at + i] = (uint8_t)(value >> (i * 8));
+static void put32(uint8_t *bytes, uint32_t value) {
+    for (unsigned i = 0; i < 4; i++) bytes[i] = (uint8_t)(value >> (i * 8));
 }
 
-static void put64(uint8_t *bytes, size_t at, uint64_t value) {
-    for (unsigned i = 0; i < 8; i++) bytes[at + i] = (uint8_t)(value >> (i * 8));
+static void put64(uint8_t *bytes, uint64_t value) {
+    for (unsigned i = 0; i < 8; i++) bytes[i] = (uint8_t)(value >> (i * 8));
 }
 
 const char *sf_module_index_v3_write(uint8_t *section, size_t capacity,
@@ -15,21 +15,18 @@ const char *sf_module_index_v3_write(uint8_t *section, size_t capacity,
                                      const SFModuleV3Piece *pieces, uint32_t piece_count) {
     if (!section || !modules || !pieces)
         return "The module index writer was given no section, modules or pieces.";
+    if (capacity < SF_MODULE_V3_REGION_BYTES)
+        return "The module index reservation is truncated.";
     if (!module_count || module_count > SF_MODULE_V3_CAPACITY)
         return "The module index has an invalid record count.";
+    if (piece_count < module_count * 3 || piece_count > SF_MODULE_V3_PIECE_CAPACITY)
+        return "The module index has an invalid piece count.";
 
     uint64_t index_bytes = SF_MODULE_V3_HEADER_BYTES +
                            (uint64_t)module_count * SF_MODULE_V3_MODULE_BYTES +
                            (uint64_t)piece_count * SF_MODULE_V3_PIECE_BYTES;
     if (index_bytes > SF_MODULE_V3_REGION_BYTES || index_bytes > capacity)
         return "The module index does not fit the reservation.";
-
-    for (uint32_t i = 0; i < module_count; i++) {
-        for (unsigned k = 0; k < 4; k++) {
-            if (modules[i].key_indices[k] > UINT32_MAX)
-                return "An embedded module has an invalid thread-slot index.";
-        }
-    }
 
     memset(section, 0, (size_t)index_bytes);
     memcpy(section, "DMMODIDX", 8);
@@ -73,7 +70,7 @@ const char *sf_module_index_v3_write(uint8_t *section, size_t capacity,
         memcpy(record + 4, piece->name, sizeof piece->name);
         put64(record + 16, piece->offset);
         put64(record + 24, piece->length);
-        put64(record + 32, 0);
+        put64(record + 32, piece->reserved);
     }
 
     SFModuleIndexV3 parsed;

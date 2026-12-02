@@ -5,6 +5,7 @@
 #include <stdint.h>
 
 #define SF_MODULE_V3_CAPACITY 14
+#define SF_MODULE_V3_PIECE_CAPACITY 48
 #define SF_MODULE_V3_HEADER_BYTES 64
 #define SF_MODULE_V3_MODULE_BYTES 144
 #define SF_MODULE_V3_PIECE_BYTES 40
@@ -15,6 +16,7 @@ typedef struct {
     uint8_t name[12];
     uint64_t offset;
     uint64_t length;
+    uint64_t reserved;
 } SFModuleV3Piece;
 
 typedef struct {
@@ -35,8 +37,11 @@ typedef struct {
     uint64_t text_end;
     uint64_t ro_offset;
     uint64_t data_offset;
-    uint64_t key_indices[4];
+    uint32_t key_indices[4];
 } SFModuleV3;
+
+_Static_assert(sizeof(SFModuleV3Piece) == SF_MODULE_V3_PIECE_BYTES, "piece record size");
+_Static_assert(sizeof(SFModuleV3) == SF_MODULE_V3_MODULE_BYTES, "module record size");
 
 typedef struct {
     uint32_t count;

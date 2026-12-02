@@ -13,12 +13,12 @@ static void require(int ok, const char *why) {
     checks++;
 }
 
-static void put32(uint8_t *bytes, size_t at, uint32_t value) {
-    for (unsigned i = 0; i < 4; i++) bytes[at + i] = (uint8_t)(value >> (i * 8));
+static void put32(uint8_t *bytes, uint32_t value) {
+    for (unsigned i = 0; i < 4; i++) bytes[i] = (uint8_t)(value >> (i * 8));
 }
 
-static void put64(uint8_t *bytes, size_t at, uint64_t value) {
-    for (unsigned i = 0; i < 8; i++) bytes[at + i] = (uint8_t)(value >> (i * 8));
+static void put64(uint8_t *bytes, uint64_t value) {
+    for (unsigned i = 0; i < 8; i++) bytes[i] = (uint8_t)(value >> (i * 8));
 }
 
 static void set_piece(SFModuleV3Piece *piece, uint32_t kind, uint64_t offset, uint64_t length) {
@@ -102,6 +102,100 @@ static uint32_t make_many(SFModuleV3 modules[15], SFModuleV3Piece pieces[45], ui
     return count * 3;
 }
 
+static uint32_t make_max(SFModuleV3 modules[14], SFModuleV3Piece pieces[48]) {
+    memset(modules, 0, 14 * sizeof *modules);
+    memset(pieces, 0, 48 * sizeof *pieces);
+    uint32_t piece = 0;
+    for (uint32_t i = 0; i < 6; i++) {
+        char name[16];
+        snprintf(name, sizeof name, "e%u", i);
+        make_module(&modules[i], name, (uint8_t)(0x20 + i), piece, -0x10000, 1);
+        modules[i].image_size = 0x88000;
+        modules[i].back_off = 0x84000;
+        modules[i].back_len = 0x4000;
+        modules[i].key_page_off = 0x80000;
+        uint64_t base = 0x4000 + (uint64_t)i * 0x10000;
+        set_piece(&pieces[piece], 1, base + 0x4000, 0x4000);
+        set_piece(&pieces[piece + 1], 2, base + 0x8000, 0x4000);
+        set_piece(&pieces[piece + 2], 3, base, 0x4000);
+        set_piece(&pieces[piece + 3], 4, base + 0xc000, 0x4000);
+        piece += 4;
+    }
+    for (uint32_t j = 0; j < 8; j++) {
+        uint32_t i = 6 + j;
+        char name[16];
+        snprintf(name, sizeof name, "e%u", i);
+        make_module(&modules[i], name, (uint8_t)(0x20 + i), piece, 0x8000, 0);
+        uint64_t base = 0x64000 + (uint64_t)j * 0xc000;
+        set_piece(&pieces[piece], 1, base, 0x4000);
+        set_piece(&pieces[piece + 1], 2, base + 0x4000, 0x4000);
+        set_piece(&pieces[piece + 2], 3, base + 0x8000, 0x4000);
+        piece += 3;
+    }
+    return piece;
+}
+
+static void make_manual(uint8_t *section) {
+    memset(section, 0, SF_MODULE_V3_REGION_BYTES);
+    memcpy(section, "DMMODIDX", 8);
+    put32(section + 8, 3);
+    put32(section + 12, SF_MODULE_V3_HEADER_BYTES);
+    put32(section + 16, 2);
+    put32(section + 20, 6);
+    put32(section + 24, 64 + 2 * 144 + 6 * 40);
+    uint8_t *m = section + 64;
+    memcpy(m, "main", 4);
+    for (unsigned i = 0; i < 16; i++) m[16 + i] = (uint8_t)(i + 1);
+    put32(m + 32, 0);
+    put32(m + 36, 3);
+    put64(m + 56, 0x8000);
+    put64(m + 64, 0xc000);
+    put64(m + 72, 0x8000);
+    put64(m + 96, 0x8000);
+    put64(m + 104, 0x1000);
+    put64(m + 112, 0x4000);
+    put64(m + 120, 0x8000);
+    put32(m + 128, 4);
+    put32(m + 132, 7);
+    put32(m + 136, 11);
+    put32(m + 140, 15);
+    m += 144;
+    memcpy(m, "sdk", 3);
+    for (unsigned i = 0; i < 16; i++) m[16 + i] = (uint8_t)(0x40 + i);
+    put32(m + 32, 3);
+    put32(m + 36, 3);
+    put64(m + 56, (uint64_t)-0x1000000);
+    put64(m + 64, 0x12010000);
+    put64(m + 72, 0x8000);
+    put64(m + 96, 0x1200c000);
+    put64(m + 104, 0x1000);
+    put64(m + 112, 0x4000);
+    put64(m + 120, 0x8000);
+    put32(m + 128, 4);
+    put32(m + 132, 7);
+    put32(m + 136, 11);
+    put32(m + 140, 15);
+    uint8_t *p = section + 64 + 2 * 144;
+    put32(p, 1);
+    put64(p + 16, 0x4000);
+    put64(p + 24, 0x4000);
+    put32(p + 40, 2);
+    put64(p + 56, 0x8000);
+    put64(p + 64, 0x4000);
+    put32(p + 80, 3);
+    put64(p + 96, 0xc000);
+    put64(p + 104, 0x4000);
+    put32(p + 120, 1);
+    put64(p + 136, 0x14000);
+    put64(p + 144, 0x4000);
+    put32(p + 160, 2);
+    put64(p + 176, 0x18000);
+    put64(p + 184, 0x4000);
+    put32(p + 200, 3);
+    put64(p + 216, 0x10000);
+    put64(p + 224, 0x4000);
+}
+
 int main(void) {
     static uint8_t section[0x200000];
     SFModuleIndexV3 index;
@@ -136,6 +230,12 @@ int main(void) {
             "back-patch piece count");
     require(index.modules[0].back_off == 0x12010000 && index.modules[0].back_len == 0x4000,
             "back-patch fields not preserved");
+
+    make_manual(section);
+    require(read_section(section, sizeof section, &index), "manual serialized index did not read");
+    require(index.count == 2 && index.piece_count == 6, "manual serialized index counts");
+    require(index.modules[0].patch_delta == 0x8000 &&
+            index.modules[1].patch_delta == -0x1000000, "manual serialized deltas");
 
     write_basic(section, sizeof section, 0x8000, 0);
     put32(section + 8, 2);
@@ -183,8 +283,90 @@ int main(void) {
     require(!read_section(section, sizeof section, &index), "missing back-patch length accepted");
 
     write_basic(section, sizeof section, -0x1000000, 1);
-    put64(section + 64 + 96, UINT64_MAX - 0x1000);
+    put64(section + 64 + 96, UINT64_C(0xFFFFFFFFFFFFC000));
     require(!read_section(section, sizeof section, &index), "overflowing key page accepted");
+
+    write_basic(section, sizeof section, -0x1000000, 1);
+    put64(section + 64 + 80, UINT64_C(0xFFFFFFFFFFFFC000));
+    require(!read_section(section, sizeof section, &index), "overflowing back patch accepted");
+
+    write_basic(section, sizeof section, 0x8000, 0);
+    memset(section + 64 + 16, 0, 16);
+    require(!read_section(section, sizeof section, &index), "zero build ID accepted");
+
+    write_basic(section, sizeof section, 0x8000, 0);
+    section[64] = '/';
+    require(!read_section(section, sizeof section, &index), "invalid module name accepted");
+
+    write_basic(section, sizeof section, 0x8000, 0);
+    put32(section + 64 + 32, 1);
+    require(!read_section(section, sizeof section, &index), "wrong first piece accepted");
+
+    write_basic(section, sizeof section, 0x8000, 0);
+    put32(section + 64 + 36, 2);
+    require(!read_section(section, sizeof section, &index), "two-piece module accepted");
+
+    write_basic(section, sizeof section, 0x8000, 0);
+    put32(section + 64 + 40, 1);
+    require(!read_section(section, sizeof section, &index), "wrong first gate accepted");
+
+    write_basic(section, sizeof section, 0x8000, 0);
+    put32(section + 64 + 44, 8193);
+    require(!read_section(section, sizeof section, &index), "oversized gate count accepted");
+
+    write_basic(section, sizeof section, 0x8000, 0);
+    put32(section + 64 + 48, 1);
+    require(!read_section(section, sizeof section, &index), "nonzero module flags accepted");
+
+    write_basic(section, sizeof section, 0x8000, 0);
+    put32(section + 64 + 52, 1);
+    require(!read_section(section, sizeof section, &index), "nonzero module reserved word accepted");
+
+    write_basic(section, sizeof section, 0x8000, 0);
+    put64(section + 64 + 72, 0x4000);
+    require(!read_section(section, sizeof section, &index), "wrong stored byte count accepted");
+
+    write_basic(section, sizeof section, 0x8000, 0);
+    put64(section + 64 + 104, 0x5000);
+    require(!read_section(section, sizeof section, &index), "text end past stored text accepted");
+
+    write_basic(section, sizeof section, 0x8000, 0);
+    put64(section + 64 + 2 * 144 + 2 * 40 + 16, 0xd000);
+    require(!read_section(section, sizeof section, &index), "trailing patch away from data accepted");
+
+    write_basic(section, sizeof section, 0x8000, 0);
+    put64(section + 64 + 88, 0x4000);
+    require(!read_section(section, sizeof section, &index), "back fields on a trailing patch accepted");
+
+    write_basic(section, sizeof section, 0x8000, 0);
+    put32(section + 24, 0x1001);
+    require(!read_section(section, sizeof section, &index), "index table above reservation accepted");
+
+    write_basic(section, sizeof section, 0x8000, 0);
+    put64(section + 64 + 2 * 144 + 16, 0);
+    require(!read_section(section, sizeof section, &index), "piece inside the header accepted");
+
+    write_basic(section, sizeof section, 0x8000, 0);
+    put64(section + 64 + 2 * 144 + 24, 0);
+    require(!read_section(section, sizeof section, &index), "empty piece accepted");
+
+    SFModuleV3 max_modules[14];
+    SFModuleV3Piece max_pieces[48];
+    uint32_t max_count = make_max(max_modules, max_pieces);
+    error = sf_module_index_v3_write(section, sizeof section, max_modules, 14, max_pieces, max_count);
+    require(!error, error ? error : "14-module/48-piece maximum rejected");
+    require(read_section(section, sizeof section, &index) &&
+            index.count == 14 && index.piece_count == 48, "14-module/48-piece maximum did not read");
+    require(section[24] == 0xA0 && section[25] == 0x0F &&
+            section[26] == 0 && section[27] == 0, "maximum index is not 4000 bytes");
+    put32(section + 20, 49);
+    put32(section + 24, 64 + 14 * 144 + 49 * 40);
+    require(!read_section(section, sizeof section, &index), "14 modules with 49 pieces accepted");
+
+    write_basic(section, sizeof section, 0x8000, 0);
+    require(sf_module_index_v3_read(section, sizeof section, NULL) != NULL, "null result accepted");
+    require(sf_module_index_v3_read(NULL, sizeof section, &index) != NULL && index.count == 0,
+            "null section accepted");
 
     write_basic(section, sizeof section, 0x8000, 0);
     require(!read_section(section, 0x800, &index), "truncated section accepted");
@@ -210,13 +392,17 @@ int main(void) {
     require(error != NULL, "writer accepted a zero patch delta");
 
     small_count = make_basic(modules, pieces, 0x8000, 0);
-    modules[0].key_indices[0] = UINT64_C(0x100000000);
+    modules[0].key_indices[0] = 0x1000;
     error = sf_module_index_v3_write(section, sizeof section, modules, 2, pieces, small_count);
-    require(error != NULL, "writer truncated an oversized key index");
+    require(error != NULL, "writer accepted an out-of-range key index");
 
     small_count = make_basic(modules, pieces, 0x8000, 0);
     error = sf_module_index_v3_write(section, 0x200, modules, 2, pieces, small_count);
     require(error != NULL, "writer accepted a section below the index size");
+
+    small_count = make_basic(modules, pieces, 0x8000, 0);
+    error = sf_module_index_v3_write(section, SF_MODULE_V3_REGION_BYTES, modules, 2, pieces, small_count);
+    require(error != NULL, "writer accepted an index-only 4 KiB buffer");
 
     printf("DMMODIDX v3 codec: %d checks passed\n", checks);
     return 0;

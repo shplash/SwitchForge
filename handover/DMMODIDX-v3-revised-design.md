@@ -120,7 +120,7 @@ Recomputed from the fields above:
 | 14 | 48 | 64 + 2,016 + 1,920 = 4,000 | yes |
 | 15 | 45 | 64 + 2,160 + 1,800 = 4,024 | fits arithmetically but exceeds the 14-module policy |
 
-The cap is `moduleCount <= 14` (the converter's names: `rtld`, `main`, `subsdk0...9`, `sdk`, `NSORewriteArtifacts.swift:7`) and `indexBytes <= 4096`, with `pieceCount <= 48`. The old v1 reader's 21 is unrelated (N5). The document makes no "exactly 4096" claim.
+The cap is `moduleCount <= 14` (the converter's names: `rtld`, `main`, `subsdk0...9`, `sdk`, `NSORewriteArtifacts.swift:7`) and `indexBytes <= 4096`, with `pieceCount <= 48`. The 48-piece limit is deliberate policy, not a byte-capacity result: at 14 modules the reservation alone would fit 50 pieces (4,080 bytes), while 51 pieces reach 4,120 bytes. The extra 96 bytes left by the 48-piece choice are reserved headroom. The old v1 reader's 21 is unrelated (N5). The document makes no "exactly 4096" claim.
 
 ## 3. Packed executable-section layout and gate storage
 
@@ -131,7 +131,8 @@ Pieces are stored contiguously in module order, each 16 KiB aligned. A guest-rel
 ```
 __dmcode:
 0x0000  index (3760 bytes worst case, then zero padding to 0x1000)
-0x1000  module 0 text   (x0)
+0x1000  alignment gap (12 KiB, zero; pieces need 16 KiB alignment)
+0x4000  module 0 text   (x0)
         module 0 data   (__img)
         module 0 patch  (x1)
         module 0 back   (x2, only when present)
