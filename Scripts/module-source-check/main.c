@@ -15,7 +15,7 @@ static void require(int ok, const char *why) {
     checks++;
 }
 
-static void build_index(uint8_t *index, SFModuleV3 modules[2], SFModuleV3Piece pieces[6]) {
+static void build_index(SFModuleV3 modules[2], SFModuleV3Piece pieces[6]) {
     memset(modules, 0, 2 * sizeof *modules);
     memset(pieces, 0, 6 * sizeof *pieces);
 
@@ -86,7 +86,7 @@ int main(void) {
     SFModuleV3 modules[2];
     SFModuleV3Piece pieces[6];
     SFGateRecord gates[3];
-    build_index(index, modules, pieces);
+    build_index(modules, pieces);
     build_gates(gates);
 
     require(!sf_module_index_v3_write(index, sizeof index, modules, 2, pieces, 6),
