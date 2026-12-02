@@ -106,6 +106,7 @@ static inline const char *dm_main_build(void) { for (int i = 0; i < g_nmod; i++)
 extern pthread_key_t g_key18, g_keytls, g_keytlr, g_keygate;
 
 void load_modules(const char *dir, const char **names, int n);
+int dm_index_open(void);   // the signed v3 index source in __TEXT,__dmcode (loader.c); 1 when it supplies the modules
 const char *dm_module_dir(void);   // the folder load_modules read the modules and the rewriter's tables from (the cheat engine reads main.changed.tsv there)
 void run_module_inits(void);
 module_t *nro_find(const uint8_t sha256[32]);   // the mapped NRO with this hash (loader.c)

@@ -48,7 +48,9 @@ done
 python3 Host/games/game.py header 0100CD801CE5E000 "$work/game_profile.h"
 xcrun --sdk macosx clang -std=gnu11 -O2 -Wl,-dead_strip -I "$work" \
   -Wl,-segprot,__DMmainW,rw,rw -Wl,-segprot,__DMsdkW,rw,rw \
-  "$check/loader.c" "$work/pieces.S" -o "$work/loader"
+  "$check/loader.c" App/Sources/Backend/Modules/ModuleIndexV3.c \
+  App/Sources/Backend/Modules/ModuleGateTable.c Host/host/module_source.c \
+  "$work/pieces.S" -o "$work/loader"
 xcrun codesign --force --sign - --timestamp=none "$work/loader"
 xcrun codesign --verify --strict --verbose "$work/loader"
 xcrun otool -l "$work/loader" > "$work/load-commands"

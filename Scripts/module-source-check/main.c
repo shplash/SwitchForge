@@ -1,0 +1,196 @@
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "../../App/Sources/Backend/Modules/ModuleIndexV3Write.h"
+#include "../../Host/host/module_source.h"
+
+static int checks;
+
+static void require(int ok, const char *why) {
+    if (!ok) {
+        fprintf(stderr, "FAIL: %s\n", why);
+        exit(1);
+    }
+    checks++;
+}
+
+static void build_index(uint8_t *index, SFModuleV3 modules[2], SFModuleV3Piece pieces[6]) {
+    memset(modules, 0, 2 * sizeof *modules);
+    memset(pieces, 0, 6 * sizeof *pieces);
+
+    strcpy(modules[0].name, "main");
+    for (unsigned i = 0; i < 16; i++) modules[0].build_id[i] = (uint8_t)(i + 1);
+    modules[0].first_piece = 0;
+    modules[0].piece_count = 3;
+    modules[0].first_gate = 0;
+    modules[0].gate_count = 2;
+    modules[0].patch_delta = 0x8000;
+    modules[0].image_size = 0x14000;
+    modules[0].file_image_len = 0x8000;
+    modules[0].key_page_off = 0x10000;
+    modules[0].text_end = 0x1000;
+    modules[0].ro_offset = 0x4000;
+    modules[0].data_offset = 0x8000;
+    modules[0].key_indices[0] = 4;
+    modules[0].key_indices[1] = 7;
+    modules[0].key_indices[2] = 11;
+    modules[0].key_indices[3] = 15;
+
+    strcpy(modules[1].name, "sdk");
+    for (unsigned i = 0; i < 16; i++) modules[1].build_id[i] = (uint8_t)(0x40 + i);
+    modules[1].first_piece = 3;
+    modules[1].piece_count = 3;
+    modules[1].first_gate = 2;
+    modules[1].gate_count = 1;
+    modules[1].patch_delta = -0x1000000;
+    modules[1].image_size = 0x12010000;
+    modules[1].file_image_len = 0xc000;
+    modules[1].key_page_off = 0x1200c000;
+    modules[1].text_end = 0x1000;
+    modules[1].ro_offset = 0x4000;
+    modules[1].data_offset = 0x8000;
+    modules[1].key_indices[0] = 4;
+    modules[1].key_indices[1] = 7;
+    modules[1].key_indices[2] = 11;
+    modules[1].key_indices[3] = 15;
+
+    pieces[0].kind = 1; pieces[0].offset = 0x4000; pieces[0].length = 0x4000;
+    pieces[1].kind = 2; pieces[1].offset = 0x8000; pieces[1].length = 0x4000;
+    pieces[2].kind = 3; pieces[2].offset = 0xc000; pieces[2].length = 0x4000;
+    pieces[3].kind = 1; pieces[3].offset = 0x14000; pieces[3].length = 0x4000;
+    pieces[4].kind = 2; pieces[4].offset = 0x18000; pieces[4].length = 0x8000;
+    pieces[5].kind = 3; pieces[5].offset = 0x10000; pieces[5].length = 0x4000;
+}
+
+static void build_gates(SFGateRecord gates[3]) {
+    memset(gates, 0, 3 * sizeof *gates);
+    gates[0].ret_offset = 0x8020;
+    gates[0].orig_offset = 0x100;
+    gates[0].kind = SF_GATE_SVC;
+    gates[0].argument = 64;
+    gates[1].ret_offset = 0x8040;
+    gates[1].orig_offset = 0x104;
+    gates[1].kind = SF_GATE_CNTPCT;
+    gates[1].argument = 20;
+    gates[2].ret_offset = -0xffffe0;
+    gates[2].orig_offset = 0x108;
+    gates[2].kind = SF_GATE_CNTVCT;
+    gates[2].argument = 18;
+}
+
+int main(void) {
+    static uint8_t index[SF_MODULE_V3_REGION_BYTES];
+    static uint8_t code[0x20000];
+    static uint8_t gate_bytes[SF_GATE_REGION_BYTES];
+    SFModuleV3 modules[2];
+    SFModuleV3Piece pieces[6];
+    SFGateRecord gates[3];
+    build_index(index, modules, pieces);
+    build_gates(gates);
+
+    require(!sf_module_index_v3_write(index, sizeof index, modules, 2, pieces, 6),
+            "the two-module index was not written");
+    require(!sf_gate_table_write(gate_bytes, sizeof gate_bytes, gates, 3),
+            "the three-gate table was not written");
+
+    const char *error = dm_module_source_open(index, sizeof index, code, sizeof code, gate_bytes, sizeof gate_bytes);
+    require(!error, error ? error : "the module source did not open");
+    require(dm_module_source_active(), "the module source is not active");
+    require(dm_module_source_count() == 2, "the module source count");
+
+    const dm_source_module *main_module = dm_module_source_module(0);
+    const dm_source_module *sdk = dm_module_source_module(1);
+    require(main_module && sdk, "the module source did not keep both modules");
+    require(!strcmp(main_module->name, "main") && !strcmp(sdk->name, "sdk"), "the module names");
+    require(!strcmp(dm_module_source_name(1), "sdk") && !dm_module_source_name(2), "name lookup bounds");
+    require(main_module->patch_off == 0x8000 && sdk->patch_off == -0x1000000, "the signed patch offsets");
+    require(main_module->image_size == 0x14000 && sdk->image_size == 0x12010000, "the image sizes");
+    require(main_module->file_image_len == 0x8000 && sdk->file_image_len == 0xc000, "the stored image lengths");
+    require(sdk->key_page_off == 0x1200c000 && sdk->key_idx[3] == 15, "the key page fields");
+    require(main_module->build_id[0] == 1 && main_module->build_id[15] == 16, "the build ID bytes");
+    require(main_module->piece_count == 3 && sdk->piece_count == 3, "the piece counts");
+    require(main_module->pieces[0].bytes == code + 0x4000 && main_module->pieces[0].length == 0x4000,
+            "the first piece pointer");
+    require(main_module->pieces[2].bytes == code + 0xc000, "the trailing patch piece");
+    require(sdk->pieces[2].bytes == code + 0x10000 && sdk->pieces[0].bytes == code + 0x14000,
+            "the front patch and its text");
+    require(sdk->pieces[1].length == 0x8000, "the front module data length");
+    require(!sdk->pieces[3].bytes && !sdk->pieces[3].length, "an absent back patch");
+
+    SFGateRecord gate;
+    require(!dm_module_source_gate(main_module, 0, &gate) && gate.ret_offset == 0x8020 &&
+            gate.orig_offset == 0x100 && gate.kind == SF_GATE_SVC && gate.argument == 64,
+            "the first gate record");
+    require(!dm_module_source_gate(sdk, 0, &gate) && gate.ret_offset == -0xffffe0 &&
+            gate.kind == SF_GATE_CNTVCT && gate.argument == 18, "the front module gate record");
+    require(dm_module_source_gate(main_module, 2, &gate) != NULL, "a gate index beyond the module accepted");
+    require(dm_module_source_gate(NULL, 0, &gate) != NULL, "a missing module accepted");
+
+    dm_module_source_close();
+    require(!dm_module_source_active() && !dm_module_source_module(0), "close did not clear the source");
+
+    error = dm_module_source_open(index, sizeof index, code, 0x10000, gate_bytes, sizeof gate_bytes);
+    require(error != NULL, "pieces outside the packed section accepted");
+    error = dm_module_source_open(index, sizeof index, code, sizeof code, NULL, 0);
+    require(error != NULL, "an index with gates and no gate table accepted");
+
+    require(!sf_gate_table_write(gate_bytes, sizeof gate_bytes, gates, 2), "the short gate table was not written");
+    error = dm_module_source_open(index, sizeof index, code, sizeof code, gate_bytes, sizeof gate_bytes);
+    require(error != NULL, "a gate table shorter than the index accepted");
+
+    SFGateRecord wrong[3];
+    memcpy(wrong, gates, sizeof wrong);
+    wrong[0].ret_offset = 0xc000;
+    require(!sf_gate_table_write(gate_bytes, sizeof gate_bytes, wrong, 3), "the misranged gate table was not written");
+    error = dm_module_source_open(index, sizeof index, code, sizeof code, gate_bytes, sizeof gate_bytes);
+    require(error != NULL, "a gate return outside the patch area accepted");
+
+    memcpy(wrong, gates, sizeof wrong);
+    wrong[1].orig_offset = 0x1000;
+    require(!sf_gate_table_write(gate_bytes, sizeof gate_bytes, wrong, 3), "the gate table with a text-end offset was not written");
+    error = dm_module_source_open(index, sizeof index, code, sizeof code, gate_bytes, sizeof gate_bytes);
+    require(error != NULL, "a gate original offset at the text end accepted");
+
+    memcpy(wrong, gates, sizeof wrong);
+    wrong[0].kind = 4;
+    require(sf_gate_table_write(gate_bytes, sizeof gate_bytes, wrong, 3) != NULL, "an unknown gate kind accepted");
+    memcpy(wrong, gates, sizeof wrong);
+    wrong[0].argument = 0x10000;
+    require(sf_gate_table_write(gate_bytes, sizeof gate_bytes, wrong, 3) != NULL, "an SVC number above 16 bits accepted");
+    memcpy(wrong, gates, sizeof wrong);
+    wrong[1].argument = 31;
+    require(sf_gate_table_write(gate_bytes, sizeof gate_bytes, wrong, 3) != NULL, "a counter register above 30 accepted");
+    memcpy(wrong, gates, sizeof wrong);
+    wrong[0].ret_offset = 2;
+    require(sf_gate_table_write(gate_bytes, sizeof gate_bytes, wrong, 3) != NULL, "a misaligned gate return accepted");
+    memcpy(wrong, gates, sizeof wrong);
+    wrong[0].orig_offset = 0;
+    require(sf_gate_table_write(gate_bytes, sizeof gate_bytes, wrong, 3) != NULL, "a zero gate original offset accepted");
+    memcpy(wrong, gates, sizeof wrong);
+    wrong[0].reserved = 1;
+    require(sf_gate_table_write(gate_bytes, sizeof gate_bytes, wrong, 3) != NULL, "a reserved gate word accepted");
+    require(sf_gate_table_write(gate_bytes, 32, gates, 1) != NULL, "a gate reservation below the records accepted");
+    require(sf_gate_table_write(gate_bytes, sizeof gate_bytes, gates, SF_GATE_TABLE_CAPACITY + 1) != NULL,
+            "more gates than the table holds accepted");
+
+    require(!sf_gate_table_write(gate_bytes, sizeof gate_bytes, gates, 3), "the valid gate table was not rewritten");
+    uint32_t count = 0;
+    require(!sf_gate_table_read(gate_bytes, sizeof gate_bytes, &count) && count == 3, "the gate table did not read");
+    require(sf_gate_table_read(gate_bytes, 32, &count) != NULL && count == 0, "a truncated gate table accepted");
+    gate_bytes[0] = 'X';
+    require(sf_gate_table_read(gate_bytes, sizeof gate_bytes, &count) != NULL, "a wrong gate signature accepted");
+    gate_bytes[0] = 'D';
+    gate_bytes[24] = 1;
+    require(sf_gate_table_read(gate_bytes, sizeof gate_bytes, &count) != NULL, "a reserved gate header accepted");
+    gate_bytes[24] = 0;
+    gate_bytes[20] = 1;
+    require(sf_gate_table_read(gate_bytes, sizeof gate_bytes, &count) != NULL, "gate header flags accepted");
+    gate_bytes[20] = 0;
+    gate_bytes[16] = 4;
+    require(sf_gate_table_read(gate_bytes, sizeof gate_bytes, &count) != NULL, "a gate count beyond the records accepted");
+    require(sf_gate_table_read(gate_bytes, sizeof gate_bytes, NULL) != NULL, "a missing gate count pointer accepted");
+
+    printf("embedded module source: %d checks passed\n", checks);
+    return 0;
+}

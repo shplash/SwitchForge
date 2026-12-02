@@ -140,6 +140,9 @@ def sources():
             if os.path.splitext(name)[0].endswith('_mac'):
                 continue
             out.append(path)
+    modules = os.path.join(ROOT, 'App', 'Sources', 'Backend', 'Modules')
+    out.append(os.path.join(modules, 'ModuleIndexV3.c'))
+    out.append(os.path.join(modules, 'ModuleGateTable.c'))
     return out
 
 

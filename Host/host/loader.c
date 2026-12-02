@@ -1,6 +1,7 @@
 // Multi-module loading (playing the role of Horizon's rtld): mapping, claiming thread slots, gate registration, cross-module relocation, take-over by name, segment permissions.
 // The code area (original text and patch area) is set to read-only+execute as soon as it is copied in, and from then on the loader only writes data: on iOS these two blocks must be embedded as is as signed code segments.
 #include "dm.h"
+#include "module_source.h"
 #include <TargetConditionals.h>
 #include <fcntl.h>
 #include <errno.h>
@@ -748,6 +749,23 @@ static void remap_at(module_t *m, vm_address_t to, const void *from, unsigned lo
 static const struct mach_header_64 *g_game_image = &_mh_execute_header;
 void dm_set_game_image_header(const void *mh) { g_game_image = mh; }
 #define IMAGE_MH g_game_image
+// The v3 index source: the signed __dmcode section holds the index and the packed pieces, __dmmeta the gate records. An all-zero reservation means no index was written
+int dm_index_open(void) {
+    static const uint8_t empty[SF_MODULE_V3_REGION_BYTES];
+    static int state;
+    if (state) return state > 0;
+    unsigned long zc = 0, zg = 0;
+    const uint8_t *code = getsectiondata(IMAGE_MH, "__TEXT", "__dmcode", &zc);
+    if (!code || zc < SF_MODULE_V3_REGION_BYTES || !memcmp(code, empty, SF_MODULE_V3_REGION_BYTES)) {
+        state = -1;
+        return 0;
+    }
+    const uint8_t *gates = getsectiondata(IMAGE_MH, "__TEXT", "__dmmeta", &zg);
+    const char *error = dm_module_source_open(code, zc, code, zc, gates, zg);
+    if (error) die("%s", error);
+    state = 1;
+    return 1;
+}
 // The NRO modules (loader.c "NRO modules") are packed instead of getting sections of their own: a Mach-O file has at most 255 sections, and Super Smash Bros. Ultimate's 98 NROs would
 // take 294. gen_embed.py puts their pieces one after another, each 16K aligned, in __TEXT,__dm_nro_x0 / __DM_NRO_W,__img / __TEXT,__dm_nro_x1, and __DATA,__dm_nro_tab lists them:
 // 32 bytes of name, then the offset and length of its x0, W and x1 pieces in their sections (u64 each). A module name never holds an underscore, so these names meet no module's
@@ -801,7 +819,35 @@ static void map_image(module_t *m, const char *dir) {
     if (z2) remap_at(m, base + m->back_off, x2, z2, FALSE, VM_PROT_READ | VM_PROT_EXECUTE);
     m->base = (uint8_t *)base; install_key_page(m);
 }
+
+// The same mapping from the packed pieces of the v3 index: the section offsets are the piece records', the guest-relative patch delta stays in module_t
+static void map_index_image(module_t *m, const dm_source_module *s) {
+    const uint8_t *x0 = s->pieces[0].bytes, *w = s->pieces[1].bytes, *x1 = s->pieces[2].bytes;
+    const uint8_t *x2 = s->piece_count == 4 ? s->pieces[3].bytes : NULL;
+    unsigned long z0 = (unsigned long)s->pieces[0].length, zw = (unsigned long)s->pieces[1].length;
+    unsigned long z1 = (unsigned long)s->pieces[2].length;
+    unsigned long z2 = s->piece_count == 4 ? (unsigned long)s->pieces[3].length : 0;
+    int front = m->patch_off < 0;
+    if (z0 + zw != (front ? m->file_image_len : (uint64_t)m->patch_off) || (z0 & 0x3FFF) || (zw & 0x3FFF) || (z1 & 0x3FFF) ||
+        ((uintptr_t)x0 & 0x3FFF) || ((uintptr_t)w & 0x3FFF) || ((uintptr_t)x1 & 0x3FFF) ||
+        (z2 && ((z2 & 0x3FFF) || ((uintptr_t)x2 & 0x3FFF))))
+        die("%s packed piece layout mismatch (x0 %#lx w %#lx x1 %#lx x2 %#lx, PATCH_OFF %#llx)", m->name, z0, zw, z1, z2, (unsigned long long)m->patch_off);
+    m->size = front ? m->image_size : m->patch_off + z1;
+    uint64_t pre = front ? (uint64_t)-m->patch_off : 0;
+    if (front) m->patch_len = z1;
+    vm_address_t base = 0; uint8_t *slot = jit_slot(m, m->size, pre);
+    if (slot) base = (vm_address_t)slot - pre;
+    else if (vm_allocate(mach_task_self(), &base, pre + m->size, VM_FLAGS_ANYWHERE) != KERN_SUCCESS) die("%s failed to reserve %#llx bytes of address space", m->name, (unsigned long long)(pre + m->size));
+    base += pre;
+    remap_at(m, base, x0, z0, FALSE, VM_PROT_READ | VM_PROT_EXECUTE);
+    remap_at(m, base + z0, w, zw, TRUE, VM_PROT_READ | VM_PROT_WRITE);
+    if (z1) remap_at(m, base + m->patch_off, x1, z1, FALSE, VM_PROT_READ | VM_PROT_EXECUTE);
+    if (z2) remap_at(m, base + m->back_off, x2, z2, FALSE, VM_PROT_READ | VM_PROT_EXECUTE);
+    m->base = (uint8_t *)base; install_key_page(m);
+}
 #else
+static void map_index_image(module_t *m, const dm_source_module *s) { (void)s; die("%s: the signed module index needs the embedded mapping", m->name); }
+int dm_index_open(void) { return 0; }
 static uint8_t *slurp(const char *path, size_t *n) {
     int fd = open(path, O_RDONLY);
     if (fd < 0) die("open %s", path);
@@ -848,6 +894,45 @@ static void map_image(module_t *m, const char *dir) {
 }
 #endif
 
+static void read_index_layout(module_t *m, const dm_source_module *s) {
+    static const char hex[] = "0123456789abcdef";
+    strlcpy(m->name, s->name, sizeof m->name);
+    for (unsigned i = 0; i < 16; i++) {
+        m->build_id[i * 2] = hex[s->build_id[i] >> 4];
+        m->build_id[i * 2 + 1] = hex[s->build_id[i] & 15];
+    }
+    m->build_id[32] = 0;
+    m->patch_off = s->patch_off;
+    m->image_size = s->image_size;
+    m->file_image_len = s->file_image_len;
+    m->back_off = s->back_off;
+    m->back_len = s->back_len;
+    m->key_page_off = s->key_page_off;
+    m->key_page_size = 0x4000;
+    m->text_end = s->text_end;
+    m->ro_off = s->ro_off;
+    m->data_off = s->data_off;
+    for (unsigned i = 0; i < KEY_N; i++) m->key_idx[i] = s->key_idx[i];
+}
+
+static void register_index_gates(module_t *m, const dm_source_module *s) {
+    static const char *kinds[] = {"svc", "cntpct", "cntvct"};
+    for (uint32_t i = 0; i < s->gate_count; i++) {
+        SFGateRecord gate;
+        const char *error = dm_module_source_gate(s, i, &gate);
+        if (error) die("%s", error);
+        uint64_t ret = (uint64_t)((int64_t)(uintptr_t)m->base + gate.ret_offset);
+        const uint32_t *insn = (const uint32_t *)(m->base + gate.orig_offset);
+        int64_t target = (int64_t)(*insn & 0x03ffffff);
+        if (target & 0x02000000) target -= 0x04000000;
+        if ((*insn >> 26) != 5 || (uint64_t)((uintptr_t)insn + (uint64_t)(target * 4)) != ret - 32)
+            die("%s: the gate at %#llx does not branch to its stub", m->name,
+                (unsigned long long)gate.orig_offset);
+        gate_register(ret, kinds[gate.kind - 1], (int)gate.argument, gate.orig_offset);
+    }
+    LOG("%s: gates %u patch_off %#llx keys %lu/%lu/%lu/%lu", m->name, s->gate_count, m->patch_off, g_key18, g_keytls, g_keytlr, g_keygate);
+}
+
 static char g_module_dir[1024];   // the folder the modules were loaded from (dm_module_dir)
 const char *dm_module_dir(void) { return g_module_dir; }
 
@@ -856,22 +941,25 @@ void load_modules(const char *dir, const char **names, int n) {
     // Map everything and parse the symbol tables first, then relocate all at once (cross-module symbols must all be in place first)
     // DM_BOOTPROF: breakdown of ① host loading (milliseconds), to set the upper bound for ③ pre-relocation / mmap
     uint64_t t0 = now_ns(), tm = 0, tp = 0, tg = 0, tr = 0, t;
+    int source = dm_index_open();
+    if (source) n = (int)dm_module_source_count();
     FILE *nros = open_nros(dir);
     allocate_modules(n, nros);
     for (int i = 0; i < n; i++) {
         module_t *m = &g_mod[i];
-        strlcpy(m->name, names[i], sizeof m->name);
-        read_layout(m, dir);
+        if (source) read_index_layout(m, dm_module_source_module((uint32_t)i));
+        else { strlcpy(m->name, names[i], sizeof m->name); read_layout(m, dir); }
     }
     create_keys();
     jit_layout_init();
     for (int i = 0; i < n; i++) {
         module_t *m = &g_mod[i];
-        t = now_ns(); map_image(m, dir); tm += now_ns() - t;   // On return the code area is already read-only+execute; from here on the loader only writes data
+        const dm_source_module *s = source ? dm_module_source_module((uint32_t)i) : NULL;
+        t = now_ns(); if (s) map_index_image(m, s); else map_image(m, dir); tm += now_ns() - t;   // On return the code area is already read-only+execute; from here on the loader only writes data
         if (!i) tsd_check();
         t = now_ns(); parse_dynamic(m); tp += now_ns() - t;
-        t = now_ns(); register_gates(m, dir); tg += now_ns() - t;
-        LOG("%s: base %p size %#zx", names[i], m->base, m->size);
+        t = now_ns(); if (s) register_index_gates(m, s); else register_gates(m, dir); tg += now_ns() - t;
+        LOG("%s: base %p size %#zx", m->name, m->base, m->size);
         m->loaded = 1; g_loaded[g_nloaded++] = m; g_nmod++;
     }
     force_init();

@@ -1,5 +1,6 @@
 // Bootstrap: after loading the modules, initialize the SDK runtime in the real order of nn::init::Start (sdk+0x2b0470) in the SDK, then enter nnMain.
 #include "dm.h"
+#include "module_source.h"
 #include "front.h"
 #include "../gfx/nvn/dmsh_chain.h"
 #include <CoreFoundation/CoreFoundation.h>
@@ -73,6 +74,12 @@ const dm_game_t *dm_game_cur(void) {
 static int profile_modules(const char *dir, const char **names) {
     const char *all[] = DM_GAME_MODULES;
     const struct { const char *build, *mods; } rows[] = {DM_GAME_BUILD_MODULES};
+    if (dm_index_open()) {
+        int n = (int)dm_module_source_count();
+        for (int k = 0; k < n; k++) names[k] = dm_module_source_name((uint32_t)k);
+        LOG("modules from the signed index: %d", n);
+        return n;
+    }
     char path[1024], line[256], bid[33] = "";
     snprintf(path, sizeof path, "%s/main.fixups.tsv", dir);
     FILE *f = fopen(path, "r");
@@ -127,7 +134,7 @@ static void host_preload(int argc, char **argv) {
     }
     { void dm_term_install(void); dm_term_install(); }   // SIGTERM graceful exit (hle_lifecycle.c)
     { void crash_set_dump_hook(void (*)(void)); void svc_thread_dump(void); crash_set_dump_hook(svc_thread_dump); }   // Dump guest thread state on a crash
-    const char *names[argc + DM_GAME_NMOD]; int n = 0;
+    const char *names[argc + 16]; int n = 0;
     int i = 2;
     for (; i < argc && strcmp(argv[i], "--"); i++) names[n++] = argv[i];
     if (i < argc && !strcmp(argv[i], "--")) for (i++; i < argc && g_argc < 63; i++) g_argv[g_argc++] = argv[i];

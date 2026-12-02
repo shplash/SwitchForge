@@ -16,3 +16,7 @@ clang -std=c11 -Wall -Wextra -Werror -I "$index" \
   "$index/ModuleIndexV3.c" "$index/ModuleIndexV3Write.c" \
   Scripts/module-index-v3-check/main.c -o "$work/module-index-v3-check"
 "$work/module-index-v3-check"
+clang -std=c11 -Wall -Wextra -Werror -I "$index" \
+  "$index/ModuleIndexV3.c" "$index/ModuleIndexV3Write.c" "$index/ModuleGateTable.c" \
+  Host/host/module_source.c Scripts/module-source-check/main.c -o "$work/module-source-check"
+"$work/module-source-check"
