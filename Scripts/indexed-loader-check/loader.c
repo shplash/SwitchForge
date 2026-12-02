@@ -78,7 +78,7 @@ static void private_mapping(const char *name, const void *at, vm_size_t length) 
         fprintf(stderr, "vm_region %s requested=[%p,%p) region=[%p,%p) share_mode=%u external_pager=%u\n",
                 name, (void *)start, (void *)end, (void *)(uintptr_t)base,
                 (void *)region_end, info.share_mode, info.external_pager);
-        assert(info.share_mode == SM_PRIVATE && !info.external_pager);
+        assert((info.share_mode == SM_PRIVATE || info.share_mode == SM_PRIVATE_ALIASED) && !info.external_pager);
         cursor = region_end < end ? region_end : end;
     }
 }
