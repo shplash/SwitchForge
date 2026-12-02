@@ -20,7 +20,7 @@ require(embedded.manifest.modules.count == 1, "expected only the trailing main m
 let module = embedded.manifest.modules[0]
 require(module.name == "main" && module.patchOffset == 0x20000 && module.imageSize == 0x24000, "unexpected guest geometry")
 require(module.buildID == String(repeating: "11", count: 16), "unexpected build ID")
-require(embedded.payload.count + embedded.trimmedTail == 0x24000, "indexed payload is not sparse")
+require(embedded.payload.count + embedded.trimmedTail == 0x14000, "indexed payload is not sparse")
 require(embedded.gates.count == 160, "unexpected gate table size")
 let offsets = [0x4000, 0x8000, 0x10000]
 let lengths = [0x4000, 0x8000, 0x4000]
