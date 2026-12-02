@@ -1425,9 +1425,13 @@ struct BuildPipeline {
         let legacy = buildFolder.appendingPathComponent("rewrite", isDirectory: true)
         let rewrite = manager.fileExists(atPath: indexed.appendingPathComponent("main.fixups.tsv").path)
             ? indexed : legacy
-        let modules = ["main", "rtld", "sdk"].filter {
-            manager.fileExists(atPath: rewrite.appendingPathComponent("\($0).fixups.tsv").path)
-        }
+        let modules = manager.fileExists(atPath: indexed.appendingPathComponent("main.fixups.tsv").path)
+            ? NSORewriteArtifacts.moduleNames.filter {
+                manager.fileExists(atPath: indexed.appendingPathComponent("\($0).fixups.tsv").path)
+            }
+            : ["main", "rtld", "sdk"].filter {
+                manager.fileExists(atPath: legacy.appendingPathComponent("\($0).fixups.tsv").path)
+            }
         guard !modules.isEmpty else {
             Diagnostics.warn(.macho, "No rewritten module to embed", [rewrite.path])
             return .skipped(

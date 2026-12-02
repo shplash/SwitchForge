@@ -4,7 +4,10 @@ import Foundation
 /// of executable pages. Keep them out of the legacy `rewrite/` link input.
 enum NSORewriteArtifacts {
     static let directoryName = "rewrite-nxnative"
-    private static let moduleNames = ["rtld", "main"] + (0...9).map { "subsdk\($0)" } + ["sdk"]
+    /// The modules this converter rewrites, in the order Horizon loads them. `subsdk*` are
+    /// game modules like the others: a symbol one defines can be imported by `main`, so none
+    /// may be left out of the index.
+    static let moduleNames = ["rtld", "main"] + (0...9).map { "subsdk\($0)" } + ["sdk"]
     private static let gateLimit = 8192 // process-wide limit in the vendored HLE
 
     struct Summary: Sendable {

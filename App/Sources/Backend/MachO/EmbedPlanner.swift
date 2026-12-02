@@ -80,6 +80,7 @@ enum EmbedPlanner {
         case imageLargerThanFile(String, UInt64, UInt64)
         case unreadable(String, String)
         case invalidEmbedding(String)
+        case missingGates(String)
         case patchOutsideStoredImage(String, UInt64, UInt64)
         case unsupportedProducerLayout(String, String)
         case frontPatchNotIndexed(String, Int64)
@@ -113,6 +114,10 @@ enum EmbedPlanner {
                 return "\(path) could not be read: \(why)"
             case .invalidEmbedding(let name):
                 return "The module index cannot represent the name or layout of \(name)."
+            case .missingGates(let name):
+                return "\(name) is rewritten into the NxNative shape but has no .gates.tsv beside it, so its "
+                    + "rewritten stubs would not be registered. The module is left out rather than indexed with a "
+                    + "table that is only apparently complete."
             case .patchOutsideStoredImage(let name, let patch, let size):
                 return "\(name) starts its guest patch at \(patch), beyond its \(size)-byte stored image. "
                     + "The v1 module index cannot describe this layout without inflating the executable patch."
@@ -180,7 +185,7 @@ enum EmbedPlanner {
                            bssSize: UInt64(bssEnd - initializedEnd))
     }
 
-    static func plan(fixups: String, patched: [UInt8], name: String, gates: String = "") throws -> ModulePlan {
+    static func plan(fixups: String, patched: [UInt8], name: String, gates: String? = nil) throws -> ModulePlan {
         let fields = parseFixups(fixups)
         let textEnd = try number(fields, "TEXT_END", name)
         let patchOffset = try number(fields, "PATCH_OFF", name)
@@ -232,6 +237,10 @@ enum EmbedPlanner {
 
         let layout: SourceLayout?
         if fields["KEY_K18_IDX"] != nil {
+            // The gate table is part of the record this module is indexed with. An
+            // absent sidecar would leave its rewritten stubs unregistered, so it is a
+            // refusal; a present, empty one states a module with no gates.
+            guard let gates else { throw Failure.missingGates(name) }
             layout = try sourceLayout(fields, gates: gates, name: name, textPieceEnd: textPieceEnd,
                                       patchOffset: patchOffset, patchLength: UInt64(pieces[2].bytes.count),
                                       guest: guest)
@@ -261,7 +270,7 @@ enum EmbedPlanner {
             catch { throw Failure.unreadable(patchedURL.lastPathComponent, error.localizedDescription) }
 
             let gatesURL = folder.appendingPathComponent("\(name).gates.tsv")
-            var gates = ""
+            var gates: String?
             if manager.fileExists(atPath: gatesURL.path) {
                 do { gates = try String(contentsOf: gatesURL, encoding: .utf8) }
                 catch { throw Failure.unreadable(gatesURL.lastPathComponent, error.localizedDescription) }
@@ -668,9 +677,11 @@ enum EmbedPlanner {
     static func parseGates(_ text: String, name: String, patchOffset: UInt64,
                            patchLength: UInt64, textEnd: UInt64) throws -> [Gate] {
         var records: [Gate] = []
-        for line in text.split(separator: "\n") {
+        for line in text.split(separator: "\n", omittingEmptySubsequences: false) where !line.allSatisfy(\.isWhitespace) {
             let parts = line.split(whereSeparator: { $0 == "\t" || $0 == " " })
-            guard parts.count >= 4 else { continue }
+            guard parts.count >= 4 else {
+                throw Failure.invalidGate(name, String(line))
+            }
             guard let ret = signedNumber(parts[0]), let site = signedNumber(parts[3]) else {
                 throw Failure.invalidGate(name, String(line))
             }

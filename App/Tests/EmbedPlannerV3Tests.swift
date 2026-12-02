@@ -157,6 +157,33 @@ final class EmbedPlannerV3Tests: XCTestCase {
                        "the second module's bytes are where its record says they are")
     }
 
+    func testAModuleIndexedWithoutItsGateTableIsRefused() {
+        XCTAssertThrowsError(
+            try EmbedPlanner.plan(fixups: Self.fixups(), patched: Self.patched(), name: "main"),
+            "a v3 module without a gate sidecar has to be refused"
+        )
+    }
+
+    func testAMalformedGateRowIsRefused() {
+        XCTAssertThrowsError(
+            try EmbedPlanner.plan(fixups: Self.fixups(), patched: Self.patched(), name: "main",
+                                  gates: "0x10020\tsvc\n"),
+            "a gate row with fewer than four fields has to be refused"
+        )
+        XCTAssertThrowsError(
+            try EmbedPlanner.plan(fixups: Self.fixups(), patched: Self.patched(), name: "main",
+                                  gates: "0x10020\tdc\t64\t0x100\n"),
+            "a gate kind the loader does not dispatch has to be refused"
+        )
+    }
+
+    func testAModuleWithAnEmptyGateTableIsStillIndexed() throws {
+        let plan = try EmbedPlanner.plan(fixups: Self.fixups(), patched: Self.patched(), name: "main", gates: "")
+        let embedded = try EmbedPlanner.embed(for: EmbedPlanner.Plan(modules: [plan]))
+        XCTAssertEqual(embedded.version, 3)
+        XCTAssertEqual(embedded.gateCount, 0, "an empty sidecar states a module with no gates")
+    }
+
     func testAGateTheLoaderWouldRefuseIsNotProduced() {
         for row in ["0x10020\tcntpct\t29\t0x100", "0x10020\tsvc\t0x10000\t0x100",
                     "0x10010\tsvc\t64\t0x100", "0x10020\tsvc\t64\t0x2000"] {

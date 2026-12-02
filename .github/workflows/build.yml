@@ -20,8 +20,16 @@ on:
     # `main` publishes the IPA. A branch does not need to be listed here, because its
     # pull request already runs this job; keeping the list short also means one push to
     # a branch in an open pull request runs the job once, not twice.
+    #
+    # `runtime/embedded-modules` is listed because nothing else compiles the app on it:
+    # the unit tests are the only place `HostRuntime.swift`, `BuildPipeline.swift`,
+    # `ConverterPipeline.swift` and `EmbedPlannerV3Tests.swift` are built, and this
+    # branch cannot reach them through a pull request while it is not one. Publishing
+    # stays gated to `main` below, so a working branch proves its tests without
+    # replacing the IPA a person is about to install.
     branches:
       - main
+      - runtime/embedded-modules
     paths-ignore:
       - '**.md'
       - 'LICENSE'
@@ -467,6 +475,16 @@ jobs:
           fi
           shasum -a 256 SwitchForge.ipa
           ls -lh SwitchForge.ipa
+
+      - name: Keep the IPA as a workflow artifact
+        # The draft release is only written from `main`. This is how a build of a
+        # working branch is actually obtainable: the archive this run packaged and
+        # signed, before the publishing step below decides whether to attach it.
+        uses: actions/upload-artifact@v4
+        with:
+          name: SwitchForge-ipa-${{ github.sha }}
+          path: SwitchForge.ipa
+          retention-days: 14
 
       - name: Attach the IPA to the private build draft
         # Only a `main` run publishes. A working branch runs the same job to prove its
