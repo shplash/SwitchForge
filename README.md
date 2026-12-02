@@ -20,20 +20,24 @@ playable IPA for a game, and it will not pretend to.**
 | Choose the base game when an update is beside it | in source, unit-tested; not yet run on a dump |
 | Merge an update (BKTR patch RomFS) | not built |
 | Rewrite supported NSO modules into NxNative sidecars | in source, tested on a synthetic fixture; not run on a real dump |
-| Read and write the signed module index (DMMODIDX v3) | Stage 1 codec in source, with a C check; not compiled or run yet |
-| Bind rewritten modules into a signed executable and boot them | not built; the loader hooks and producer are the next step |
+| Read and write the signed module index (DMMODIDX v3), and load modules from it | codecs and the loader's index source in source, checked in CI; the producer and the signed sections are not built |
+| Bind rewritten modules into a signed executable and boot them | not built; the producer, the `__dmmeta` reservation and the device lookup are the next step |
 | Translate shaders, build and package a converted game IPA | not built |
 
 The next piece of work is on `runtime/embedded-modules`: a signed index that tells
 the vendored NxNative loader where each module's packed pieces live, so the loader's
 existing mapping, gate and relocation code can stay the only implementation. The
 64-byte header, 144-byte module records and packed 40-byte piece records are written
-and read by `ModuleIndexV3.c` and `ModuleIndexV3Write.c`, and
-`Scripts/module-index-v3-check` covers trailing, front and back patches, capacity and
-malformed records. That codec has **not been compiled or run here**, and the loader
-hooks, producer, gate table, below-SP spill fix and device check are not done, so
-indexed Play is still blocked. [handover/ACTIVE.md](handover/ACTIVE.md) has the
-checkpoint and next actions; the architecture is
+and read by `ModuleIndexV3.c` and `ModuleIndexV3Write.c`, the gate records by
+`ModuleGateTable.c`, and `Host/host/module_source.c` hands both to `loader.c`, which
+fills each `module_t`, maps the packed pieces and registers the gates through the same
+calls it uses for named sections. `Scripts/module-index-v3-check`,
+`Scripts/module-source-check` and the signed fixture in `Scripts/check-nso-rewriter.sh`
+run those sources in CI. What is still missing is the producer that writes the index
+and the `__TEXT,__dmmeta` gate section, the reservation for that section, the Play gate
+in `HostRuntime.swift`, the below-SP spill fix and the device check, so indexed Play is
+still blocked. [handover/ACTIVE.md](handover/ACTIVE.md) has the checkpoint and next
+actions; the architecture is
 [handover/DMMODIDX-v3-revised-design.md](handover/DMMODIDX-v3-revised-design.md).
 
 Two titles have been through the first five steps on a physical iPhone: *The King is

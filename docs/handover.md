@@ -86,26 +86,36 @@ reason to change these rules.
 ## The embedded-module branch
 
 The work to load a game's own modules from the signed executable lives on
-`runtime/embedded-modules`, not `main`. It is five local commits ahead of
-`e936c32ec8639eddcc87f940a6a7ed46a5dd4019` at the time of writing, and **none of
-them has been pushed**.
+`runtime/embedded-modules`, not `main`. It is pushed and tracks its own CI: the
+module-index and NSO-rewriter workflows run on every push to it.
 
 - The architecture is [DMMODIDX v3](../handover/DMMODIDX-v3-revised-design.md): the
   signed index supplies metadata and packed piece ranges to the vendored
   `Host/host/loader.c`, rather than reimplementing its mapping, symbol or relocation
   work. The rejected first design and its review are beside it.
-- Stage 1 is in source: `App/Sources/Backend/Modules/ModuleIndexV3.h/.c` reads and
-  validates the 64-byte header, 144-byte module records and packed 40-byte piece
-  records; `ModuleIndexV3Write.h/.c` writes the same layout and checks its output with
-  the reader. `Scripts/module-index-v3-check/main.c` covers trailing, front and back
+- The index codec is in source and verified in CI:
+  `App/Sources/Backend/Modules/ModuleIndexV3.h/.c` reads and validates the 64-byte
+  header, 144-byte module records and packed 40-byte piece records;
+  `ModuleIndexV3Write.h/.c` writes the same layout and checks its output with the
+  reader; `Scripts/module-index-v3-check/main.c` covers trailing, front and back
   patches, capacity boundaries and malformed records, and
   `Scripts/check-module-index.sh` compiles and runs it.
-- **Stage 1 is unverified.** No compiler or test ran on the device this work was done
-  on. The first action is to run that check and fix whatever it reports.
-- Nothing else from the revised design is implemented: the three loader input hooks
-  (`read_layout`, `map_image`, `register_gates`), the producer that fills v3 records,
-  the `__TEXT,__dmmeta` gate section, the below-SP spill fix in `NxNativeStubs`, and
-  the device `getsectiondata` test all remain open. **Indexed Play is still blocked.**
+- The gate table is in source: `ModuleGateTable.h/.c` writes and validates the 64-byte
+  `DMMGTAB0` header and 32-byte records, with the 8,192 cap and the three kinds the
+  app's rewriter emits.
+- The loader's index source is in source: `Host/host/module_source.h/.c` reads
+  `__TEXT,__dmcode` and `__TEXT,__dmmeta` and hands `loader.c` one record per module;
+  `loader.c` fills each `module_t` from it, maps the packed pieces through the
+  existing `remap_at` / `jit_slot` path, and registers the gate records through the
+  unchanged `gate_register` after checking each branch reaches its stub. `main.c`
+  takes the module list from the index. `Scripts/module-source-check` exercises the
+  adapter and the gate table, and `Scripts/check-nso-rewriter.sh` links the same
+  sources into the signed arm64 fixture.
+- Not implemented: the producer that writes the index and gate section, the
+  `__TEXT,__dmmeta` link-time reservation, the `HostRuntime.prepare` gate, RELR
+  pre-validation, the below-SP spill fix in `NxNativeStubs`, a fixture that maps the
+  index's pieces end to end, and the device `getsectiondata` test. **Indexed Play is
+  still blocked.**
 - The current checkpoint and next actions are in
   [handover/ACTIVE.md](../handover/ACTIVE.md); the detailed design is in
   [handover/DMMODIDX-v3-revised-design.md](../handover/DMMODIDX-v3-revised-design.md).
