@@ -115,12 +115,12 @@ static void check_generated(const char *code_path, const char *gate_path) {
     require(module && !strcmp(module->name, "main"), "the produced module's name");
     require(module->patch_off == 0x10000, "the produced patch offset");
     require(module->image_size == 0x14000, "the produced image size");
-    require(module->file_image_len == 0x6000, "the produced stored length");
+    require(module->file_image_len == 0x8000, "the produced stored length");
     require(module->key_page_off == 0x8000 && module->key_idx[3] == 15, "the produced key page");
     require(module->pieces[0].bytes == code + 0x4000, "the produced text piece");
-    require(module->pieces[1].bytes == code + 0x8000 && module->pieces[1].length == 0x2000,
+    require(module->pieces[1].bytes == code + 0x8000 && module->pieces[1].length == 0x4000,
             "the produced data piece");
-    require(module->pieces[2].bytes == code + 0xa000, "the produced patch piece");
+    require(module->pieces[2].bytes == code + 0xc000, "the produced patch piece");
     require(module->gate_count == 2, "the produced gate count");
     SFGateRecord gate;
     require(!dm_module_source_gate(module, 0, &gate) && gate.kind == SF_GATE_SVC &&

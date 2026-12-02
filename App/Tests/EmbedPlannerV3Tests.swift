@@ -88,7 +88,7 @@ final class EmbedPlannerV3Tests: XCTestCase {
         XCTAssertEqual(u32(index, record + 44), 2, "gates in this module")
         XCTAssertEqual(Int64(bitPattern: u64(index, record + 56)), Int64(Self.patchOffset), "signed delta")
         XCTAssertEqual(u64(index, record + 64), Self.patchOffset + Self.patchLength, "image size")
-        XCTAssertEqual(u64(index, record + 72), 0x6000, "stored image length")
+        XCTAssertEqual(u64(index, record + 72), 0x8000, "stored image length")
         XCTAssertEqual(u64(index, record + 80), 0, "back offset")
         XCTAssertEqual(u64(index, record + 88), 0, "back length")
         XCTAssertEqual(u64(index, record + 96), 0x8000, "key page")
@@ -106,9 +106,9 @@ final class EmbedPlannerV3Tests: XCTestCase {
         XCTAssertEqual(u64(embedded.payload, pieces + 24), 0x4000, "text length")
         XCTAssertEqual(u32(embedded.payload, pieces + 40), 2, "data second")
         XCTAssertEqual(u64(embedded.payload, pieces + 56), 0x8000, "data offset")
-        XCTAssertEqual(u64(embedded.payload, pieces + 64), 0x2000, "data is the initialized bytes only")
+        XCTAssertEqual(u64(embedded.payload, pieces + 64), 0x4000, "data is rounded up to the page it is mapped with")
         XCTAssertEqual(u32(embedded.payload, pieces + 80), 3, "patch third")
-        XCTAssertEqual(u64(embedded.payload, pieces + 96), 0xa000, "patch offset in the section")
+        XCTAssertEqual(u64(embedded.payload, pieces + 96), 0xc000, "patch offset in the section")
         XCTAssertEqual(u64(embedded.payload, pieces + 104), 0x4000, "patch length")
     }
 
@@ -151,9 +151,9 @@ final class EmbedPlannerV3Tests: XCTestCase {
         let embedded = try EmbedPlanner.embed(for: EmbedPlanner.Plan(modules: [main, sdk]))
         XCTAssertEqual(embedded.version, 3)
         let table = 64 + 2 * 144
-        XCTAssertEqual(u64(embedded.payload, table + 3 * 40 + 16), 0xe000,
+        XCTAssertEqual(u64(embedded.payload, table + 3 * 40 + 16), 0x10000,
                        "the second module's text piece is on the next page")
-        XCTAssertEqual(embedded.payload[0xe000], 0x1f,
+        XCTAssertEqual(embedded.payload[0x10000], 0x1f,
                        "the second module's bytes are where its record says they are")
     }
 

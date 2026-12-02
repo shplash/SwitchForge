@@ -418,18 +418,21 @@ enum EmbedPlanner {
                 throw Failure.invalidEmbedding(module.name)
             }
             let textLength = try MachOWriter.roundUp(module.textEnd, page)
-            let dataLength = UInt64(module.pieces[1].bytes.count)
+            let initializedLength = UInt64(module.pieces[1].bytes.count)
+            // A piece is mapped with vm_remap, which takes whole pages: the data piece is
+            // rounded up, and the zeros it gains are the first page of the module's bss.
+            let dataLength = try MachOWriter.roundUp(initializedLength, page)
             let patchLength = UInt64(module.pieces[2].bytes.count)
             guard UInt64(module.pieces[0].bytes.count) == textLength,
-                  layout.fileImageLength == textLength + dataLength,
-                  layout.fileImageLength <= module.patchOffset,
+                  layout.fileImageLength == textLength + initializedLength,
+                  textLength + dataLength <= module.patchOffset,
                   layout.imageSize == module.patchOffset + patchLength,
                   patchLength % page == 0,
                   layout.keyPageOffset % page == 0,
                   layout.keyPageOffset + 0x4000 <= layout.imageSize,
                   layout.keyPageOffset >= layout.dataOffset,
                   layout.readOnlyOffset <= layout.dataOffset,
-                  dataLength % 4 == 0 else {
+                  initializedLength % 4 == 0 else {
                 throw Failure.invalidEmbedding(module.name)
             }
             let firstGate = gates.count
@@ -543,7 +546,7 @@ enum EmbedPlanner {
             word(0, 4)
             word(UInt64(bitPattern: layout.patchDelta), 8)
             word(layout.imageSize, 8)
-            word(layout.fileImageLength, 8)
+            word(module.pieces[0].length + module.pieces[1].length, 8)
             word(0, 8)
             word(0, 8)
             word(layout.keyPageOffset, 8)
