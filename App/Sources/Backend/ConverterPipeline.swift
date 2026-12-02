@@ -1,8 +1,8 @@
 import Foundation
 
 extension BuildPipeline {
-    /// The converter can generate NxNative artifacts, but it must not feed them
-    /// to the legacy positive-offset link path or publish their TSVs in the IPA.
+    /// The converter can generate NxNative artifacts; the link stage embeds them as the
+    /// signed v3 index and gate table, and publishes no TSV in the IPA.
     static func runForConverter(stage: BuildStage, context: Context, report: Reporter) async -> StageOutcome {
         let token = context.cancellation
         guard !token.isCancelled else { return .failed("The build was stopped before this stage started.") }
@@ -29,9 +29,12 @@ extension BuildPipeline {
                 return .failed(error.localizedDescription)
             }
         case "link":
-            // Even a module with no reported sites has not passed the general x18,
-            // stack, or relocation checks. Never embed only a subset of this set.
-            return .skipped("NxNative artifacts were not embedded. Signed index support for their layout and gates is not available; the IPA will not contain this game's code.")
+            // The producer reads the NxNative artifacts staged above, builds the v3 index
+            // and gate table, and writes both into the template's reserved sections. A
+            // module it cannot describe (a front patch, no MOD0 extent, a gate row the
+            // loader would refuse) makes the stage skip with its reason rather than embed
+            // a record the loader would reject.
+            return await linkStage(context: context, report: report)
         default:
             return await run(stage: stage, context: context, report: report)
         }

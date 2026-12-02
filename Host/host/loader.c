@@ -21,6 +21,7 @@ int g_nmod;
 // Stable module addresses live in g_mod; lookup order follows activation, including unload/reload.
 static module_t **g_loaded; static int g_nloaded, g_mod_capacity;
 static pthread_rwlock_t g_modules_mu = PTHREAD_RWLOCK_INITIALIZER;
+static int g_index_loaded;   // the modules came from the signed index: its tables are validated before relocation
 pthread_key_t g_key18, g_keytls, g_keytlr, g_keygate;
 enum { KEY_K18, KEY_KTLS, KEY_KTLR, KEY_KGATE, KEY_N };
 
@@ -448,7 +449,46 @@ static relocs_t relocs_of(const module_t *m) {
     return r;
 }
 
+// Validates the dynamic tables before anything is written: every RELA/JMPREL target inside the
+// module and aligned, every symbol index inside the table, every DT_RELR slot inside the
+// writable image. The index path trusts only what the signed metadata proves, so this runs
+// there; the legacy TSV path keeps the loader's original behaviour.
+static void validate_relocations(module_t *m) {
+    relocs_t rl = relocs_of(m);
+    uint64_t high = m->key_page_off ? m->key_page_off : m->size;
+    for (int t = 0; t < 2; t++)
+        for (uint64_t i = 0; i < rl.n[t]; i++) {
+            const Elf64_Rela *r = &rl.tab[t][i];
+            unsigned type = ELF64_R_TYPE(r->r_info), si = ELF64_R_SYM(r->r_info);
+            if (r->r_offset & 7 || r->r_offset >= m->size) die("%s: relocation outside the module", m->name);
+            if (type == R_AARCH64_RELATIVE) continue;
+            if (si >= m->nsym) die("%s: relocation names symbol %u of %u", m->name, si, m->nsym);
+            if (type != R_AARCH64_ABS64 && type != R_AARCH64_GLOB_DAT && type != R_AARCH64_JUMP_SLOT)
+                die("%s: unsupported relocation type %u", m->name, type);
+        }
+    if (!rl.relr) return;
+    const uint64_t *entry = (const uint64_t *)(m->base + rl.relr);
+    uint64_t where = 0;
+    int started = 0;
+    for (uint64_t i = 0; i < rl.relrsz / 8; i++) {
+        uint64_t value = entry[i];
+        if (!(value & 1)) {
+            if (value & 7 || value < m->data_off || value >= high) die("%s: DT_RELR start outside the writable image", m->name);
+            where = value / 8 + 1; started = 1;
+            continue;
+        }
+        if (!started) die("%s: DT_RELR bitmap before any start", m->name);
+        for (unsigned b = 0; b < 63; b++) {
+            if (!((value >> (b + 1)) & 1)) continue;
+            if ((where + b) * 8 < m->data_off || (where + b) * 8 >= high)
+                die("%s: DT_RELR slot outside the writable image", m->name);
+        }
+        where += 63;
+    }
+}
+
 static void relocate(module_t *m) {
+    if (g_index_loaded) validate_relocations(m);
     relocs_t rl = relocs_of(m);
     int cnt[3] = {0}, nint = 0, nweak0 = 0;
     unsigned nrelr = rl.relr ? relr_apply(m, rl.relr, rl.relrsz, (uint64_t)m->base) : 0;
@@ -828,7 +868,7 @@ static void map_index_image(module_t *m, const dm_source_module *s) {
     unsigned long z1 = (unsigned long)s->pieces[2].length;
     unsigned long z2 = s->piece_count == 4 ? (unsigned long)s->pieces[3].length : 0;
     int front = m->patch_off < 0;
-    if (z0 + zw != (front ? m->file_image_len : (uint64_t)m->patch_off) || (z0 & 0x3FFF) || (zw & 0x3FFF) || (z1 & 0x3FFF) ||
+    if (z0 + zw != m->file_image_len || (z0 & 0x3FFF) || (zw & 0x3FFF) || (z1 & 0x3FFF) ||
         ((uintptr_t)x0 & 0x3FFF) || ((uintptr_t)w & 0x3FFF) || ((uintptr_t)x1 & 0x3FFF) ||
         (z2 && ((z2 & 0x3FFF) || ((uintptr_t)x2 & 0x3FFF))))
         die("%s packed piece layout mismatch (x0 %#lx w %#lx x1 %#lx x2 %#lx, PATCH_OFF %#llx)", m->name, z0, zw, z1, z2, (unsigned long long)m->patch_off);
@@ -963,6 +1003,7 @@ void load_modules(const char *dir, const char **names, int n) {
         m->loaded = 1; g_loaded[g_nloaded++] = m; g_nmod++;
     }
     force_init();
+    g_index_loaded = source;
     t = now_ns(); for (int i = 0; i < g_nmod; i++) relocate(&g_mod[i]); tr = now_ns() - t;
     force_check();
     preload_nros(dir, nros);   // mapped now, relocated when the game loads them (hle_ro.c)

@@ -79,7 +79,64 @@ static void build_gates(SFGateRecord gates[3]) {
     gates[2].argument = 18;
 }
 
-int main(void) {
+static uint8_t *slurp(const char *path, size_t *length) {
+    FILE *file = fopen(path, "rb");
+    if (!file) {
+        fprintf(stderr, "cannot open %s\n", path);
+        exit(1);
+    }
+    if (fseek(file, 0, SEEK_END) != 0) {
+        fprintf(stderr, "cannot seek %s\n", path);
+        exit(1);
+    }
+    long size = ftell(file);
+    if (size < 0 || fseek(file, 0, SEEK_SET) != 0) {
+        fprintf(stderr, "cannot size %s\n", path);
+        exit(1);
+    }
+    uint8_t *bytes = malloc((size_t)size);
+    if (!bytes || fread(bytes, 1, (size_t)size, file) != (size_t)size) {
+        fprintf(stderr, "cannot read %s\n", path);
+        exit(1);
+    }
+    fclose(file);
+    *length = (size_t)size;
+    return bytes;
+}
+
+static void check_generated(const char *code_path, const char *gate_path) {
+    size_t code_length = 0, gate_length = 0;
+    uint8_t *code = slurp(code_path, &code_length);
+    uint8_t *gates = slurp(gate_path, &gate_length);
+    const char *error = dm_module_source_open(code, code_length, code, code_length, gates, gate_length);
+    require(!error, error ? error : "the produced index did not open");
+    require(dm_module_source_count() == 1, "the produced index's module count");
+    const dm_source_module *module = dm_module_source_module(0);
+    require(module && !strcmp(module->name, "main"), "the produced module's name");
+    require(module->patch_off == 0x10000, "the produced patch offset");
+    require(module->image_size == 0x14000, "the produced image size");
+    require(module->file_image_len == 0x6000, "the produced stored length");
+    require(module->key_page_off == 0x8000 && module->key_idx[3] == 15, "the produced key page");
+    require(module->pieces[0].bytes == code + 0x4000, "the produced text piece");
+    require(module->pieces[1].bytes == code + 0x8000 && module->pieces[1].length == 0x2000,
+            "the produced data piece");
+    require(module->pieces[2].bytes == code + 0xa000, "the produced patch piece");
+    require(module->gate_count == 2, "the produced gate count");
+    SFGateRecord gate;
+    require(!dm_module_source_gate(module, 0, &gate) && gate.kind == SF_GATE_SVC &&
+            gate.argument == 64 && gate.ret_offset == 0x10020, "the produced first gate");
+    require(!dm_module_source_gate(module, 1, &gate) && gate.kind == SF_GATE_CNTPCT &&
+            gate.argument == 20 && gate.orig_offset == 0x104, "the produced second gate");
+    free(code);
+    free(gates);
+}
+
+int main(int argc, char **argv) {
+    if (argc == 3) {
+        check_generated(argv[1], argv[2]);
+        printf("producer bytes: %d checks passed\n", checks);
+        return 0;
+    }
     static uint8_t code[0x20000];
     static uint8_t gate_bytes[SF_GATE_REGION_BYTES];
     SFModuleV3 modules[2];
@@ -157,6 +214,12 @@ int main(void) {
     memcpy(wrong, gates, sizeof wrong);
     wrong[0].argument = 0x10000;
     require(sf_gate_table_write(gate_bytes, sizeof gate_bytes, wrong, 3) != NULL, "an SVC number above 16 bits accepted");
+    memcpy(wrong, gates, sizeof wrong);
+    wrong[1].argument = 29;
+    require(sf_gate_table_write(gate_bytes, sizeof gate_bytes, wrong, 3) != NULL, "a counter destination at x29 accepted");
+    memcpy(wrong, gates, sizeof wrong);
+    wrong[1].argument = 30;
+    require(sf_gate_table_write(gate_bytes, sizeof gate_bytes, wrong, 3) != NULL, "a counter destination at x30 accepted");
     memcpy(wrong, gates, sizeof wrong);
     wrong[1].argument = 31;
     require(sf_gate_table_write(gate_bytes, sizeof gate_bytes, wrong, 3) != NULL, "a counter register above 30 accepted");

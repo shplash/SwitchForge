@@ -108,11 +108,12 @@ const char *sf_module_index_v3_read(const uint8_t *section, size_t length, SFMod
         if (!m->image_size || !m->file_image_len || m->file_image_len % 0x4000 ||
             !m->text_end || m->text_end % 4 || m->key_page_off % 0x4000 ||
             m->ro_offset > m->data_offset || !m->data_offset || m->data_offset % 0x4000 ||
-            m->key_page_off < m->data_offset || m->key_page_off > UINT64_MAX - 0x4000)
+            m->key_page_off < m->data_offset || m->key_page_off > UINT64_MAX - 0x4000 ||
+            m->file_image_len > m->image_size || m->key_page_off + 0x4000 > m->image_size)
             return "An embedded module has invalid guest geometry.";
 
         for (unsigned k = 0; k < 4; k++) {
-            if (m->key_indices[k] >= 0x1000) return "An embedded module has an invalid thread-slot index.";
+            if (m->key_indices[k] >= 0x800) return "An embedded module has an invalid thread-slot index.";
             for (unsigned j = 0; j < k; j++)
                 if (m->key_indices[k] == m->key_indices[j])
                     return "An embedded module repeats a thread-slot index.";
@@ -144,17 +145,17 @@ const char *sf_module_index_v3_read(const uint8_t *section, size_t length, SFMod
             m->ro_offset < pieces[0].length)
             return "An embedded module has inconsistent stored bytes.";
         if (m->patch_delta > 0) {
+            uint64_t delta = (uint64_t)m->patch_delta;
             if (m->back_len || m->back_off ||
-                (uint64_t)m->patch_delta > UINT64_MAX - pieces[2].length ||
-                (uint64_t)m->patch_delta != pieces[2].offset - pieces[0].offset ||
-                pieces[2].offset != pieces[1].offset + pieces[1].length ||
-                m->image_size < (uint64_t)m->patch_delta + pieces[2].length)
+                delta < m->file_image_len ||
+                delta > UINT64_MAX - pieces[2].length ||
+                pieces[2].offset < pieces[1].offset + pieces[1].length ||
+                m->image_size < delta + pieces[2].length)
                 return "An embedded module has an invalid trailing patch.";
         } else {
             uint64_t pre = (uint64_t)(-m->patch_delta);
             if (pieces[2].offset + pieces[2].length != pieces[0].offset ||
-                pieces[2].length > pre ||
-                m->key_page_off + 0x4000 > m->image_size)
+                pieces[2].length > pre)
                 return "An embedded module has an invalid front patch.";
             if (m->piece_count == 4) {
                 if (!m->back_len || pieces[3].length != m->back_len ||

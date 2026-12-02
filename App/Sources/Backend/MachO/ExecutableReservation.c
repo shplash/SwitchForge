@@ -29,8 +29,15 @@
 // same for the linker, and the alignment is what `loader.c` requires of every game section:
 // 16 KB, in both size and address.
 #define SWITCHFORGE_RESERVE __attribute__((used, no_dead_strip, section("__TEXT,__dmcode"), aligned(16384)))
+#define SWITCHFORGE_GATE_RESERVE __attribute__((used, no_dead_strip, section("__TEXT,__dmmeta"), aligned(16384)))
 #else
 #define SWITCHFORGE_RESERVE
+#define SWITCHFORGE_GATE_RESERVE
 #endif
 
 SWITCHFORGE_RESERVE const unsigned char SwitchForgeCodeReserve[32 * 1024 * 1024] = { 0 };
+
+// The gate table of the DMMODIDX v3 index: a 64-byte header and up to 8,192 records of 32
+// bytes, `gateRegion` in EmbedPlanner. A valid header is written even when a game has no
+// gates, so the loader can tell an empty table from an absent section.
+SWITCHFORGE_GATE_RESERVE const unsigned char SwitchForgeGateReserve[0x44000] = { 0 };

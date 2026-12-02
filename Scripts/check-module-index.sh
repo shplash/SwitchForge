@@ -20,3 +20,8 @@ clang -std=c11 -Wall -Wextra -Werror -I "$index" \
   "$index/ModuleIndexV3.c" "$index/ModuleIndexV3Write.c" "$index/ModuleGateTable.c" \
   Host/host/module_source.c Scripts/module-source-check/main.c -o "$work/module-source-check"
 "$work/module-source-check"
+swiftc -import-objc-header "$index/ModuleIndex.h" \
+  "$index/ModuleManifest.swift" "$macho/EmbedPlanner.swift" "$macho/MachO.swift" \
+  "$macho/MachOWriter.swift" Scripts/producer-check/main.swift -o "$work/producer-check"
+"$work/producer-check" "$work/produced"
+"$work/module-source-check" "$work/produced/dmcode.bin" "$work/produced/dmmeta.bin"

@@ -1406,13 +1406,20 @@ struct BuildPipeline {
         return note
     }
 
-    private static func linkStage(context: Context, report: Reporter) async -> StageOutcome {
+    static func linkStage(context: Context, report: Reporter) async -> StageOutcome {
         let buildFolder = context.layout.builds
             .appendingPathComponent(context.jobID.uuidString, isDirectory: true)
-        let rewrite = buildFolder.appendingPathComponent("rewrite", isDirectory: true)
         let output = buildFolder.appendingPathComponent("linked", isDirectory: true)
 
         let manager = FileManager.default
+        // Two rewriters write two ABI shapes: the converter stages the NxNative one (gate
+        // records, key slots, page-rounded files) in `rewrite-nxnative/`, the legacy one in
+        // `rewrite/`. The v3 index is built from the former's fields, so it is read first
+        // when it is there, and a build with only the legacy output keeps the v1/v2 payload.
+        let indexed = buildFolder.appendingPathComponent(NSORewriteArtifacts.directoryName, isDirectory: true)
+        let legacy = buildFolder.appendingPathComponent("rewrite", isDirectory: true)
+        let rewrite = manager.fileExists(atPath: indexed.appendingPathComponent("main.fixups.tsv").path)
+            ? indexed : legacy
         let modules = ["main", "rtld", "sdk"].filter {
             manager.fileExists(atPath: rewrite.appendingPathComponent("\($0).fixups.tsv").path)
         }
@@ -1514,6 +1521,15 @@ struct BuildPipeline {
             )
         }
         let payload = embedded.payload
+        let gateSection = templateImage.section("__TEXT", "__dmmeta")
+        if embedded.version == 3 && gateSection == nil {
+            return .skipped(
+                "The template executable has no __TEXT,__dmmeta section, so the gate table a v3 index needs has "
+                    + "nowhere to go. That section is reserved at link time by ExecutableReservation.c. The game's "
+                    + "code is **not** in this app, and the build continues so the rest of the pipeline still "
+                    + "produces an IPA."
+            )
+        }
         // **Trailing zeros are trimmed.** The section this is written into is a reservation of
         // zeros in the template, so writing N bytes and leaving the rest alone produces exactly
         // the same section as writing N plus a tail of zeros. A module's bss is the tail of its
@@ -1527,6 +1543,7 @@ struct BuildPipeline {
             "reserved \(reserved.size) byte(s) at file \(reserved.offset)",
             "needed \(payload.count) byte(s), \(writable.count) after trimming trailing zeros",
             "manifest \(embedded.manifest.modules.count) module(s) in \(ModuleManifest.manifestRegion) byte(s)",
+            "index version \(embedded.version), \(embedded.gateCount) gate record(s)",
             "sections \(plan.sectionList.joined(separator: ", "))"
         ])
 
@@ -1552,7 +1569,7 @@ struct BuildPipeline {
             return .failed("The linked folder could not be created: \(error.localizedDescription)")
         }
 
-        let written: (bytes: [UInt8], written: MachOWriter.Written, image: MachO.Image)
+        var written: (bytes: [UInt8], written: MachOWriter.Written, image: MachO.Image)
         do {
             written = try MachOWriter.write(
                 writable,
@@ -1567,6 +1584,27 @@ struct BuildPipeline {
             // above did not catch, which is a fault in this project rather than in the game.
             Diagnostics.error(.macho, "The writer refused the embed", error)
             return .failed("The writer refused to place the game's code: \(error.localizedDescription)")
+        }
+
+        if embedded.version == 3, let gateSection {
+            guard UInt64(embedded.gates.count) <= gateSection.size else {
+                return .failed(
+                    "The gate table needs \(embedded.gates.count) byte(s) and __TEXT,__dmmeta reserves "
+                        + "\(gateSection.size). Nothing was written."
+                )
+            }
+            do {
+                written = try MachOWriter.write(
+                    embedded.gates,
+                    toSectionIn: "__TEXT",
+                    section: "__dmmeta",
+                    of: written.bytes,
+                    fileLength: UInt64(written.bytes.count)
+                )
+            } catch {
+                Diagnostics.error(.macho, "The writer refused the gate table", error)
+                return .failed("The writer refused to place the gate table: \(error.localizedDescription)")
+            }
         }
 
         let linked = output.appendingPathComponent(template.lastPathComponent)
@@ -1604,17 +1642,22 @@ struct BuildPipeline {
         }
 
         let identities = plan.modules.map { "\($0.name)=\($0.buildID)" }.joined(separator: ", ")
+        let indexText = embedded.version == 3
+            ? "The signed index is v3: \(embedded.manifest.modules.count) module record(s) and "
+                + "\(embedded.gateCount) gate record(s), the gates in __TEXT,__dmmeta. Play in the built app "
+                + "accepts v3 and hands these modules to the vendored loader, which maps each packed piece and "
+                + "registers its gates. "
+            : "An index of \(embedded.manifest.modules.count) module(s) sits in the first "
+                + "\(ModuleManifest.manifestRegion) bytes of the section, in the legacy layout Play refuses. "
         return .done(
             "The game's code is in the executable: \(writable.count) byte(s) written into __TEXT,__dmcode at file "
                 + "offset \(written.written.fileOffset), and the executable still has "
                 + "\(written.image.segments.count) segment(s) with exactly one able to execute "
                 + "(\(executableSegments.map { $0.name }.joined(separator: ", "))). Modules: \(identities). "
-                + "An index of \(embedded.manifest.modules.count) module(s) sits in the first "
-                + "\(ModuleManifest.manifestRegion) bytes of the section, so a loader can find each one without a "
-                + "segment or a symbol the linker would have had to declare. "
+                + indexText
                 + "The stale signature was removed, so the sideloader signs this. "
-                + "**This is not yet a runnable game**: the app carries the host, but nothing in it reads this index "
-                + "yet, so the game's code is in the executable and is not executed."
+                + "**Not proven on a device**: no indexed build has been installed and run, so whether iOS maps "
+                + "these pages, and whether the game reaches its first frame, is still open."
         )
     }
 

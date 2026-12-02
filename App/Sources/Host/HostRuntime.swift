@@ -21,13 +21,16 @@ enum HostRuntime {
 
     static func prepare() -> Bool {
         if booted { return true }
+        var version: UInt32 = 0
         var moduleCount: UInt32 = 0
-        if let error = sf_loaded_module_index(&moduleCount) {
+        var gateCount: UInt32 = 0
+        if let error = sf_loaded_module_index_summary(&version, &moduleCount, &gateCount) {
             indexMessage = String(cString: error)
             return false
         }
-        if moduleCount != 0 {
-            indexMessage = "The executable contains \(moduleCount) indexed game module(s), but this build cannot map them for play."
+        if version != 0 && version != 3 {
+            indexMessage = "The executable contains \(moduleCount) indexed game module(s) in index version "
+                + "\(version), which this build cannot map for play."
             return false
         }
         indexMessage = nil

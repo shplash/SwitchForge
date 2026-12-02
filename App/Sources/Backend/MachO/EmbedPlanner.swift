@@ -3,6 +3,9 @@ import Foundation
 enum EmbedPlanner {
 
     static let page: UInt64 = 0x4000
+    /// The bytes `ExecutableReservation.c` reserves for `__TEXT,__dmmeta`: the gate table's
+    /// 64-byte header plus 8,192 records of 32 bytes, rounded up.
+    static let gateRegion: UInt64 = 0x44000
 
     struct Piece {
         var segment: String
@@ -23,10 +26,33 @@ enum EmbedPlanner {
         var patchOffset: UInt64
         var pieces: [Piece]
         var guest: GuestExtent? = nil
+        var layout: SourceLayout? = nil
 
         var reservedBytes: UInt64 { pieces.reduce(UInt64(0)) { $0 + UInt64($1.bytes.count) } }
 
         var sectionList: [String] { pieces.map { "\($0.segment),\($0.section)" } }
+    }
+
+    /// One row of `<name>.gates.tsv`: the return point and the site are guest-relative,
+    /// counted from the module's base; the kinds are the vendored loader's own.
+    struct Gate {
+        var retOffset: Int64
+        var origOffset: UInt64
+        var kind: UInt32
+        var argument: UInt32
+    }
+
+    /// The module's guest geometry as the rewrite's fixups table states it, which is what
+    /// a v3 record needs and a v1/v2 record never carried.
+    struct SourceLayout {
+        var patchDelta: Int64
+        var imageSize: UInt64
+        var fileImageLength: UInt64
+        var keyPageOffset: UInt64
+        var readOnlyOffset: UInt64
+        var dataOffset: UInt64
+        var keyIndices: [UInt32]
+        var gates: [Gate]
     }
 
     struct Plan {
@@ -55,6 +81,9 @@ enum EmbedPlanner {
         case unreadable(String, String)
         case invalidEmbedding(String)
         case patchOutsideStoredImage(String, UInt64, UInt64)
+        case unsupportedProducerLayout(String, String)
+        case frontPatchNotIndexed(String, Int64)
+        case invalidGate(String, String)
 
         var errorDescription: String? {
             switch self {
@@ -87,6 +116,14 @@ enum EmbedPlanner {
             case .patchOutsideStoredImage(let name, let patch, let size):
                 return "\(name) starts its guest patch at \(patch), beyond its \(size)-byte stored image. "
                     + "The v1 module index cannot describe this layout without inflating the executable patch."
+            case .unsupportedProducerLayout(let name, let field):
+                return "\(name) cannot be described by the v3 signed index: \(field) is missing, malformed, or "
+                    + "outside the limits the loader validates."
+            case .frontPatchNotIndexed(let name, let patch):
+                return "\(name) asks for a patch area before its base (\(patch)), which the v3 producer does not "
+                    + "write yet. The module is left out rather than indexed with the wrong geometry."
+            case .invalidGate(let name, let row):
+                return "\(name).gates.tsv has a row the loader would refuse: \(row)"
             }
         }
     }
@@ -131,7 +168,7 @@ enum EmbedPlanner {
                            bssSize: UInt64(bssEnd - initializedEnd))
     }
 
-    static func plan(fixups: String, patched: [UInt8], name: String) throws -> ModulePlan {
+    static func plan(fixups: String, patched: [UInt8], name: String, gates: String = "") throws -> ModulePlan {
         let fields = parseFixups(fixups)
         let textEnd = try number(fields, "TEXT_END", name)
         let patchOffset = try number(fields, "PATCH_OFF", name)
@@ -181,8 +218,17 @@ enum EmbedPlanner {
             Piece(segment: "__TEXT", section: "__dm\(name)x1", bytes: slice(patchOffset, imageEnd), executable: true)
         ]
 
+        let layout: SourceLayout?
+        if fields["KEY_K18_IDX"] != nil {
+            layout = try sourceLayout(fields, gates: gates, name: name, textPieceEnd: textPieceEnd,
+                                      patchOffset: patchOffset, patchLength: UInt64(pieces[2].bytes.count),
+                                      guest: guest)
+        } else {
+            layout = nil
+        }
+
         return ModulePlan(name: name, buildID: buildID, textEnd: textEnd, patchOffset: patchOffset,
-                          pieces: pieces, guest: guest)
+                          pieces: pieces, guest: guest, layout: layout)
     }
 
     static func read(folder: URL, modules: [String]) throws -> Plan {
@@ -202,7 +248,14 @@ enum EmbedPlanner {
             do { patched = [UInt8](try Data(contentsOf: patchedURL)) }
             catch { throw Failure.unreadable(patchedURL.lastPathComponent, error.localizedDescription) }
 
-            planned.append(try plan(fixups: fixups, patched: patched, name: name))
+            let gatesURL = folder.appendingPathComponent("\(name).gates.tsv")
+            var gates = ""
+            if manager.fileExists(atPath: gatesURL.path) {
+                do { gates = try String(contentsOf: gatesURL, encoding: .utf8) }
+                catch { throw Failure.unreadable(gatesURL.lastPathComponent, error.localizedDescription) }
+            }
+
+            planned.append(try plan(fixups: fixups, patched: patched, name: name, gates: gates))
         }
         return Plan(modules: planned)
     }
@@ -244,6 +297,11 @@ enum EmbedPlanner {
         var manifest: ModuleManifest.Image
         /// How many zero bytes were left at the end for the section's own reservation.
         var trimmedTail: Int
+        /// The index version the payload carries: 1, 2, or 3.
+        var version: UInt32 = 1
+        /// The bytes for `__TEXT,__dmmeta`, when the index is v3.
+        var gates: [UInt8] = []
+        var gateCount: Int = 0
     }
 
     /// The payload a section carries: the manifest first, then every module image on a page
@@ -259,6 +317,7 @@ enum EmbedPlanner {
     /// piece may extend past the last byte written.
     static func embed(for plan: Plan) throws -> Embedding {
         guard !plan.modules.isEmpty else { throw Failure.invalidEmbedding("an empty module list") }
+        if plan.modules.allSatisfy({ $0.layout != nil }) { return try embedV3(for: plan) }
         let guests = plan.modules.compactMap(\.guest)
         guard guests.isEmpty || guests.count == plan.modules.count else {
             throw Failure.invalidEmbedding("a mix of known and unknown guest extents")
@@ -330,7 +389,288 @@ enum EmbedPlanner {
             payload.removeLast()
             trimmed += 1
         }
-        return Embedding(payload: payload, manifest: manifest, trimmedTail: trimmed)
+        return Embedding(payload: payload, manifest: manifest, trimmedTail: trimmed, version: v2 ? 2 : 1)
+    }
+
+    // MARK: - The v3 signed index
+
+    /// The payload a v3 executable carries: the 64-byte header, 144-byte module records and
+    /// 40-byte piece records in the first 4 KiB of `__dmcode`, then every module's text,
+    /// initialized data and patch bytes on page boundaries, and the gate records in
+    /// `__TEXT,__dmmeta`.
+    ///
+    /// **The data piece ends where the initialized image ends.** A module's bss is the gap
+    /// between its last stored byte and its patch area in guest space; the loader maps the
+    /// patch at the guest offset the record states, and the gap is left as the zero pages
+    /// the mapping already reserved. Carrying bss as section bytes is what made Balatro's
+    /// 277 MB of it impossible to embed.
+    private static func embedV3(for plan: Plan) throws -> Embedding {
+        guard plan.modules.count <= 14 else { throw Failure.invalidEmbedding("too many modules") }
+        var body: [UInt8] = []
+        var modules: [ModuleManifest.Module] = []
+        var layouts: [SourceLayout] = []
+        var gates: [Gate] = []
+        var names = Set<String>()
+        var offset = try MachOWriter.roundUp(ModuleManifest.manifestRegion, page)
+        for module in plan.modules {
+            guard let layout = module.layout, names.insert(module.name).inserted,
+                  module.patchOffset > 0, module.patchOffset % page == 0 else {
+                throw Failure.invalidEmbedding(module.name)
+            }
+            let textLength = try MachOWriter.roundUp(module.textEnd, page)
+            let dataLength = UInt64(module.pieces[1].bytes.count)
+            let patchLength = UInt64(module.pieces[2].bytes.count)
+            guard UInt64(module.pieces[0].bytes.count) == textLength,
+                  layout.fileImageLength == textLength + dataLength,
+                  layout.fileImageLength <= module.patchOffset,
+                  layout.imageSize == module.patchOffset + patchLength,
+                  patchLength % page == 0,
+                  layout.keyPageOffset % page == 0,
+                  layout.keyPageOffset + 0x4000 <= layout.imageSize,
+                  layout.keyPageOffset >= layout.dataOffset,
+                  layout.readOnlyOffset <= layout.dataOffset,
+                  dataLength % 4 == 0 else {
+                throw Failure.invalidEmbedding(module.name)
+            }
+            let firstGate = gates.count
+            let pieces = [
+                ModuleManifest.Piece(section: module.pieces[0].section, offset: offset,
+                                     length: textLength, executable: true),
+                ModuleManifest.Piece(section: module.pieces[1].section, offset: offset + textLength,
+                                     length: dataLength, executable: false),
+                ModuleManifest.Piece(section: module.pieces[2].section,
+                                     offset: offset + textLength + dataLength,
+                                     length: patchLength, executable: true)
+            ]
+            let lengths = [textLength, dataLength, patchLength]
+            for (index, piece) in module.pieces.enumerated() {
+                body.append(contentsOf: piece.bytes)
+                body.append(contentsOf: repeatElement(0, count: Int(lengths[index]) - piece.bytes.count))
+            }
+            modules.append(ModuleManifest.Module(
+                name: module.name, buildID: module.buildID, imageBase: offset,
+                imageSize: layout.imageSize, textEnd: module.textEnd,
+                patchOffset: module.patchOffset, pieces: pieces
+            ))
+            layouts.append(layout)
+            gates.append(contentsOf: layout.gates)
+            guard firstGate <= 8192, layout.gates.count <= 8192 - firstGate else {
+                throw Failure.invalidEmbedding(module.name)
+            }
+            let (prefix, prefixOverflow) = textLength.addingReportingOverflow(dataLength)
+            let (span, spanOverflow) = prefix.addingReportingOverflow(patchLength)
+            let (end, endOverflow) = offset.addingReportingOverflow(span)
+            guard !prefixOverflow, !spanOverflow, !endOverflow else {
+                throw Failure.invalidEmbedding(module.name)
+            }
+            offset = try MachOWriter.roundUp(end, page)
+        }
+
+        let header = try encodeV3(modules: modules, layouts: layouts, gates: gates)
+        guard header.count <= Int(ModuleManifest.manifestRegion) else {
+            throw Failure.invalidEmbedding("the index table")
+        }
+        var payload = [UInt8](repeating: 0, count: Int(ModuleManifest.manifestRegion))
+        payload.replaceSubrange(0..<header.count, with: header)
+        payload.append(contentsOf: body)
+        var trimmed = 0
+        while let last = payload.last, last == 0 {
+            payload.removeLast()
+            trimmed += 1
+        }
+        let gatePayload = try encodeGateTable(gates)
+        return Embedding(payload: payload, manifest: ModuleManifest.Image(modules: modules),
+                         trimmedTail: trimmed, version: 3, gates: gatePayload, gateCount: gates.count)
+    }
+
+    private static func buildIDBytes(_ module: ModuleManifest.Module) throws -> [UInt8] {
+        let digits = Array(module.buildID.utf8)
+        guard digits.count == 32 else { throw ModuleManifest.Failure.badBuildID(module.name) }
+        var id: [UInt8] = []
+        for j in stride(from: 0, to: digits.count, by: 2) {
+            let pair = digits[j...j+1]
+            guard pair.allSatisfy({ (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0) }),
+                  let byte = UInt8(String(decoding: pair, as: UTF8.self), radix: 16) else {
+                throw ModuleManifest.Failure.buildIDNotHexadecimal(module.name)
+            }
+            id.append(byte)
+        }
+        guard id.contains(where: { $0 != 0 }) else { throw ModuleManifest.Failure.zeroBuildID(module.name) }
+        return id
+    }
+
+    private static func encodeV3(modules: [ModuleManifest.Module], layouts: [SourceLayout],
+                                 gates: [Gate]) throws -> [UInt8] {
+        let indexBytes = 64 + modules.count * 144 + modules.count * 3 * 40
+        guard indexBytes <= Int(ModuleManifest.manifestRegion), gates.count <= 8192 else {
+            throw Failure.invalidEmbedding("the index table")
+        }
+        var out: [UInt8] = []
+        out.reserveCapacity(indexBytes)
+        func word(_ value: UInt64, _ width: Int) {
+            for i in 0..<width { out.append(UInt8(truncatingIfNeeded: value >> (i * 8))) }
+        }
+        func field(_ value: String, _ length: Int) {
+            let bytes = Array(value.utf8)
+            out.append(contentsOf: bytes.prefix(length))
+            out.append(contentsOf: repeatElement(0, count: max(0, length - bytes.count)))
+        }
+        out.append(contentsOf: Array("DMMODIDX".utf8))
+        for value in [3, 64, modules.count, modules.count * 3, indexBytes, 0] { word(UInt64(value), 4) }
+        for _ in 0..<4 { word(0, 8) }
+
+        var firstGate = 0
+        for (i, module) in modules.enumerated() {
+            let layout = layouts[i]
+            guard layout.keyIndices.count == 4 else { throw Failure.invalidEmbedding(module.name) }
+            let firstPiece = i * 3
+            guard UInt64(firstPiece) <= UInt64(UInt32.max) else { throw Failure.invalidEmbedding(module.name) }
+            field(module.name, 16)
+            out.append(contentsOf: try buildIDBytes(module))
+            word(UInt64(firstPiece), 4)
+            word(3, 4)
+            word(UInt64(firstGate), 4)
+            word(UInt64(layout.gates.count), 4)
+            word(0, 4)
+            word(0, 4)
+            word(UInt64(bitPattern: layout.patchDelta), 8)
+            word(layout.imageSize, 8)
+            word(layout.fileImageLength, 8)
+            word(0, 8)
+            word(0, 8)
+            word(layout.keyPageOffset, 8)
+            word(module.textEnd, 8)
+            word(layout.readOnlyOffset, 8)
+            word(layout.dataOffset, 8)
+            for value in layout.keyIndices { word(UInt64(value), 4) }
+            firstGate += layout.gates.count
+        }
+
+        for module in modules {
+            let sections = ["__dm\(module.name)x0", "__img", "__dm\(module.name)x1"]
+            for (j, piece) in module.pieces.enumerated() {
+                word(UInt64(j + 1), 4)
+                field(sections[j], 12)
+                word(piece.offset, 8)
+                word(piece.length, 8)
+                word(0, 8)
+            }
+        }
+        guard firstGate == gates.count else { throw Failure.invalidEmbedding("the gate table") }
+        return out
+    }
+
+    private static func encodeGateTable(_ gates: [Gate]) throws -> [UInt8] {
+        let bytes = 64 + gates.count * 32
+        guard UInt64(bytes) <= gateRegion else { throw Failure.invalidEmbedding("the gate table") }
+        var out: [UInt8] = []
+        out.reserveCapacity(bytes)
+        func word(_ value: UInt64, _ width: Int) {
+            for i in 0..<width { out.append(UInt8(truncatingIfNeeded: value >> (i * 8))) }
+        }
+        out.append(contentsOf: Array("DMMGTAB0".utf8))
+        for value in [1, 64, gates.count, 0] { word(UInt64(value), 4) }
+        out.append(contentsOf: repeatElement(0, count: 40))
+        for gate in gates {
+            word(UInt64(bitPattern: gate.retOffset), 8)
+            word(gate.origOffset, 8)
+            word(UInt64(gate.kind), 4)
+            word(UInt64(gate.argument), 4)
+            word(0, 8)
+        }
+        return out
+    }
+
+    /// Parses the fixup fields only the NxNative rewriter writes, and its gate table.
+    /// A module without them is a legacy rewrite and keeps the v1/v2 manifest.
+    private static func sourceLayout(
+        _ fields: [String: String], gates: String, name: String,
+        textPieceEnd: UInt64, patchOffset: UInt64, patchLength: UInt64, guest: GuestExtent?
+    ) throws -> SourceLayout {
+        guard patchOffset > 0, patchOffset <= UInt64(Int64.max) else {
+            throw Failure.frontPatchNotIndexed(name, Int64(bitPattern: patchOffset))
+        }
+        guard let guest else { throw Failure.unsupportedProducerLayout(name, "a MOD0 guest extent") }
+        let keyPage = try number(fields, "KEY_PAGE_OFF", name)
+        guard try number(fields, "KEY_PAGE_SIZE", name) == 0x4000 else {
+            throw Failure.unsupportedProducerLayout(name, "KEY_PAGE_SIZE")
+        }
+        let readOnly = try number(fields, "RO_OFF", name)
+        let data = try number(fields, "DATA_OFF", name)
+        var indices: [UInt32] = []
+        for slot in ["K18", "KTLS", "KTLR", "KGATE"] {
+            let value = try number(fields, "KEY_\(slot)_IDX", name)
+            guard value < 0x800, !indices.contains(UInt32(value)) else {
+                throw Failure.unsupportedProducerLayout(name, "the \(slot) thread-slot index")
+            }
+            indices.append(UInt32(value))
+        }
+        let (fileImageLength, overflow) = textPieceEnd.addingReportingOverflow(guest.initializedSize)
+        guard !overflow, patchOffset <= UInt64.max - patchLength, patchOffset <= UInt64.max - 0x40,
+              patchLength > 0, patchLength % page == 0,
+              fileImageLength <= patchOffset,
+              keyPage % page == 0, keyPage >= data,
+              keyPage <= UInt64.max - 0x4000,
+              keyPage + 0x4000 <= patchOffset + patchLength,
+              readOnly <= data, data % page == 0,
+              guest.initializedSize % 4 == 0 else {
+            throw Failure.unsupportedProducerLayout(name, "the guest geometry")
+        }
+        let records = try parseGates(gates, name: name, patchOffset: patchOffset,
+                                     patchLength: patchLength, textEnd: textPieceEnd)
+        return SourceLayout(patchDelta: Int64(patchOffset),
+                            imageSize: patchOffset + patchLength,
+                            fileImageLength: fileImageLength,
+                            keyPageOffset: keyPage,
+                            readOnlyOffset: readOnly,
+                            dataOffset: data,
+                            keyIndices: indices,
+                            gates: records)
+    }
+
+    static func signedNumber(_ text: Substring) -> Int64? {
+        var body = text
+        var negative = false
+        if body.first == "-" { negative = true; body = body.dropFirst() }
+        let hexadecimal = body.hasPrefix("0x") || body.hasPrefix("0X")
+        let digits = hexadecimal ? body.dropFirst(2) : body
+        guard !digits.isEmpty, let magnitude = Int64(digits, radix: hexadecimal ? 16 : 10) else {
+            return nil
+        }
+        return negative ? -magnitude : magnitude
+    }
+
+    static func parseGates(_ text: String, name: String, patchOffset: UInt64,
+                           patchLength: UInt64, textEnd: UInt64) throws -> [Gate] {
+        var records: [Gate] = []
+        for line in text.split(separator: "\n") {
+            let parts = line.split(whereSeparator: { $0 == "\t" || $0 == " " })
+            guard parts.count >= 4 else { continue }
+            guard let ret = signedNumber(parts[0]), let site = signedNumber(parts[3]) else {
+                throw Failure.invalidGate(name, String(line))
+            }
+            let kind: UInt32
+            switch parts[1] {
+            case "svc": kind = 1
+            case "cntpct": kind = 2
+            case "cntvct": kind = 3
+            default: throw Failure.invalidGate(name, String(line))
+            }
+            guard let argument = UInt32(parts[2]) else {
+                throw Failure.invalidGate(name, String(line))
+            }
+            let limit: UInt32 = kind == 1 ? 0xFFFF : 28
+            guard argument <= limit,
+                  ret >= 0, ret % 4 == 0, site >= 0, site % 4 == 0,
+                  UInt64(ret) >= patchOffset + 32,
+                  UInt64(ret) <= patchOffset + patchLength - 8,
+                  UInt64(site) < textEnd,
+                  records.count < 8192 else {
+                throw Failure.invalidGate(name, String(line))
+            }
+            records.append(Gate(retOffset: ret, origOffset: UInt64(site), kind: kind, argument: argument))
+        }
+        return records
     }
 
     private static func encodeV2(_ image: ModuleManifest.Image, guests: [GuestExtent]) throws -> [UInt8] {

@@ -255,8 +255,28 @@ int main(void) {
     require(!read_section(section, sizeof section, &index), "INT64_MIN delta accepted");
 
     write_basic(section, sizeof section, 0x8000, 0);
-    put32(section + 64 + 128, 0x1000);
-    require(!read_section(section, sizeof section, &index), "out-of-range key index accepted");
+    put32(section + 64 + 128, 0x7ff);
+    require(read_section(section, sizeof section, &index), "the largest thread slot rejected");
+
+    write_basic(section, sizeof section, 0x8000, 0);
+    put32(section + 64 + 128, 0x800);
+    require(!read_section(section, sizeof section, &index), "a thread slot past the key page accepted");
+
+    write_basic(section, sizeof section, 0x8000, 0);
+    put64(section + 64 + 72, 0x10000);
+    require(!read_section(section, sizeof section, &index), "a stored image beyond the guest image accepted");
+
+    write_basic(section, sizeof section, 0x8000, 0);
+    put64(section + 64 + 96, 0xc000);
+    require(!read_section(section, sizeof section, &index), "a key page beyond the guest image accepted");
+
+    write_basic(section, sizeof section, -0x1000000, 0);
+    put64(section + 64 + 72, 0x12014000);
+    require(!read_section(section, sizeof section, &index), "a front file image beyond the guest image accepted");
+
+    write_basic(section, sizeof section, 0x8000, 0);
+    put64(section + 64 + 2 * 144 + 2 * 40 + 16, 0x4000);
+    require(!read_section(section, sizeof section, &index), "an overlapping trailing patch accepted");
 
     write_basic(section, sizeof section, 0x8000, 0);
     memcpy(section + 64 + 144, "main", 4);
