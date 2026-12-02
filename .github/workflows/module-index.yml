@@ -4,14 +4,21 @@ on:
   push:
     branches:
       - runtime/embedded-modules
+      - runtime/king-first-launch
     paths: &module_paths
       - 'App/Sources/Backend/Modules/**'
       - 'App/Sources/Backend/MachO/**'
+      - 'App/Sources/Backend/Package/**'
       - 'App/Sources/Host/EmbeddedModuleMapping.*'
       - 'App/Tests/EmbedBoundsTests.swift'
+      - 'App/Tests/EmbedPlannerV3Tests.swift'
+      - 'App/Tests/NSORewriterTests.swift'
       - 'App/Tests/Fixtures/SyntheticMachO.swift'
       - 'Host/host/**'
       - 'Host/games/**'
+      - 'Scripts/check-indexed-loader.sh'
+      - 'Scripts/indexed-loader-check/**'
+      - 'Scripts/nso-rewriter-check/Support.swift'
       - 'Scripts/check-module-*.sh'
       - 'Scripts/module-*-check/**'
       - 'Scripts/producer-check/**'
@@ -50,3 +57,30 @@ jobs:
           xcodebuild -version
       - run: bash Scripts/check-module-layout.sh --iphoneos
       - run: bash Scripts/check-module-layout.sh --darwin
+
+  indexed-loader-integration:
+    name: Production v3 loader integration fixture
+    needs: contract
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Use the latest Xcode on the runner
+        run: |
+          sudo xcode-select -s "$(ls -d /Applications/Xcode*.app | sort -V | tail -1)"
+          xcodebuild -version
+      - run: bash Scripts/check-indexed-loader.sh
+      - name: Retain synthetic indexed-loader evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: indexed-loader-${{ github.sha }}
+          path: |
+            /tmp/switchforge-indexed-loader.*/revision
+            /tmp/switchforge-indexed-loader.*/tool-versions
+            /tmp/switchforge-indexed-loader.*/*.log
+            /tmp/switchforge-indexed-loader.*/sha256
+            /tmp/switchforge-indexed-loader.*/load-commands
+          if-no-files-found: warn

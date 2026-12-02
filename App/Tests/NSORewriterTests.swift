@@ -78,6 +78,26 @@ final class NSORewriterTests: XCTestCase {
                        Array(stride(from: UInt64(32), to: 64, by: 4)))
     }
 
+    func testNxNativeDiagnosticsPreserveGeometryAndBoundUnhandledSamples() throws {
+        let input = Self.module(text: Array(repeating: Self.mrsCNTFRQ, count: 10)
+                                + [0xD53B_0020, 0xD100_0BFF], fixtureHeader: true)
+        let result = try NSORewriter.rewriteForNxNative(module: input)
+        let lines = NSORewriteArtifacts.diagnosticLines(for: result)
+        XCTAssertEqual(lines.count, 4)
+        XCTAssertTrue(lines[0].contains("DATA_OFF=0x8000"))
+        XCTAssertTrue(lines[0].contains("PATCH_OFF=0x10000"))
+        XCTAssertTrue(lines[0].contains("PATCH_LENGTH=0x0"))
+        XCTAssertTrue(lines[1].contains("unhandled mrs cntfrq_el0: count=10"))
+        XCTAssertTrue(lines[1].contains("0x8:0xd53be000"))
+        XCTAssertTrue(lines[1].contains("0x24:0xd53be000"))
+        XCTAssertFalse(lines[1].contains("0x28:0xd53be000"))
+        XCTAssertTrue(lines[2].contains("unhandled mrs ctr_el0: count=1"))
+        XCTAssertTrue(lines[2].contains("0x30:0xd53b0020"))
+        XCTAssertTrue(lines[3].contains("unhandled misaligned sp adjustment: count=1"))
+        XCTAssertTrue(lines[3].contains("0x34:0xd1000bff"))
+        XCTAssertTrue(result.gates.isEmpty)
+    }
+
     func testLegacyKeyPageAlignmentAndEmptyPatch() throws {
         let sizes: [(bss: UInt32, keyPage: UInt64)] = [(0, 0x4000), (0x1000, 0x4000), (0x1001, 0x8000)]
         for (bss, keyPage) in sizes {

@@ -30,6 +30,7 @@ on:
     branches:
       - main
       - runtime/embedded-modules
+      - runtime/king-first-launch
     paths-ignore:
       - '**.md'
       - 'LICENSE'

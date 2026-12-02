@@ -189,6 +189,34 @@ final class EmbedPlannerV3Tests: XCTestCase {
         XCTAssertEqual(embedded.gateCount, 0, "an empty sidecar states a module with no gates")
     }
 
+    func testEmptyPatchNamesTheRejectedLength() {
+        let bytes = Array(Self.patched().prefix(Int(Self.patchOffset)))
+        XCTAssertThrowsError(try EmbedPlanner.plan(fixups: Self.fixups(), patched: bytes,
+                                                  name: "subsdk0", gates: "")) { error in
+            XCTAssertEqual(error.localizedDescription,
+                           "subsdk0 cannot be described by the v3 signed index: PATCH_LENGTH=0x0 must be nonzero.")
+        }
+    }
+
+    func testUnalignedDataOffsetNamesTheRejectedAddress() {
+        let fixups = Self.fixups().replacingOccurrences(of: "DATA_OFF\t0x8000", with: "DATA_OFF\t0x7000")
+        XCTAssertThrowsError(try EmbedPlanner.plan(fixups: fixups, patched: Self.patched(),
+                                                  name: "subsdk0", gates: "")) { error in
+            XCTAssertEqual(error.localizedDescription,
+                           "subsdk0 cannot be described by the v3 signed index: DATA_OFF=0x7000 must be aligned to 0x4000.")
+        }
+    }
+
+    func testUnalignedInitializedExtentNamesTheRejectedSize() {
+        var bytes = Self.patched()
+        Self.store32(&bytes, 0x1008, 0x5001)
+        XCTAssertThrowsError(try EmbedPlanner.plan(fixups: Self.fixups(), patched: bytes,
+                                                  name: "subsdk0", gates: "")) { error in
+            XCTAssertEqual(error.localizedDescription,
+                           "subsdk0 cannot be described by the v3 signed index: INITIALIZED_SIZE=0x2001 must be a whole number of four-byte words.")
+        }
+    }
+
     func testAGateTheLoaderWouldRefuseIsNotProduced() {
         for row in ["0x10020\tcntpct\t29\t0x100", "0x10020\tsvc\t0x10000\t0x100",
                     "0x10010\tsvc\t64\t0x100", "0x10020\tsvc\t64\t0x4000"] {

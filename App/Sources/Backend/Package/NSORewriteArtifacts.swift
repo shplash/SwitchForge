@@ -16,6 +16,43 @@ enum NSORewriteArtifacts {
         let storedBytes: Int
         let gateCount: Int
         let outstandingSites: Int
+        let diagnostics: [String]
+    }
+
+    static func diagnosticLines(for result: NSORewriter.NxNativeResult) -> [String] {
+        var fields: [String: String] = [:]
+        for line in result.fixups.split(separator: "\n") {
+            let parts = line.drop(while: { $0 == "#" || $0.isWhitespace }).split(whereSeparator: \.isWhitespace)
+            if parts.count >= 2 { fields[String(parts[0])] = String(parts[1]) }
+        }
+        let names = ["BUILD_ID", "TEXT_END", "RO_OFF", "DATA_OFF", "KEY_PAGE_OFF", "KEY_PAGE_SIZE", "PATCH_OFF"]
+        var geometry = names.map { "\($0)=\(fields[$0] ?? "missing")" }.joined(separator: " ")
+        let (patchLength, overflow) = UInt64(result.patched.count).subtractingReportingOverflow(result.patchFileOffset)
+        geometry += " PATCH_FILE_OFF=0x\(String(result.patchFileOffset, radix: 16))"
+            + " PATCH_LENGTH=\(overflow ? "invalid" : "0x" + String(patchLength, radix: 16))"
+        if result.patched.count >= 16 {
+            let mod0 = Int(NSORewriter.readU32(result.patched, 4))
+            if mod0 >= 8, mod0 <= result.patched.count - 16 {
+                let initializedEnd = Int64(mod0) + Int64(Int32(bitPattern: NSORewriter.readU32(result.patched, mod0 + 8)))
+                let bssEnd = Int64(mod0) + Int64(Int32(bitPattern: NSORewriter.readU32(result.patched, mod0 + 12)))
+                func address(_ value: Int64) -> String {
+                    (value < 0 ? "-0x" : "0x") + String(value.magnitude, radix: 16)
+                }
+                geometry += " MOD0=0x\(String(mod0, radix: 16)) INITIALIZED_END=\(address(initializedEnd)) BSS_END=\(address(bssEnd))"
+            }
+        }
+        var lines = ["geometry: " + geometry]
+        for site in result.outstanding {
+            let samples = site.firstOffsets.prefix(8).map { offset -> String in
+                var sample = "0x" + String(offset, radix: 16)
+                if result.patched.count >= 4, offset <= UInt64(result.patched.count - 4) {
+                    sample += ":0x" + String(NSORewriter.readU32(result.patched, Int(offset)), radix: 16)
+                }
+                return sample
+            }.joined(separator: ", ")
+            lines.append("unhandled \(site.kind): count=\(site.count), offset:word=[\(samples)]. \(site.why)")
+        }
+        return lines
     }
 
     enum Failure: LocalizedError {
@@ -76,7 +113,8 @@ enum NSORewriteArtifacts {
             try Data(result.gates.utf8).write(to: staging.appendingPathComponent("\(name).gates.tsv"))
             summaries.append(Summary(name: name, frontPatch: result.patchOffset < 0,
                                      storedBytes: result.patched.count, gateCount: gates,
-                                     outstandingSites: result.outstanding.reduce(0) { $0 + $1.count }))
+                                     outstandingSites: result.outstanding.reduce(0) { $0 + $1.count },
+                                     diagnostics: diagnosticLines(for: result)))
         }
         if isCancelled() { throw CancellationError() }
         try fm.moveItem(at: staging, to: destination)

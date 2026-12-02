@@ -19,6 +19,11 @@ extension BuildPipeline {
                         + "\(module.outstandingSites) recognized sites still unhandled."
                     Diagnostics.info(.rewrite, line)
                     report(LogLine(level: module.outstandingSites == 0 ? .info : .warn, text: line))
+                    for detail in module.diagnostics {
+                        let text = "\(module.name): \(detail)"
+                        Diagnostics.info(.rewrite, text)
+                        report(LogLine(level: .info, text: text))
+                    }
                 }
                 return .done("Staged \(modules.count) module(s) and their fixup/gate tables in "
                     + "\(NSORewriteArtifacts.directoryName)/. These are local conversion artifacts, not runnable game code.")

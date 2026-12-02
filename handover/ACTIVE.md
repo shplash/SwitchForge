@@ -1,7 +1,7 @@
 # Embedded module loading
 
 ## Status
-Work is on `runtime/embedded-modules`, pushed to `origin`. The app is now built and tested on this branch: `build.yml` runs on it, so `xcodebuild test` compiles `HostRuntime.swift`, `BuildPipeline.swift`, `ConverterPipeline.swift` and `EmbedPlannerV3Tests.swift`, and the same job builds the `iphoneos` app and packages an ad-hoc-signed IPA as a workflow artifact. Publishing to the draft release stays gated to `main`. **Nothing indexed has been installed or run on a device yet.**
+Published baseline: `runtime/embedded-modules` at `199a27bc3adb313751aff2cc48ed1690b28a954d`. Current King investigation is on local branch `runtime/king-first-launch`, based at that commit; current diagnostic and integration-fixture edits are uncommitted. The three earlier unrelated working-tree changes remain preserved and unstaged. The published base build is not an indexed game build; no indexed build has been installed or run on a device.
 
 ## Implementation checkpoint
 - The index codec (`ModuleIndexV3.h/.c`, `ModuleIndexV3Write.h/.c`) and the gate codec (`ModuleGateTable.h/.c`) are in source and checked in CI: 69 codec checks.
@@ -35,7 +35,33 @@ Work is on `runtime/embedded-modules`, pushed to `origin`. The app is now built 
 - **SF-PROD-008:** resolved — an absent gate sidecar is refused and a nonblank short row is an error.
 - **SF-BUILD-010:** resolved — `build.yml` now runs on this branch, so the four Swift files are compiled and their tests run.
 
-## Next checkpoint
-1. Build the production-path fixture on native arm64 Darwin: run the rewriter on one synthetic trailing-patch module, pass its bytes through `EmbedPlanner`, compare every encoded piece with its actual bytes, embed both real sections, sign, and enter through `load_modules`. Verify section lookup, mapping/protections, keys, actual gate-table insertion and indexed relocation. Existing signed fixtures bypass this complete v3 chain; RX-source-to-writable-remap behavior is unproven. Do not execute guest code in this first fixture.
-2. Diagnose the supplied December 2 game log without weakening validation: report the exact `subsdk0` geometry predicate and scalar fields, plus the two SDK outstanding occurrences' categories and bounded offsets. Empty patches, non-16-KiB DATA_OFF and initialized-size alignment are candidates, not an established root cause. Packing padding does not fix this earlier planning refusal. Template capacity and game shader assets are separate gates; fallback host-only IPA packaging is not game readiness.
-3. After the fixture passes, validate signing/installation and on-device mapping, then tiny guest TLS/counter/SVC execution before attempting a real game's first frame. Balatro's negative/front-patch producer path and build-specific RomFS/GLSL coverage remain open. Later: RELR and full guest-entry state. BKTR merging is still unsupported.
+## King runtime follow-up — 2026-12-02
+
+### Primary log and geometry blocker
+The latest user-supplied log (run **08:28:13–08:28:30 UTC**) confirms the content pipeline: four NCA headers decrypted, 870 ExeFS blocks verified, 33,114 RomFS IVFC blocks verified, 37 files read-back verified, and a 541.4 MB RomFS image verified. No reason to repeat these steps has appeared.
+
+The rejection is producer-side and precedes v3 serialization: `NSORewriteArtifacts.stage` emits per-module files; `EmbedPlanner.read` calls `plan`; `EmbedPlanner.sourceLayout` rejects `subsdk0` (`App/Sources/Backend/MachO/EmbedPlanner.swift:623–681`). This is before `ModuleIndexV3.c` parsing/mapping, `load_modules`, or guest execution. Earlier `rtld` and `main` precede the failed module; later `subsdk1` and `sdk` have not been planned. The two published fixes (`7e2b05d`, `65c9dc5`) operate at later/different stages and do not explain this producer validation failure.
+
+The log gives **no scalar geometry**, so the exact failed predicate, malformed field and root cause are still **unknown**. No real `subsdk0` sidecars or patched bytes have yet appeared in mounted MINIS folders. The new error reports field/value/requirement; per-module diagnostics report fixup geometry, patch length and bounded MOD0 endpoints (`NSORewriteArtifacts.swift:22–56`, logged by `ConverterPipeline.swift:22–27`). `EmbedPlannerV3Tests.swift` adds synthetic tests for empty patch, unaligned DATA_OFF and unaligned initialized size. The initialized-size assertion was arithmetic-checked and corrected to expect `0x5001`. None identifies the King predicate.
+
+The producer geometry currently checked includes nonzero/page-aligned patch length; initialized extent bounded by patch placement; key-page alignment/order/extent; RO <= DATA; DATA page alignment; initialized size word alignment; and checked addition. The C reader additionally validates the serialized index, pieces and layout (`ModuleIndexV3.c:108–150`); reaching that reader is not the current failure. A separate read-only reviewer checked that replacing the combined guard preserved its prior acceptance conditions; it did not identify the actual King field.
+
+### Integration fixture and validation
+The new `Scripts/check-indexed-loader.sh` fixture synthesizes only a trailing-patch `main` module. It calls the real rewriter staging, `EmbedPlanner.read/embed`, `MachOWriter.write`, ad-hoc local signing, the signed-section reader and the production `load_modules` implementation. It asserts the three encoded pieces, gates, mapping/protections, key slots, sparse BSS and RELATIVE relocation. It deliberately executes **no guest code** and is not a King test or device proof. The new Darwin ARM64 CI job is wired in `.github/workflows/module-index.yml`.
+
+Verified locally on this branch: `Scripts/check-sources.sh` passed; `git diff --check` and `bash -n Scripts/check-indexed-loader.sh` passed. `check-module-index.sh` could not run because `swiftc` is unavailable. The integration runner correctly exited 69 on this Linux host because native Darwin/Xcode/codesign are unavailable. No Swift build, test suite or Darwin runtime fixture has yet run on these edits. CI results and any failing fixture must be recorded before treating this as verified.
+
+### Other blockers
+The latest log still does not identify the two unhandled SDK site kinds/opcodes. New diagnostics retain categories and at most eight bounded offset/instruction-word samples per category; these sites remain unsupported, not bypassed.
+
+A read-only source review found King’s logged **75.2 MB `game.win`** exceeds the scanner’s **64 MiB** per-file limit (`BuildPipeline.swift:1022, 1069–1082`). The inspected archive dispatch has no GameMaker-specific parser (`EngineArchive.swift:86–124`; `ShaderSplitter.swift:344–377`). This establishes an input-coverage gap only; it does **not** prove whether the game contains shaders or where they live.
+
+The completed key/signing audit is `shared/switchforge-king-20261202/key-signing-audit.md`. The conversion log confirms successful key use for this run; the runtime loader’s `pthread_key_t` slots are not `prod.keys`. Inspected GitHub IPA jobs are ad-hoc signed; Apple production identity/provisioning and device install remain unverified. The packager omits game data, and the separately installed host’s Documents is not the converter app’s Documents. No key, signing or provisioning configuration was changed.
+
+The existing header-recovery path (`BuildPipeline.swift:1329–1363`, `MachO.swift:649–678`) only recovers a named `MH_DYLIB` if it contains `LC_MAIN`, changing only the 4-byte file-type field, then reparses/validates as `MH_EXECUTE` and requires `__TEXT,__dmcode`. `MachOTests.swift:560–618` verifies these predicates against synthetic files. This establishes implementation/test behavior, not that a real sideloader-transformed binary preserves all dyld-required semantics or that the result launches on iOS. No transformed King IPA or device/dyld test is available; safety and launchability remain unverified.
+
+### Next evidence and gates
+1. Obtain the existing `rewrite-nxnative` output from this King run—at minimum `subsdk0.fixups.tsv`, `.gates.tsv` and `.patched.bin`, plus the same three files for `main`, `rtld`, `subsdk1` and `sdk`. Do not rerun extraction or expose keys. Compare each actual geometry against the producer and C-reader requirements; fix only an evidenced producer defect.
+2. Run the new production-loader fixture and the Swift tests in native arm64 Darwin CI; record exact workflow/run results. A pass proves only the synthetic loader path, not the game.
+3. Use the improved diagnostic app on the next conversion to identify both SDK sites; separately implement/test the required GameMaker shader path once the actual game assets are available.
+4. Establish a valid Apple-backed resign/install path and game-data placement in the installed host’s container. Then test indexed mapping and guest entry, followed by the real King launch on iPhone. Do not label geometry repair, fixture pass, or IPA structure as playability.

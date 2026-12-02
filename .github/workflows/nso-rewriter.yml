@@ -2,7 +2,7 @@ name: Check NSO rewrite ABI
 
 on:
   push:
-    branches: [runtime/embedded-modules]
+    branches: [runtime/embedded-modules, runtime/king-first-launch]
     paths:
       - 'App/Sources/Backend/ConverterPipeline.swift'
       - 'App/Sources/Model/AppModel.swift'

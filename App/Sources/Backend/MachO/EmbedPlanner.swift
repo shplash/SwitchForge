@@ -83,6 +83,7 @@ enum EmbedPlanner {
         case missingGates(String)
         case patchOutsideStoredImage(String, UInt64, UInt64)
         case unsupportedProducerLayout(String, String)
+        case invalidGuestGeometry(String, String, UInt64, String)
         case frontPatchNotIndexed(String, Int64)
         case invalidGate(String, String)
 
@@ -124,6 +125,9 @@ enum EmbedPlanner {
             case .unsupportedProducerLayout(let name, let field):
                 return "\(name) cannot be described by the v3 signed index: \(field) is missing, malformed, or "
                     + "outside the limits the loader validates."
+            case .invalidGuestGeometry(let name, let field, let value, let requirement):
+                return "\(name) cannot be described by the v3 signed index: \(field)=0x\(String(value, radix: 16)) "
+                    + "\(requirement)."
             case .frontPatchNotIndexed(let name, let patch):
                 return "\(name) asks for a patch area before its base (\(patch)), which the v3 producer does not "
                     + "write yet. The module is left out rather than indexed with the wrong geometry."
@@ -640,17 +644,33 @@ enum EmbedPlanner {
             }
             indices.append(UInt32(value))
         }
-        let (fileImageLength, overflow) = textPieceEnd.addingReportingOverflow(guest.initializedSize)
-        guard !overflow, patchOffset <= UInt64.max - patchLength, patchOffset <= UInt64.max - 0x40,
-              patchLength > 0, patchLength % page == 0,
-              fileImageLength <= patchOffset,
-              keyPage % page == 0, keyPage >= data,
-              keyPage <= UInt64.max - 0x4000,
-              keyPage + 0x4000 <= patchOffset + patchLength,
-              readOnly <= data, data % page == 0,
-              guest.initializedSize % 4 == 0 else {
-            throw Failure.unsupportedProducerLayout(name, "the guest geometry")
+        func require(_ valid: Bool, _ field: String, _ value: UInt64, _ requirement: String) throws {
+            guard valid else { throw Failure.invalidGuestGeometry(name, field, value, requirement) }
         }
+        let (fileImageLength, overflow) = textPieceEnd.addingReportingOverflow(guest.initializedSize)
+        try require(!overflow, "FILE_IMAGE_LEN", textPieceEnd,
+                    "overflows when adding initialized size 0x\(String(guest.initializedSize, radix: 16))")
+        let (imageSize, imageOverflow) = patchOffset.addingReportingOverflow(patchLength)
+        try require(!imageOverflow, "PATCH_OFF", patchOffset,
+                    "overflows when adding PATCH_LENGTH=0x\(String(patchLength, radix: 16))")
+        try require(patchOffset <= UInt64.max - 0x40, "PATCH_OFF", patchOffset,
+                    "must leave at least 0x40 bytes before address overflow")
+        try require(patchLength > 0, "PATCH_LENGTH", patchLength, "must be nonzero")
+        try require(patchLength % page == 0, "PATCH_LENGTH", patchLength, "must be aligned to 0x4000")
+        try require(fileImageLength <= patchOffset, "FILE_IMAGE_LEN", fileImageLength,
+                    "must not exceed PATCH_OFF=0x\(String(patchOffset, radix: 16))")
+        try require(keyPage % page == 0, "KEY_PAGE_OFF", keyPage, "must be aligned to 0x4000")
+        try require(keyPage >= data, "KEY_PAGE_OFF", keyPage,
+                    "must not precede DATA_OFF=0x\(String(data, radix: 16))")
+        let (keyPageEnd, keyPageOverflow) = keyPage.addingReportingOverflow(0x4000)
+        try require(!keyPageOverflow, "KEY_PAGE_OFF", keyPage, "overflows when adding KEY_PAGE_SIZE=0x4000")
+        try require(keyPageEnd <= imageSize, "KEY_PAGE_OFF", keyPage,
+                    "plus 0x4000 must not exceed IMAGE_SIZE=0x\(String(imageSize, radix: 16))")
+        try require(readOnly <= data, "RO_OFF", readOnly,
+                    "must not exceed DATA_OFF=0x\(String(data, radix: 16))")
+        try require(data % page == 0, "DATA_OFF", data, "must be aligned to 0x4000")
+        try require(guest.initializedSize % 4 == 0, "INITIALIZED_SIZE", guest.initializedSize,
+                    "must be a whole number of four-byte words")
         let records = try parseGates(gates, name: name, patchOffset: patchOffset,
                                      patchLength: patchLength, textEnd: textPieceEnd)
         return SourceLayout(patchDelta: Int64(patchOffset),
