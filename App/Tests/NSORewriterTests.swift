@@ -143,33 +143,38 @@ final class NSORewriterTests: XCTestCase {
         XCTAssertEqual(NSORewriter.readU32(result.patched, 4), 0x30)
         XCTAssertEqual(NSORewriter.readU32(result.patched, 0x18), Self.nop)
         let patch = Int(result.patchFileOffset)
-        // Every stub that spills lowers SP first and restores it last: AAPCS64 has no red
-        // zone, so a store below SP would be overwritten by a signal delivered in the window.
+        // Each spilling stub reserves a 32-byte frame, keeping SP aligned across helper calls.
         let firstStub = words(result.patched, at: patch, count: 9)
-        XCTAssertEqual(firstStub.first, 0xD100_0BFF, "sub sp, sp, #32")
-        XCTAssertEqual(firstStub.last, 0x9100_0BFF, "add sp, sp, #32")
+        XCTAssertEqual(firstStub.first, 0xD100_83FF, "sub sp, sp, #32")
+        XCTAssertEqual(firstStub.last, 0x9100_83FF, "add sp, sp, #32")
         XCTAssertEqual(firstStub[2], 0xD53B_D070, "mrs x16, tpidrro_el0")
         XCTAssertEqual(firstStub[4], 0xF940_0631, "KTLS slot")
         XCTAssertEqual(firstStub[6], 0xF940_0210, "ldr x16, [x16]")
         let second = words(result.patched, at: patch + 40, count: 18)
-        XCTAssertEqual(second.first, 0xD100_0BFF, "sub sp, sp, #32")
-        XCTAssertEqual(second.last, 0x9100_0BFF, "add sp, sp, #32")
+        XCTAssertEqual(second.first, 0xD100_83FF, "sub sp, sp, #32")
+        XCTAssertEqual(second.last, 0x9100_83FF, "add sp, sp, #32")
         XCTAssertEqual(second[6], 0xF940_0A31, "KTLR slot, read")
         XCTAssertEqual(second[11], 0xF940_0231, "K18 slot, write")
         XCTAssertEqual(second[8], 0xF940_020F, "ldr x15, [x16]")
         let third = words(result.patched, at: patch + 116, count: 18)
-        XCTAssertEqual(third.first, 0xD100_0BFF, "sub sp, sp, #32")
-        XCTAssertEqual(third.last, 0x9100_0BFF, "add sp, sp, #32")
+        XCTAssertEqual(third.first, 0xD100_83FF, "sub sp, sp, #32")
+        XCTAssertEqual(third.last, 0x9100_83FF, "add sp, sp, #32")
         XCTAssertEqual(third[6], 0xF940_0231, "K18 slot, read")
         XCTAssertEqual(third[11], 0xF940_0631, "KTLS slot, write")
         let fourth = words(result.patched, at: patch + 192, count: 11)
-        XCTAssertEqual(fourth.first, 0xD100_0BFF, "sub sp, sp, #32")
-        XCTAssertEqual(fourth.last, 0x9100_0BFF, "add sp, sp, #32")
+        XCTAssertEqual(fourth.first, 0xD100_83FF, "sub sp, sp, #32")
+        XCTAssertEqual(fourth.last, 0x9100_83FF, "add sp, sp, #32")
         XCTAssertEqual(fourth[5], 0xF940_0631, "KTLS slot")
         XCTAssertEqual(fourth[7], 0xF900_021F, "str xzr, [x16]")
         for stub in [firstStub, second, third, fourth] {
+            let frameSize = (try XCTUnwrap(stub.first) >> 10) & 0xFFF
+            XCTAssertEqual(frameSize, 32)
+            XCTAssertEqual((try XCTUnwrap(stub.last) >> 10) & 0xFFF, frameSize)
             for word in stub where (word & 0xFFC0_0000) == 0xF800_0000 {
                 XCTAssertEqual((word >> 12) & 0x100, 0, "a stub stores below SP without adjusting it")
+                XCTAssertEqual((word >> 5) & 0x1F, 31, "the spill is relative to SP")
+                XCTAssertLessThanOrEqual(((word >> 12) & 0x1FF) + 8, frameSize,
+                                         "the spilled value stays inside the allocated frame")
             }
         }
     }

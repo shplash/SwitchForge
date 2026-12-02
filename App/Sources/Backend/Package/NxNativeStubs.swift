@@ -178,11 +178,10 @@ struct NxNativeStubs {
         (load ? 0xF840_0000 : 0xF800_0000) | (UInt32(byteOffset & 0x1FF) << 12) | (31 << 5) | register
     }
 
-    /// `sub sp, sp, #n` for a negative value, `add sp, sp, #n` for a positive one. Every stub
-    /// that spills adjusts SP, because AAPCS64 has no red zone and a signal delivered in the
-    /// window would otherwise overwrite the saved register.
+    /// `sub sp, sp, #n` for a negative value and `add sp, sp, #n` for a positive one. Spilling
+    /// stubs reserve 32 bytes so their saves remain within the frame and SP stays aligned across calls.
     private static func adjust(_ bytes: Int) -> UInt32 {
-        let scaled = UInt32(bytes.magnitude / 16) << 10
-        return (bytes < 0 ? 0xD100_03FF : 0x9100_03FF) | scaled
+        let immediate = UInt32(bytes.magnitude) << 10
+        return (bytes < 0 ? 0xD100_03FF : 0x9100_03FF) | immediate
     }
 }
