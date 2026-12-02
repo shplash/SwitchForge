@@ -147,7 +147,7 @@ final class EmbedPlannerV3Tests: XCTestCase {
         Self.store32(&first, 0x100c, 0x7000)
         let main = try EmbedPlanner.plan(fixups: Self.fixups(), patched: first, name: "main",
                                          gates: "0x10020\tsvc\t64\t0x100\n")
-        let sdk = try EmbedPlanner.plan(fixups: Self.fixups(), patched: Self.patched(), name: "sdk")
+        let sdk = try EmbedPlanner.plan(fixups: Self.fixups(), patched: Self.patched(), name: "sdk", gates: "")
         let embedded = try EmbedPlanner.embed(for: EmbedPlanner.Plan(modules: [main, sdk]))
         XCTAssertEqual(embedded.version, 3)
         let table = 64 + 2 * 144
@@ -186,7 +186,7 @@ final class EmbedPlannerV3Tests: XCTestCase {
 
     func testAGateTheLoaderWouldRefuseIsNotProduced() {
         for row in ["0x10020\tcntpct\t29\t0x100", "0x10020\tsvc\t0x10000\t0x100",
-                    "0x10010\tsvc\t64\t0x100", "0x10020\tsvc\t64\t0x2000"] {
+                    "0x10010\tsvc\t64\t0x100", "0x10020\tsvc\t64\t0x4000"] {
             XCTAssertThrowsError(
                 try EmbedPlanner.plan(fixups: Self.fixups(), patched: Self.patched(),
                                       name: "main", gates: row + "\n"),

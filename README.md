@@ -34,7 +34,7 @@ module records and 40-byte piece records from the rewriter's fixups and gate tab
 index and hands the modules to `Host/host/loader.c`, which fills each `module_t`, maps
 the pieces and registers the gates. What is still missing is a device run: no indexed
 build has been installed, so section lookup, mapping and a first frame are unproven.
-The below-SP spill hazard in `NxNativeStubs` is scoped and still open.
+The stubs that spill now adjust the stack pointer around every store.
 [handover/ACTIVE.md](handover/ACTIVE.md) has the checkpoint and next actions; the
 architecture is
 [handover/DMMODIDX-v3-revised-design.md](handover/DMMODIDX-v3-revised-design.md).
