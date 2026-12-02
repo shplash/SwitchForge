@@ -11,7 +11,7 @@ Work is on `runtime/embedded-modules`, pushed to `origin` and checked by CI. Goa
 - **A segment-space gap is now legal in v3.** A module's bss does not travel in the section: the data piece ends at the initialized image and the patch piece follows it in the section, with `patchDelta` still the guest offset. The reader requires `file_image_len == text+data`, `patchDelta >= file_image_len`, and no overlap; the loader maps the patch at the guest offset. Without this a real module (Balatro: 277 MB of bss) could not be embedded at all. This corrects the revised design's contiguity rule and is recorded here rather than edited into the design document.
 - Validation tightened after the Minis audit: thread-slot indices are bounded by the key page (`< 0x800`), counter gate destinations by the rewriter's range (`<= 28`), and the reader now requires `file_image_len <= image_size` and `key_page_off + 0x4000 <= image_size`.
 - Verification: `Scripts/check-module-index.sh` runs the codec, the module-source fixture, and a new producer→adapter fixture — `Scripts/producer-check` writes real `__dmcode`/`__dmmeta` bytes from `EmbedPlanner` and the C harness opens them through `dm_module_source_open`. `App/Tests/EmbedPlannerV3Tests.swift` checks the produced records byte for byte.
-- Not done: the below-SP spill fix in `NxNativeStubs`, a device run, and the front-patch producer (a negative `PATCH_OFF` is still refused by name).
+- Not done: a device run, and the front-patch producer (a negative `PATCH_OFF` is still refused by name). The below-SP spill fix is in this checkpoint.
 
 ## Converter checkpoint
 - `NSORewriteArtifacts.stage` publishes `.patched.bin`, `.fixups.tsv` and `.gates.tsv` per module in one rename, and refuses a partial set. The link stage now consumes them.
@@ -31,11 +31,10 @@ Work is on `runtime/embedded-modules`, pushed to `origin` and checked by CI. Goa
 - **SF-MAP-004 (guest geometry not bounded):** partly resolved — `file_image_len <= image_size` and the key page inside `image_size` are now reader rules; the loader's own `install_key_page` bounds check remains the last line.
 - **Open:** no production-path fixture maps the index's pieces through `load_modules` on Darwin; the arm64 fixture still uses named sections. A malformed index is rejected before mapping by the reader and adapter, but the exact `load_modules` call chain is only compiled, not run, in CI.
 
-## The below-SP spills (R13/M9), exact scope
-`NxNativeStubs.spill` emits `stur xN, [sp, #-16/-24/-32]` without adjusting SP in `copySlot` (3 stores) and the TLS/TLR `msr` path (2 stores). The gate stub itself is safe (`stp x29,x30,[sp,#-16]!`). What can overwrite the spilled register is an asynchronous signal on that guest thread inside the ~4-8 instruction window; a gate frame cannot, because the window contains no gate branch. So this is not a mapping blocker and not a boot blocker, but it is a silent register-corruption hazard under signals. The fix is to `sub sp, sp, #32` at the start of those stubs, store at `[sp, #0/#8/#16]`, and `add sp, sp, #32` before the return branch, adjusting the two pc-relative constants in `copySlot`; the gate stub's geometry and every recorded return offset stay as they are.
+## The below-SP spills (R13/M9), fixed
+`NxNativeStubs.spill` used to emit `stur xN, [sp, #-16/-24/-32]` without adjusting SP in `copySlot` (3 stores) and the TLS/TLR `msr` path (2 stores). AAPCS64 has no red zone, so an asynchronous signal delivered inside that ~4-8 instruction window could overwrite the spilled guest register — silent corruption, not a mapping or boot blocker. Every spilling stub now starts with `sub sp, sp, #32`, stores at `[sp, #0/#8/#16]` and ends with `add sp, sp, #32`; the two pc-relative constants in `copySlot` were moved with the instructions, and the gate stub's geometry and every recorded return offset are unchanged. `NSORewriterTests` asserts SP discipline for all three stubs, and the loader's stub fixture is untouched.
 
 ## Next checkpoint
-1. Fix the below-SP spills in `NxNativeStubs` as scoped above, with the gate fixture's stub assertions unchanged.
-2. Add the production-path fixture: generated v3 index over the synthetic modules, mapped through the real `read_index_layout`/`map_index_image`/`register_index_gates` on arm64 Darwin.
-3. Device run: install an indexed build, prove `getsectiondata("__TEXT","__dmcode")`, mapping, gate registration, and a first frame on Balatro.
-4. Later: RELR coverage on a real module, guest-entry register state, and Balatro's RomFS/GLSL path. BKTR merging is still unsupported.
+1. Add the production-path fixture: generated v3 index over the synthetic modules, mapped through the real `read_index_layout`/`map_index_image`/`register_index_gates` on arm64 Darwin.
+2. Device run: install an indexed build, prove `getsectiondata("__TEXT","__dmcode")`, mapping, gate registration, and a first frame on Balatro.
+3. Later: RELR coverage on a real module, guest-entry register state, and Balatro's RomFS/GLSL path. BKTR merging is still unsupported.

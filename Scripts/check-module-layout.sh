@@ -55,7 +55,7 @@ SWIFT
     ;;
   --iphoneos)
     sdk=$(xcrun --sdk iphoneos --show-sdk-path)
-    for file in "${common[@]}" "$index/ModuleGateTable.c" "$index/ModuleIndexV3.c" Host/host/module_source.c "$host/EmbeddedModuleMapping.c"; do
+    for file in "${common[@]}" "$index/ModuleGateTable.c" "$index/ModuleIndexV3.c" Host/host/module_source.c "$host/EmbeddedModuleMapping.c" "$host/EmbeddedModules.c"; do
       xcrun --sdk iphoneos clang -target arm64-apple-ios26.0 -isysroot "$sdk" -std=gnu11 \
         -Wall -Wextra -Werror -c "$file" -o "$work/$(basename "$file" .c).o"
     done

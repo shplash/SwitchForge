@@ -86,9 +86,9 @@ struct NxNativeStubs {
                     stub = try copySlot(from: slot, to: .x18, start: start)
                 } else {
                     let temp: UInt32 = r == 16 ? 17 : 16
-                    stub = [Self.spill(temp, at: -16)]
-                    stub += try slotAddress(base: r, temp: temp, slot: slot, pc: start + 4)
-                    stub += [Self.ldr(r, r), Self.spill(temp, at: -16, load: true)]
+                    stub = [Self.adjust(-32), Self.spill(temp, at: 0)]
+                    stub += try slotAddress(base: r, temp: temp, slot: slot, pc: start + 8)
+                    stub += [Self.ldr(r, r), Self.spill(temp, at: 0, load: true), Self.adjust(32)]
                 }
             case NSORewriter.msrThreadPointer:
                 if r == 18 {
@@ -96,10 +96,10 @@ struct NxNativeStubs {
                 } else {
                     let address: UInt32 = r == 16 ? 15 : 16
                     let temp: UInt32 = r == 17 ? 15 : 17
-                    stub = [Self.spill(address, at: -16), Self.spill(temp, at: -24)]
-                    stub += try slotAddress(base: address, temp: temp, slot: .tls, pc: start + 8)
-                    stub += [Self.str(r, address), Self.spill(temp, at: -24, load: true),
-                             Self.spill(address, at: -16, load: true)]
+                    stub = [Self.adjust(-32), Self.spill(address, at: 0), Self.spill(temp, at: 8)]
+                    stub += try slotAddress(base: address, temp: temp, slot: .tls, pc: start + 12)
+                    stub += [Self.str(r, address), Self.spill(temp, at: 8, load: true),
+                             Self.spill(address, at: 0, load: true), Self.adjust(32)]
                 }
             case NSORewriter.msrThreadLocalRegion:
                 // TPIDRRO_EL0 is architecturally read-only at EL0.
@@ -134,12 +134,14 @@ struct NxNativeStubs {
 
     private func copySlot(from: Slot, to: Slot, start: Int64) throws -> [UInt32] {
         // Avoid physical x18 completely. The guest's x18 lives in a TSD slot.
-        var words = [Self.spill(16, at: -16), Self.spill(17, at: -24), Self.spill(15, at: -32)]
-        words += try slotAddress(base: 16, temp: 17, slot: from, pc: start + 12)
+        var words = [Self.adjust(-32)]
+        words += [Self.spill(16, at: 0), Self.spill(17, at: 8), Self.spill(15, at: 16)]
+        words += try slotAddress(base: 16, temp: 17, slot: from, pc: start + 16)
         words.append(Self.ldr(15, 16))
-        words += try slotAddress(base: 16, temp: 17, slot: to, pc: start + 32)
-        words += [Self.str(15, 16), Self.spill(15, at: -32, load: true),
-                  Self.spill(17, at: -24, load: true), Self.spill(16, at: -16, load: true)]
+        words += try slotAddress(base: 16, temp: 17, slot: to, pc: start + 36)
+        words += [Self.str(15, 16), Self.spill(15, at: 16, load: true),
+                  Self.spill(17, at: 8, load: true), Self.spill(16, at: 0, load: true),
+                  Self.adjust(32)]
         return words
     }
 
@@ -174,5 +176,13 @@ struct NxNativeStubs {
 
     private static func spill(_ register: UInt32, at byteOffset: Int, load: Bool = false) -> UInt32 {
         (load ? 0xF840_0000 : 0xF800_0000) | (UInt32(byteOffset & 0x1FF) << 12) | (31 << 5) | register
+    }
+
+    /// `sub sp, sp, #n` for a negative value, `add sp, sp, #n` for a positive one. Every stub
+    /// that spills adjusts SP, because AAPCS64 has no red zone and a signal delivered in the
+    /// window would otherwise overwrite the saved register.
+    private static func adjust(_ bytes: Int) -> UInt32 {
+        let scaled = UInt32(bytes.magnitude / 16) << 10
+        return (bytes < 0 ? 0xD100_03FF : 0x9100_03FF) | scaled
     }
 }

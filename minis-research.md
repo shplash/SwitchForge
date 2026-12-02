@@ -1,40 +1,41 @@
 # SwitchForge — Minis independent engineering audit
 
-**Live document:** findings for FreeMilk; updated 2026-12-02 03:42 UTC. Minis edits this file only.
+**Live document:** findings for FreeMilk; updated 2026-12-02 04:20 UTC. Minis edits this file only.
 
 ## 1. Current executive findings
 
-The active branch is `runtime/embedded-modules`. FreeMilk pushed the first loader integration for DMMODIDX v3; code now has an index/gate parser and an iOS loader path, but the app-level Play preflight still uses the v1/v2 parser. Thus a v3 executable is currently rejected before the newly added loader is reached. The converter still has no v3 producer, and no indexed Play/device execution is established.
+The active branch is `runtime/embedded-modules`. FreeMilk has added an uncommitted Swift v3 producer, gate-section reservation and v3 app preflight on top of the pushed loader. Independent source review and a matching C-reader probe found that the producer currently writes piece bytes at locations that do not match its index offsets, and its representative 0x2000 data-piece fixture encodes a 0x6000 file image and 0xA000 patch-piece offset that the v3 reader rejects. This makes the current producer the immediate blocker; no Swift build or current-WIP CI result is available yet. The loader and app still lack an on-device proof.
 
 **Immediate:** resolve SF-APP-001 before claiming that `fc946bd` completes v3 runtime integration. Tighten malformed key-slot and gate-register bounds before mapping/dispatch; see SF-IDX-002 and SF-GATE-003. Run the new portable adapter test, but do not confuse that with iOS remapping, a signed IPA, or device execution.
 
 ## 2. Current repository and commit state
 
 - Checkout: `/var/minis/mounts/SwitchForge` (mounted and accessible, including `.git` and the existing research file).
-- Branch/HEAD at 03:42 UTC: `runtime/embedded-modules`, `422dc360e2840355d0abe117d34f8ad802f4d7a0` (`Build the fixture index in its packed section`); it matched `origin/runtime/embedded-modules` and GitHub at the last check.
-- Recent commits from reviewed baseline `8d2751a76a3eb3d4175e5796a34ad83c157b1ad7`: `fc946bd` (“Load modules from the signed v3 index”), `4d55a94` (“Drop the unused fixture parameter”), and `422dc36` (make the fixture use the shared packed code/index section).
-- At the last worktree check, remaining uncommitted changes were mode-only changes removing executable permission from `Host/ios/tools/build_ipa.sh` and `Host/ios/tools/compile_check.py`. No source edits were left uncommitted then. Confirm before relying on this snapshot; FreeMilk is active and the mount is live.
-- The pre-existing `minis-research.md` was only `### Minis Research`; this expanded document replaces that stub. Other repository files are outside Minis’ edit authority.
+- Branch/HEAD at 04:19 UTC: `runtime/embedded-modules`, local `cb86e4218089c000d49be26fefad2c05032dd43a` (`Add the Minis audit findings`); pushed `origin/runtime/embedded-modules` is `cdbcbe19c6efbf34e6b8dfedb0e581e53dda9e11`. The local branch is one commit ahead; `cb86e42` only commits the research document.
+- Since baseline `8d2751a...`, pushed implementation commits are `fc946bd` (loader source), `4d55a94` (fixture cleanup), `422dc36` (packed-section fixture), and `cdbcbe1` (handover update). The latest producer, app preflight, mapping and test changes are **uncommitted** and visible in the mount.
+- Current uncommitted files at 04:19 UTC include `EmbedPlanner.swift`, `BuildPipeline.swift`, `ConverterPipeline.swift`, the v3 reader/loader/preflight, gate reservation, new `EmbedPlannerV3Tests.swift`, and `Scripts/producer-check`. Confirm status again before relying on this snapshot; FreeMilk is actively changing it.
+- The pre-existing `minis-research.md` was only `### Minis Research`; this expanded document replaces that stub. Minis edits only this file; it has not been staged, committed or pushed by Minis.
 
 ## 3. Immediate findings for FreeMilk
 
 ### SF-APP-001 — App preflight rejects v3 before runtime loader startup
 
-- **Severity:** High (blocks the indexed Play path) · **Confidence:** High · **Status:** Confirmed integration gap; unresolved.
-- **Relevant commit/state:** `fc946bd6c0a62daa4435457715449f2ecd2235fb`, carried into `422dc360e2840355d0abe117d34f8ad802f4d7a0`.
-- **Affected code:** `App/Sources/Host/HostRuntime.swift`, `prepare()`; `App/Sources/Host/EmbeddedModules.c`, `sf_loaded_module_index()`; `App/Sources/Backend/Modules/ModuleIndex.c`, `sf_module_index_read()`.
-- **Problem and consequence:** the app’s Play preflight still calls the v1/v2 reader, which explicitly accepts only versions 1 and 2. `prepare()` returns that error before calling `dm_ios_main()`. The new v3 loader entry in `Host/host/loader.c` is therefore not reached for a v3-bearing executable.
-- **Recommended direction:** make the preflight dispatch to the v3 validator for v3 (and retain deliberate v1/v2 behavior), share a single validated source/count contract with the host, and test no-index, each supported legacy version, valid v3, malformed v3, and that refusal occurs before runtime startup.
-- **Verification required:** application-level tests/build and then a signed, installed iPhone run through the exact v3 path. Source inspection establishes the rejection; no App/device execution was performed in this audit.
+- **Severity:** High (blocks indexed Play until the current WIP is verified) · **Confidence:** High · **Status:** Fix attempted in uncommitted WIP; not yet tested or pushed.
+- **Relevant state:** originally introduced by `fc946bd`; current candidate fix is uncommitted atop `cb86e4218089c000d49be26fefad2c05032dd43a`.
+- **Affected code:** `App/Sources/Host/HostRuntime.swift`, `prepare()`; `App/Sources/Host/EmbeddedModules.c`, new `sf_loaded_module_index_summary()`; v1/v2 `ModuleIndex.c` and v3 `ModuleIndexV3.c`.
+- **Original issue:** the app’s Play preflight called the v1/v2 reader, which explicitly accepts only versions 1 and 2, so it returned before `dm_ios_main()` and never reached the v3 loader.
+- **Attempted fix:** the current uncommitted diff dispatches a v3 index to the v3 reader, checks the separate gate table, and permits version 3 in `HostRuntime.prepare()`. This appears to address the original version mismatch at source level.
+- **Residual concern:** in the zero-gate case, `sf_loaded_module_index_summary()` ignores `sf_gate_table_read()` errors when a gate section exists but is malformed; `dm_module_source_open()` later treats that same section as an error. Keep the preflight and runtime validation consistent and test absent, valid-empty and malformed gate sections.
+- **Verification required:** C/Swift build, both v3 preflight and loader tests, malformed/no-gate cases, and then a signed installed-device run. No current-WIP App build or device test has been performed.
 
 ### SF-IDX-002 — v3 accepts thread-slot indices outside the 16 KiB key page
 
-- **Severity:** Medium (memory-safety invariant for malformed v3 input) · **Confidence:** High · **Status:** Confirmed validation defect; unresolved.
-- **Relevant commit/state:** v3 parser from `9582358e79a0`, hardened in `8d2751a76a3e`, now consumed by the loader added in `fc946bd` and present at `422dc36`.
-- **Affected code:** `App/Sources/Backend/Modules/ModuleIndexV3.c`, `sf_module_index_v3_read()` (key-index check); `Host/host/loader.c`, `install_key_page()`; `Host/host/module_source.c`, `dm_module_source_open()`.
-- **Problem and consequence:** the parser permits indices `< 0x1000`; a `0x4000`-byte page of `uint64_t` entries holds only `0x800`. Index `0x800` is already one element past the page. The loader writes `page[key_idx]` after accepting the parsed source. The writer self-validates using this same parser. This is a malformed-index path, not evidence that the current converter emits such indices.
-- **Recommended direction:** validate against the key-page byte size `0x4000 / sizeof(uint64_t)` (exclusive upper bound `0x800`) consistently in reader/writer and add boundary tests: accept `0x7ff`; reject `0x800`, `0xfff` in both serialized-reader and writer tests.
-- **Verification required:** run malformed-index tests with ASan/UBSan and prove rejection before mapping or key-page writes. No malformed runtime execution is claimed.
+- **Severity:** Medium · **Confidence:** High · **Status:** Reader/writer and producer checks fixed in current uncommitted WIP; awaiting commit/CI.
+- **Relevant state:** original defect at baseline `8d2751a...`; fix currently uncommitted atop `cb86e4218089c000d49be26fefad2c05032dd43a`.
+- **Affected code:** `ModuleIndexV3.c` `sf_module_index_v3_read()`; `Host/host/loader.c` `install_key_page()`; `EmbedPlanner.swift` `sourceLayout()`.
+- **Problem:** the baseline parser accepted indices `<0x1000`; a `0x4000`-byte key page contains `0x800` u64 entries, so 0x800 is one-past. The writer self-validates through this parser.
+- **Attempted fix:** current WIP rejects indices `>=0x800` in the v3 reader and producer; tests cover 0x7ff accepted and 0x800/0xfff rejected.
+- **Verification:** rebuilt the current reader/writer fixture in the mounted tree: `DMMODIDX v3 codec: 69 checks passed`. This is portable C test evidence, not iOS mapping/device execution. Require the next relevant CI run before marking fully resolved.
 
 ### SF-GATE-003 — Gate table permits counter destinations the rewriter deliberately rejects
 

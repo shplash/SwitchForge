@@ -143,16 +143,30 @@ final class NSORewriterTests: XCTestCase {
         XCTAssertEqual(NSORewriter.readU32(result.patched, 4), 0x30)
         XCTAssertEqual(NSORewriter.readU32(result.patched, 0x18), Self.nop)
         let patch = Int(result.patchFileOffset)
-        XCTAssertEqual(words(result.patched, at: patch, count: 7), [
-            0xF81F_03F1, 0xD53B_D070, 0x90FF_FFF1, 0xF940_0631,
-            0x8B11_0210, 0xF940_0210, 0xF85F_03F1
-        ])
-        let read = patch + 32, write = read + 68
-        XCTAssertEqual(NSORewriter.readU32(result.patched, read + 20), 0xF940_0A31) // KTLR
-        XCTAssertEqual(NSORewriter.readU32(result.patched, read + 40), 0xF940_0231) // K18
-        XCTAssertEqual(NSORewriter.readU32(result.patched, write + 20), 0xF940_0231) // K18
-        XCTAssertEqual(NSORewriter.readU32(result.patched, write + 40), 0xF940_0631) // KTLS
-        XCTAssertEqual(NSORewriter.readU32(result.patched, write + 68 + 24), 0xF900_021F) // str xzr,[x16]
+        // Every stub that spills lowers SP first and restores it last: AAPCS64 has no red
+        // zone, so a store below SP would be overwritten by a signal delivered in the window.
+        let firstStub = words(result.patched, at: patch, count: 9)
+        XCTAssertEqual(firstStub.first, 0xD100_0BFF, "sub sp, sp, #32")
+        XCTAssertEqual(firstStub.last, 0x9100_0BFF, "add sp, sp, #32")
+        XCTAssertEqual(firstStub[2], 0xD53B_D070, "mrs x16, tpidrro_el0")
+        XCTAssertEqual(firstStub[4], 0xF940_0631, "KTLS slot")
+        XCTAssertEqual(firstStub[6], 0xF940_0210, "ldr x16, [x16]")
+        let second = words(result.patched, at: patch + 40, count: 18)
+        XCTAssertEqual(second.first, 0xD100_0BFF, "sub sp, sp, #32")
+        XCTAssertEqual(second.last, 0x9100_0BFF, "add sp, sp, #32")
+        XCTAssertEqual(second[6], 0xF940_0231, "K18 slot, read")
+        XCTAssertEqual(second[11], 0xF940_0631, "KTLS slot, write")
+        XCTAssertEqual(second[8], 0xF940_020F, "ldr x15, [x16]")
+        let third = words(result.patched, at: patch + 116, count: 11)
+        XCTAssertEqual(third.first, 0xD100_0BFF, "sub sp, sp, #32")
+        XCTAssertEqual(third.last, 0x9100_0BFF, "add sp, sp, #32")
+        XCTAssertEqual(third[6], 0xF940_0631, "KTLS slot")
+        XCTAssertEqual(third[7], 0xF900_021F, "str xzr, [x16]")
+        for stub in [firstStub, second, third] {
+            for word in stub where (word & 0xFFC0_0000) == 0xF800_0000 {
+                XCTAssertEqual((word >> 12) & 0x100, 0, "a stub stores below SP without adjusting it")
+            }
+        }
     }
 
     func testRejectsUnsupportedGateRegistersAndMalformedLayouts() throws {
