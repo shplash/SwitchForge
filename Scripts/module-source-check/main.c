@@ -80,7 +80,6 @@ static void build_gates(SFGateRecord gates[3]) {
 }
 
 int main(void) {
-    static uint8_t index[SF_MODULE_V3_REGION_BYTES];
     static uint8_t code[0x20000];
     static uint8_t gate_bytes[SF_GATE_REGION_BYTES];
     SFModuleV3 modules[2];
@@ -89,12 +88,12 @@ int main(void) {
     build_index(modules, pieces);
     build_gates(gates);
 
-    require(!sf_module_index_v3_write(index, sizeof index, modules, 2, pieces, 6),
+    require(!sf_module_index_v3_write(code, sizeof code, modules, 2, pieces, 6),
             "the two-module index was not written");
     require(!sf_gate_table_write(gate_bytes, sizeof gate_bytes, gates, 3),
             "the three-gate table was not written");
 
-    const char *error = dm_module_source_open(index, sizeof index, code, sizeof code, gate_bytes, sizeof gate_bytes);
+    const char *error = dm_module_source_open(code, sizeof code, code, sizeof code, gate_bytes, sizeof gate_bytes);
     require(!error, error ? error : "the module source did not open");
     require(dm_module_source_active(), "the module source is not active");
     require(dm_module_source_count() == 2, "the module source count");
@@ -130,26 +129,26 @@ int main(void) {
     dm_module_source_close();
     require(!dm_module_source_active() && !dm_module_source_module(0), "close did not clear the source");
 
-    error = dm_module_source_open(index, sizeof index, code, 0x10000, gate_bytes, sizeof gate_bytes);
+    error = dm_module_source_open(code, sizeof code, code, 0x10000, gate_bytes, sizeof gate_bytes);
     require(error != NULL, "pieces outside the packed section accepted");
-    error = dm_module_source_open(index, sizeof index, code, sizeof code, NULL, 0);
+    error = dm_module_source_open(code, sizeof code, code, sizeof code, NULL, 0);
     require(error != NULL, "an index with gates and no gate table accepted");
 
     require(!sf_gate_table_write(gate_bytes, sizeof gate_bytes, gates, 2), "the short gate table was not written");
-    error = dm_module_source_open(index, sizeof index, code, sizeof code, gate_bytes, sizeof gate_bytes);
+    error = dm_module_source_open(code, sizeof code, code, sizeof code, gate_bytes, sizeof gate_bytes);
     require(error != NULL, "a gate table shorter than the index accepted");
 
     SFGateRecord wrong[3];
     memcpy(wrong, gates, sizeof wrong);
     wrong[0].ret_offset = 0xc000;
     require(!sf_gate_table_write(gate_bytes, sizeof gate_bytes, wrong, 3), "the misranged gate table was not written");
-    error = dm_module_source_open(index, sizeof index, code, sizeof code, gate_bytes, sizeof gate_bytes);
+    error = dm_module_source_open(code, sizeof code, code, sizeof code, gate_bytes, sizeof gate_bytes);
     require(error != NULL, "a gate return outside the patch area accepted");
 
     memcpy(wrong, gates, sizeof wrong);
     wrong[1].orig_offset = 0x1000;
     require(!sf_gate_table_write(gate_bytes, sizeof gate_bytes, wrong, 3), "the gate table with a text-end offset was not written");
-    error = dm_module_source_open(index, sizeof index, code, sizeof code, gate_bytes, sizeof gate_bytes);
+    error = dm_module_source_open(code, sizeof code, code, sizeof code, gate_bytes, sizeof gate_bytes);
     require(error != NULL, "a gate original offset at the text end accepted");
 
     memcpy(wrong, gates, sizeof wrong);
