@@ -4,9 +4,9 @@ Turn your own Nintendo Switch game dumps into an installable IPA — on the iPho
 itself. No Mac, no PC, no build server, no cloud conversion.
 
 SwitchForge is a research prototype. It reads a package, checks a key file against it,
-extracts ExeFS and RomFS, and writes the game's data as a separate image. Everything
-after that is blocked and says why. **It does not yet produce an IPA for a game, and it
-will not pretend to.**
+extracts ExeFS and RomFS, and writes the game's data as a separate image. The rest of
+the pipeline is incomplete and reports where it stops. **It does not yet produce a
+playable IPA for a game, and it will not pretend to.**
 
 ## What works, and what does not
 
@@ -20,8 +20,21 @@ will not pretend to.**
 | Choose the base game when an update is beside it | in source, unit-tested; not yet run on a dump |
 | Merge an update (BKTR patch RomFS) | not built |
 | Rewrite supported NSO modules into NxNative sidecars | in source, tested on a synthetic fixture; not run on a real dump |
-| Bind rewritten modules into a signed executable and boot them | not built; DMMODIDX v3 format work is in progress |
+| Read and write the signed module index (DMMODIDX v3) | Stage 1 codec in source, with a C check; not compiled or run yet |
+| Bind rewritten modules into a signed executable and boot them | not built; the loader hooks and producer are the next step |
 | Translate shaders, build and package a converted game IPA | not built |
+
+The next piece of work is on `runtime/embedded-modules`: a signed index that tells
+the vendored NxNative loader where each module's packed pieces live, so the loader's
+existing mapping, gate and relocation code can stay the only implementation. The
+64-byte header, 144-byte module records and packed 40-byte piece records are written
+and read by `ModuleIndexV3.c` and `ModuleIndexV3Write.c`, and
+`Scripts/module-index-v3-check` covers trailing, front and back patches, capacity and
+malformed records. That codec has **not been compiled or run here**, and the loader
+hooks, producer, gate table, below-SP spill fix and device check are not done, so
+indexed Play is still blocked. [handover/ACTIVE.md](handover/ACTIVE.md) has the
+checkpoint and next actions; the architecture is
+[handover/DMMODIDX-v3-revised-design.md](handover/DMMODIDX-v3-revised-design.md).
 
 Two titles have been through the first five steps on a physical iPhone: *The King is
 Watching* and *Balatro (0100CD801CE5E000, v0)* — this paragraph said "one title" until
@@ -90,12 +103,14 @@ to a bug report.
 - [docs/executable-generation.md](docs/executable-generation.md) — the gate in full.
 - [docs/troubleshooting.md](docs/troubleshooting.md) — what to look at when a build stops.
 - [handover/ACTIVE.md](handover/ACTIVE.md) — current embedded-module work, design status and evidence.
+- [handover/DMMODIDX-v3-revised-design.md](handover/DMMODIDX-v3-revised-design.md) — the signed module index architecture and its blockers.
 
 ## Building
 
 The app is generated from `project.yml` with `xcodegen` and built with Xcode. CI runs
 `Scripts/check-sources.sh`, compiles the app, runs the unit tests on a simulator, and
-attaches the IPA to a draft release.
+attaches the IPA to a draft release. It also runs `Scripts/check-module-index.sh` and
+`Scripts/check-module-layout.sh` for the embedded module formats.
 
 ## Licence
 
