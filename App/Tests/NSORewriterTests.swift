@@ -157,12 +157,17 @@ final class NSORewriterTests: XCTestCase {
         XCTAssertEqual(second[6], 0xF940_0A31, "KTLR slot, read")
         XCTAssertEqual(second[11], 0xF940_0231, "K18 slot, write")
         XCTAssertEqual(second[8], 0xF940_020F, "ldr x15, [x16]")
-        let third = words(result.patched, at: patch + 116, count: 11)
+        let third = words(result.patched, at: patch + 116, count: 18)
         XCTAssertEqual(third.first, 0xD100_0BFF, "sub sp, sp, #32")
         XCTAssertEqual(third.last, 0x9100_0BFF, "add sp, sp, #32")
-        XCTAssertEqual(third[5], 0xF940_0631, "KTLS slot")
-        XCTAssertEqual(third[7], 0xF900_021F, "str xzr, [x16]")
-        for stub in [firstStub, second, third] {
+        XCTAssertEqual(third[6], 0xF940_0231, "K18 slot, read")
+        XCTAssertEqual(third[11], 0xF940_0631, "KTLS slot, write")
+        let fourth = words(result.patched, at: patch + 192, count: 11)
+        XCTAssertEqual(fourth.first, 0xD100_0BFF, "sub sp, sp, #32")
+        XCTAssertEqual(fourth.last, 0x9100_0BFF, "add sp, sp, #32")
+        XCTAssertEqual(fourth[5], 0xF940_0631, "KTLS slot")
+        XCTAssertEqual(fourth[7], 0xF900_021F, "str xzr, [x16]")
+        for stub in [firstStub, second, third, fourth] {
             for word in stub where (word & 0xFFC0_0000) == 0xF800_0000 {
                 XCTAssertEqual((word >> 12) & 0x100, 0, "a stub stores below SP without adjusting it")
             }
