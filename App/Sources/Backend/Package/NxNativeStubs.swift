@@ -38,6 +38,7 @@ struct NxNativeStubs {
         }
     }
 
+    private static let switchCTRProfile: UInt32 = 0x8444_C004
     private struct Gate {
         let returnOffset: Int64
         let kind: String
@@ -79,6 +80,14 @@ struct NxNativeStubs {
                 guard r < 29 else { throw NSORewriter.Error.unsupportedSystemInstruction(site, word) }
                 gate = (opcode == NSORewriter.mrsCounter ? "cntpct" : "cntvct", r)
                 stub = try gateStub(start: start)
+            case NSORewriter.mrsCacheType:
+                if r == 31 { return 0xD503_201F }
+                if r == 18 {
+                    stub = try storeSwitchCTRInX18(start: start)
+                } else {
+                    stub = [Self.movzW(Self.switchCTRProfile, register: r),
+                            Self.movkW(Self.switchCTRProfile, register: r)]
+                }
             case NSORewriter.mrsThreadPointer, NSORewriter.mrsThreadLocalRegion:
                 if r == 31 { return 0xD503_201F }
                 let slot: Slot = opcode == NSORewriter.mrsThreadPointer ? .tls : .tlr
@@ -145,6 +154,17 @@ struct NxNativeStubs {
         return words
     }
 
+    private func storeSwitchCTRInX18(start: Int64) throws -> [UInt32] {
+        var words = [Self.adjust(-32)]
+        words += [Self.spill(16, at: 0), Self.spill(17, at: 8), Self.spill(15, at: 16)]
+        words += try slotAddress(base: 16, temp: 17, slot: .x18, pc: start + 16)
+        words += [Self.movzW(Self.switchCTRProfile, register: 15),
+                  Self.movkW(Self.switchCTRProfile, register: 15), Self.str(15, 16),
+                  Self.spill(15, at: 16, load: true),
+                  Self.spill(17, at: 8, load: true), Self.spill(16, at: 0, load: true), Self.adjust(32)]
+        return words
+    }
+
     private func slotAddress(base: UInt32, temp: UInt32, slot: Slot, pc: Int64) throws -> [UInt32] {
         // ADRP always uses 4 KB units, even inside a 16 KB Apple VM page.
         let distance = (keyPage >> 12) - ((pc + 4) >> 12)
@@ -164,6 +184,14 @@ struct NxNativeStubs {
             throw NSORewriter.Error.branchOutOfRange(from: from, to: to)
         }
         return 0x1400_0000 | (UInt32(truncatingIfNeeded: distance >> 2) & 0x03FF_FFFF)
+    }
+
+    private static func movzW(_ value: UInt32, register: UInt32) -> UInt32 {
+        0x5280_0000 | ((value & 0xffff) << 5) | register
+    }
+
+    private static func movkW(_ value: UInt32, register: UInt32) -> UInt32 {
+        0x72A0_0000 | (((value >> 16) & 0xffff) << 5) | register
     }
 
     private static func ldr(_ register: UInt32, _ base: UInt32, _ slot: UInt32 = 0) -> UInt32 {

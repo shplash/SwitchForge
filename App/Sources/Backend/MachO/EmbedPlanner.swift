@@ -634,6 +634,7 @@ enum EmbedPlanner {
         }
         let readOnly = try number(fields, "RO_OFF", name)
         let data = try number(fields, "DATA_OFF", name)
+        let textEnd = try number(fields, "TEXT_END", name)
         var indices: [UInt32] = []
         for slot in ["K18", "KTLS", "KTLR", "KGATE"] {
             // The fixups table states these in decimal after a literal tab, as `loader.c`
@@ -655,26 +656,31 @@ enum EmbedPlanner {
                     "overflows when adding PATCH_LENGTH=0x\(String(patchLength, radix: 16))")
         try require(patchOffset <= UInt64.max - 0x40, "PATCH_OFF", patchOffset,
                     "must leave at least 0x40 bytes before address overflow")
-        try require(patchLength > 0, "PATCH_LENGTH", patchLength, "must be nonzero")
         try require(patchLength % page == 0, "PATCH_LENGTH", patchLength, "must be aligned to 0x4000")
         try require(fileImageLength <= patchOffset, "FILE_IMAGE_LEN", fileImageLength,
                     "must not exceed PATCH_OFF=0x\(String(patchOffset, radix: 16))")
         try require(keyPage % page == 0, "KEY_PAGE_OFF", keyPage, "must be aligned to 0x4000")
         try require(keyPage >= data, "KEY_PAGE_OFF", keyPage,
                     "must not precede DATA_OFF=0x\(String(data, radix: 16))")
+        let (bssEnd, bssOverflow) = fileImageLength.addingReportingOverflow(guest.bssSize)
+        try require(!bssOverflow, "BSS_SIZE", guest.bssSize, "overflows when adding the initialized extent")
+        try require(keyPage >= bssEnd, "KEY_PAGE_OFF", keyPage,
+                    "must not precede BSS_END=0x\(String(bssEnd, radix: 16))")
         let (keyPageEnd, keyPageOverflow) = keyPage.addingReportingOverflow(0x4000)
         try require(!keyPageOverflow, "KEY_PAGE_OFF", keyPage, "overflows when adding KEY_PAGE_SIZE=0x4000")
-        try require(keyPageEnd <= imageSize, "KEY_PAGE_OFF", keyPage,
-                    "plus 0x4000 must not exceed IMAGE_SIZE=0x\(String(imageSize, radix: 16))")
-        try require(readOnly <= data, "RO_OFF", readOnly,
-                    "must not exceed DATA_OFF=0x\(String(data, radix: 16))")
-        try require(data % page == 0, "DATA_OFF", data, "must be aligned to 0x4000")
+        try require(keyPageEnd <= patchOffset, "KEY_PAGE_OFF", keyPage,
+                    "plus 0x4000 must not exceed PATCH_OFF=0x\(String(patchOffset, radix: 16))")
+        try require(readOnly >= textEnd && readOnly <= data, "RO_OFF", readOnly,
+                    "must be between TEXT_END=0x\(String(textEnd, radix: 16)) and DATA_OFF=0x\(String(data, radix: 16))")
+        try require(data % 0x1000 == 0, "DATA_OFF", data, "must be aligned to 0x1000")
+        try require(data >= textPieceEnd, "DATA_OFF", data,
+                    "must not precede the RX piece end 0x\(String(textPieceEnd, radix: 16))")
         try require(guest.initializedSize % 4 == 0, "INITIALIZED_SIZE", guest.initializedSize,
                     "must be a whole number of four-byte words")
         let records = try parseGates(gates, name: name, patchOffset: patchOffset,
-                                     patchLength: patchLength, textEnd: textPieceEnd)
+                                     patchLength: patchLength, textEnd: textEnd)
         return SourceLayout(patchDelta: Int64(patchOffset),
-                            imageSize: patchOffset + patchLength,
+                            imageSize: imageSize,
                             fileImageLength: fileImageLength,
                             keyPageOffset: keyPage,
                             readOnlyOffset: readOnly,

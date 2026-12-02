@@ -12,14 +12,17 @@ final class EmbedPlannerV3Tests: XCTestCase {
     private static let patchLength: UInt64 = 0x4000
     private static let buildID = "00112233445566778899aabbccddeeff"
 
-    private static func fixups(indexed: Bool = true, patch: String = "0x10000") -> String {
+    private static func fixups(
+        indexed: Bool = true, patch: String = "0x10000", keyPage: UInt64 = 0x8000,
+        textEnd: UInt64 = 0x1000, readOnly: UInt64 = 0x4000, data: UInt64 = 0x8000
+    ) -> String {
         var lines = [
             "# PATCH_OFF\t\(patch)",
-            "# KEY_PAGE_OFF\t0x8000",
+            "# KEY_PAGE_OFF\t0x\(String(keyPage, radix: 16))",
             "# KEY_PAGE_SIZE\t0x4000",
-            "# TEXT_END\t0x1000",
-            "# RO_OFF\t0x4000",
-            "# DATA_OFF\t0x8000",
+            "# TEXT_END\t0x\(String(textEnd, radix: 16))",
+            "# RO_OFF\t0x\(String(readOnly, radix: 16))",
+            "# DATA_OFF\t0x\(String(data, radix: 16))",
             "# BUILD_ID\t\(buildID)"
         ]
         if indexed {
@@ -40,6 +43,16 @@ final class EmbedPlannerV3Tests: XCTestCase {
         bytes[0x4000] = 0x2a
         bytes[Int(patchOffset)] = 0x3c
         return bytes
+    }
+
+    private static func boundaryPatched(emptyPatch: Bool = false) -> [UInt8] {
+        var bytes = Self.patched()
+        Self.store32(&bytes, 0x1008, 0x8000)
+        Self.store32(&bytes, 0x100c, 0xa000)
+        for offset in 0x3000..<0x9000 {
+            bytes[offset] = UInt8(truncatingIfNeeded: offset >> 8)
+        }
+        return emptyPatch ? Array(bytes.prefix(Int(patchOffset))) : bytes
     }
 
     private static func store32(_ bytes: inout [UInt8], _ at: Int, _ value: UInt32) {
@@ -189,21 +202,201 @@ final class EmbedPlannerV3Tests: XCTestCase {
         XCTAssertEqual(embedded.gateCount, 0, "an empty sidecar states a module with no gates")
     }
 
-    func testEmptyPatchNamesTheRejectedLength() {
-        let bytes = Array(Self.patched().prefix(Int(Self.patchOffset)))
-        XCTAssertThrowsError(try EmbedPlanner.plan(fixups: Self.fixups(), patched: bytes,
-                                                  name: "subsdk0", gates: "")) { error in
-            XCTAssertEqual(error.localizedDescription,
-                           "subsdk0 cannot be described by the v3 signed index: PATCH_LENGTH=0x0 must be nonzero.")
+    func testAnEmptyTrailingPatchKeepsItsGuestExtentWithoutStoredPatchPages() throws {
+        let bytes = Self.boundaryPatched(emptyPatch: true)
+        let fixups = Self.fixups(keyPage: 0xc000, textEnd: 0x2800, readOnly: 0x3000, data: 0x7000)
+        for gates in ["", " \t\n"] {
+            let plan = try EmbedPlanner.plan(fixups: fixups, patched: bytes, name: "subsdk0", gates: gates)
+            XCTAssertEqual(bytes.count, Int(Self.patchOffset))
+            XCTAssertEqual(plan.pieces.map { $0.bytes.count }, [0x4000, 0x5000, 0])
+            XCTAssertEqual(plan.guest?.initializedSize, 0x5000)
+            XCTAssertEqual(plan.guest?.bssSize, 0x2000)
+            let embedded = try EmbedPlanner.embed(for: .init(modules: [plan]))
+            let record = 64
+            let table = 64 + 144
+            XCTAssertEqual(embedded.version, 3)
+            XCTAssertEqual(u32(embedded.payload, 20), 3)
+            XCTAssertEqual(u32(embedded.payload, record + 36), 3)
+            XCTAssertEqual(u32(embedded.payload, record + 44), 0)
+            XCTAssertEqual(u64(embedded.payload, record + 56), Self.patchOffset)
+            XCTAssertEqual(u64(embedded.payload, record + 64), Self.patchOffset)
+            XCTAssertEqual(u64(embedded.payload, record + 72), 0xc000)
+            XCTAssertEqual(u64(embedded.payload, record + 96), 0xc000)
+            XCTAssertEqual(u32(embedded.payload, table + 80), 3)
+            XCTAssertEqual(u64(embedded.payload, table + 96), 0x10000)
+            XCTAssertEqual(u64(embedded.payload, table + 104), 0)
+            XCTAssertEqual(embedded.payload.count + embedded.trimmedTail, 0x10000)
+            XCTAssertEqual(embedded.gateCount, 0)
+            XCTAssertEqual(embedded.gates.count, 64)
+            XCTAssertEqual(u32(embedded.gates, 16), 0)
         }
     }
 
-    func testUnalignedDataOffsetNamesTheRejectedAddress() {
-        let fixups = Self.fixups().replacingOccurrences(of: "DATA_OFF\t0x8000", with: "DATA_OFF\t0x7000")
-        XCTAssertThrowsError(try EmbedPlanner.plan(fixups: fixups, patched: Self.patched(),
-                                                  name: "subsdk0", gates: "")) { error in
-            XCTAssertEqual(error.localizedDescription,
-                           "subsdk0 cannot be described by the v3 signed index: DATA_OFF=0x7000 must be aligned to 0x4000.")
+    func testAModuleFollowingAnEmptyPatchStartsAtItsPackedEnd() throws {
+        let bytes = Self.boundaryPatched(emptyPatch: true)
+        let first = try EmbedPlanner.plan(
+            fixups: Self.fixups(keyPage: 0xc000, textEnd: 0x2800, readOnly: 0x3000, data: 0x7000),
+            patched: bytes, name: "subsdk0", gates: ""
+        )
+        let nextBytes = Self.boundaryPatched()
+        let next = try EmbedPlanner.plan(
+            fixups: Self.fixups(keyPage: 0xc000, textEnd: 0x2800, readOnly: 0x3000, data: 0x5000),
+            patched: nextBytes, name: "subsdk1", gates: "0x10020\tsvc\t64\t0x100\n"
+        )
+        let embedded = try EmbedPlanner.embed(for: .init(modules: [first, next]))
+        let table = 64 + 2 * 144
+        XCTAssertEqual(u32(embedded.payload, 16), 2)
+        XCTAssertEqual(u32(embedded.payload, 20), 6)
+        XCTAssertEqual(u32(embedded.payload, 64 + 44), 0)
+        XCTAssertEqual(u32(embedded.payload, 64 + 144 + 40), 0)
+        XCTAssertEqual(u32(embedded.payload, 64 + 144 + 44), 1)
+        XCTAssertEqual(u64(embedded.payload, table + 96), 0x10000)
+        XCTAssertEqual(u64(embedded.payload, table + 104), 0)
+        XCTAssertEqual(u64(embedded.payload, table + 3 * 40 + 16), 0x10000)
+        XCTAssertEqual(Array(embedded.payload[0x4000..<0x8000]), Array(bytes[0..<0x4000]))
+        XCTAssertEqual(Array(embedded.payload[0x8000..<0xd000]), Array(bytes[0x4000..<0x9000]))
+        XCTAssertTrue(embedded.payload[0xd000..<0x10000].allSatisfy { $0 == 0 })
+        XCTAssertEqual(Array(embedded.payload[0x10000..<0x14000]), Array(nextBytes[0..<0x4000]))
+        XCTAssertEqual(embedded.gateCount, 1)
+    }
+
+    func testAnEmptyPatchStillRequiresItsGateSidecar() {
+        XCTAssertThrowsError(try EmbedPlanner.plan(
+            fixups: Self.fixups(keyPage: 0xc000, textEnd: 0x2800, readOnly: 0x3000, data: 0x7000),
+            patched: Self.boundaryPatched(emptyPatch: true), name: "subsdk0"
+        )) { error in
+            guard case .missingGates("subsdk0")? = error as? EmbedPlanner.Failure else {
+                return XCTFail("Expected missingGates, got \(error)")
+            }
+        }
+    }
+
+    func testAnEmptyPatchCannotCarryGateRows() {
+        for row in ["0x10020\tsvc\t64\t0x100\n", "0x10020\tcntpct\t20\t0x104\n"] {
+            XCTAssertThrowsError(try EmbedPlanner.plan(
+                fixups: Self.fixups(keyPage: 0xc000, textEnd: 0x2800, readOnly: 0x3000, data: 0x7000),
+                patched: Self.boundaryPatched(emptyPatch: true), name: "subsdk0", gates: row
+            )) { error in
+                guard case .invalidGate("subsdk0", _)? = error as? EmbedPlanner.Failure else {
+                    return XCTFail("Expected invalidGate, got \(error)")
+                }
+            }
+        }
+    }
+
+    func testSubFourKiBDataAlignmentIsStillRefused() {
+        XCTAssertThrowsError(try EmbedPlanner.plan(
+            fixups: Self.fixups(keyPage: 0xc000, textEnd: 0x2800, readOnly: 0x3000, data: 0x7001),
+            patched: Self.boundaryPatched(), name: "subsdk0", gates: ""
+        )) { error in
+            guard case .invalidGuestGeometry("subsdk0", "DATA_OFF", 0x7001, _)? = error as? EmbedPlanner.Failure else {
+                return XCTFail("Expected unaligned DATA_OFF, got \(error)")
+            }
+        }
+    }
+
+    func testFourKiBBoundariesAndReadOnlyBytesSharingTheLastTextPageArePreserved() throws {
+        for data in [UInt64(0x5000), 0x6000, 0x7000] {
+            let bytes = Self.boundaryPatched()
+            let plan = try EmbedPlanner.plan(
+                fixups: Self.fixups(keyPage: 0xc000, textEnd: 0x2800, readOnly: 0x3000, data: data),
+                patched: bytes, name: "main", gates: ""
+            )
+            XCTAssertEqual(plan.layout?.fileImageLength, 0x9000)
+            XCTAssertEqual(plan.guest?.bssSize, 0x2000)
+            let embedded = try EmbedPlanner.embed(for: .init(modules: [plan]))
+            let record = 64
+            let table = 64 + 144
+            XCTAssertEqual(u64(embedded.payload, record + 104), 0x2800)
+            XCTAssertEqual(u64(embedded.payload, record + 112), 0x3000)
+            XCTAssertEqual(u64(embedded.payload, record + 120), data)
+            XCTAssertEqual(u64(embedded.payload, record + 72), 0xc000)
+            XCTAssertEqual(u64(embedded.payload, record + 96), 0xc000)
+            XCTAssertEqual(u64(embedded.payload, record + 64), 0x14000)
+            XCTAssertEqual(u64(embedded.payload, table + 16), 0x4000)
+            XCTAssertEqual(u64(embedded.payload, table + 24), 0x4000)
+            XCTAssertEqual(u64(embedded.payload, table + 56), 0x8000)
+            XCTAssertEqual(u64(embedded.payload, table + 64), 0x8000)
+            XCTAssertEqual(u64(embedded.payload, table + 96), 0x10000)
+            XCTAssertEqual(u64(embedded.payload, table + 104), 0x4000)
+            XCTAssertEqual(Array(embedded.payload[0x4000..<0x8000]), Array(bytes[0..<0x4000]))
+            XCTAssertEqual(Array(embedded.payload[0x7000..<0x8000]), Array(bytes[0x3000..<0x4000]))
+            XCTAssertEqual(Array(embedded.payload[0x8000..<0xd000]), Array(bytes[0x4000..<0x9000]))
+            XCTAssertTrue(embedded.payload[0xd000..<0x10000].allSatisfy { $0 == 0 })
+            XCTAssertEqual(embedded.payload[0x4000 + Int(data)], bytes[Int(data)])
+            XCTAssertEqual(embedded.payload[0x10000], bytes[Int(Self.patchOffset)])
+        }
+    }
+
+    func testReadOnlyBeforeTrueTextEndOrAfterDataIsRefused() {
+        for readOnly in [UInt64(0x2000), 0x6000] {
+            XCTAssertThrowsError(try EmbedPlanner.plan(
+                fixups: Self.fixups(keyPage: 0xc000, textEnd: 0x2800, readOnly: readOnly, data: 0x5000),
+                patched: Self.boundaryPatched(), name: "main", gates: ""
+            )) { error in
+                guard case .invalidGuestGeometry("main", "RO_OFF", _, _)? = error as? EmbedPlanner.Failure else {
+                    return XCTFail("Expected invalid RO_OFF, got \(error)")
+                }
+            }
+        }
+    }
+
+    func testDataCannotShareTheRoundedTextPage() {
+        XCTAssertThrowsError(try EmbedPlanner.plan(
+            fixups: Self.fixups(keyPage: 0xc000, textEnd: 0x2800, readOnly: 0x3000, data: 0x3000),
+            patched: Self.boundaryPatched(), name: "main", gates: ""
+        )) { error in
+            guard case .invalidGuestGeometry("main", "DATA_OFF", 0x3000, _)? = error as? EmbedPlanner.Failure else {
+                return XCTFail("Expected DATA_OFF inside the text page, got \(error)")
+            }
+        }
+    }
+
+    func testKeyPageCannotOverlapInitializedBytesOrBss() {
+        var bssOverlap = Self.patched()
+        Self.store32(&bssOverlap, 0x100c, 0x9000)
+        for bytes in [Self.boundaryPatched(), bssOverlap] {
+            XCTAssertThrowsError(try EmbedPlanner.plan(
+                fixups: Self.fixups(data: 0x5000), patched: bytes, name: "main", gates: ""
+            )) { error in
+                guard case .invalidGuestGeometry("main", "KEY_PAGE_OFF", _, _)? = error as? EmbedPlanner.Failure else {
+                    return XCTFail("Expected key-page overlap, got \(error)")
+                }
+            }
+        }
+    }
+
+    func testKeyPageEndCannotUsePatchBytesOrOverflow() {
+        for keyPage in [UInt64(0x10000), 0xffff_ffff_ffff_c000] {
+            XCTAssertThrowsError(try EmbedPlanner.plan(
+                fixups: Self.fixups(keyPage: keyPage, data: 0x5000),
+                patched: Self.boundaryPatched(), name: "main", gates: ""
+            )) { error in
+                guard case .invalidGuestGeometry("main", "KEY_PAGE_OFF", _, _)? = error as? EmbedPlanner.Failure else {
+                    return XCTFail("Expected key-page end outside PATCH_OFF, got \(error)")
+                }
+            }
+        }
+    }
+
+    func testMalformedMod0AndBssExtentsRemainRefused() {
+        var outside = Self.boundaryPatched()
+        Self.store32(&outside, 4, UInt32.max)
+        var badMagic = Self.boundaryPatched()
+        Self.store32(&badMagic, 0x1000, 0)
+        var negativeInitialized = Self.boundaryPatched()
+        Self.store32(&negativeInitialized, 0x1008, UInt32(bitPattern: -0x2000))
+        var reversed = Self.boundaryPatched()
+        Self.store32(&reversed, 0x100c, 0x7000)
+        var beyondPatch = Self.boundaryPatched()
+        Self.store32(&beyondPatch, 0x100c, 0x10000)
+        var nonzeroBss = Self.boundaryPatched()
+        nonzeroBss[0x9000] = 1
+        for bytes in [outside, badMagic, negativeInitialized, reversed, beyondPatch, nonzeroBss] {
+            XCTAssertThrowsError(try EmbedPlanner.plan(
+                fixups: Self.fixups(keyPage: 0xc000, textEnd: 0x2800, readOnly: 0x3000, data: 0x7000),
+                patched: bytes, name: "main", gates: ""
+            ))
         }
     }
 

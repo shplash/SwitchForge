@@ -37,21 +37,56 @@ struct IndexedRewriteFixture {
                           image: image, decompressed: [], hashesVerified: [])
     }
 
+    static func emptyModule() -> NSO.Module {
+        let initializedEnd: UInt32 = 0x6124
+        let bss: UInt32 = 0x7000
+        let offsets: [UInt32] = [0, 0x3000, 0x5000]
+        let sizes: [UInt32] = [0x2540, 0x2000, initializedEnd - 0x5000]
+        let segments = NSO.segmentNames.enumerated().map { index, name in
+            NSO.Segment(name: name, fileOffset: 0, memoryOffset: offsets[index],
+                        size: sizes[index], storedSize: sizes[index], compressed: false, hashed: false)
+        }
+        var image = [UInt8](repeating: 0, count: Int(initializedEnd))
+        func word(_ at: Int, _ value: UInt32) { NSORewriter.writeU32(&image, at, value) }
+        for at in stride(from: 0, to: 0x2540, by: 4) { word(at, 0xD503_201F) }
+        word(0, 0x1400_0002)
+        word(4, 0x3000)
+        word(0x100, 0x528A_34E0)
+        word(0x104, 0xD65F_03C0)
+        word(0x253C, 0xD65F_03C0)
+        word(0x3000, 0x3044_4F4D)
+        word(0x3004, 0x100)
+        word(0x3008, initializedEnd - 0x3000)
+        word(0x300C, initializedEnd + bss - 0x3000)
+        word(0x3100, 6)
+        word(0x3108, 0x3200)
+        word(0x3110, 5)
+        word(0x3118, 0x3218)
+        image[0x3FFF] = 0x6B
+        image[0x5000] = 0xA7
+        image[Int(initializedEnd) - 1] = 0x5C
+        return NSO.Module(header: NSO.Header(flags: 0, segments: segments, bssSize: bss,
+                                            moduleID: Array(repeating: 0x22, count: 0x20)),
+                          image: image, decompressed: [], hashesVerified: [])
+    }
+
     static func main() throws {
         precondition(CommandLine.arguments.count == 2, "usage: stage-rewrite output-folder")
         let build = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
         let exefs = build.appendingPathComponent("extract/ExeFS", isDirectory: true)
         try FileManager.default.createDirectory(at: exefs, withIntermediateDirectories: true)
-        for name in ["main", "main.npdm"] {
+        for name in ["rtld", "main", "main.npdm"] {
             try Data().write(to: exefs.appendingPathComponent(name))
         }
         let modules = try NSORewriteArtifacts.stage(in: build, isCancelled: { false }) { url in
-            precondition(url.lastPathComponent == "main")
-            return module()
+            precondition(url.lastPathComponent == "rtld" || url.lastPathComponent == "main")
+            return url.lastPathComponent == "rtld" ? emptyModule() : module()
         }
-        precondition(modules.count == 1 && modules[0].name == "main")
-        precondition(!modules[0].frontPatch && modules[0].storedBytes == 0x24000)
-        precondition(modules[0].gateCount == 3 && modules[0].outstandingSites == 0)
+        precondition(modules.map(\.name) == ["rtld", "main"])
+        precondition(!modules[0].frontPatch && modules[0].storedBytes == 0x20000)
+        precondition(modules[0].gateCount == 0 && modules[0].outstandingSites == 0)
+        precondition(!modules[1].frontPatch && modules[1].storedBytes == 0x24000)
+        precondition(modules[1].gateCount == 3 && modules[1].outstandingSites == 0)
         print("Synthetic indexed fixture intentionally starts with initializedEnd=0x8124, dataSize=0x124, bssEnd=0xf124; no guest geometry is repaired after rewriting")
     }
 }

@@ -13,6 +13,7 @@ final class NSORewriterTests: XCTestCase {
     private static let mrsCNTPCT: UInt32 = 0xD53B_E020
     private static let mrsCNTVCT: UInt32 = 0xD53B_E040
     private static let mrsCNTFRQ: UInt32 = 0xD53B_E000
+    private static let mrsCTR: UInt32 = 0xD53B_0020
     private static let svc64: UInt32 = 0xD400_0801
     private static let nop: UInt32 = 0xD503_201F
 
@@ -48,6 +49,19 @@ final class NSORewriterTests: XCTestCase {
         return pc + (Int64(Int32(bitPattern: word << 6) >> 6) * 4)
     }
 
+    private func adrpTarget(_ word: UInt32, pc: Int64) -> Int64 {
+        XCTAssertEqual(word & 0x9F00_001F, 0x9000_0011)
+        var pages = Int64(((word >> 5) & 0x7FFFF) << 2 | ((word >> 29) & 3))
+        if pages & 0x10_0000 != 0 { pages -= 0x20_0000 }
+        return (pc & ~0xFFF) + (pages << 12)
+    }
+
+    private func fixupValue(_ fixups: String, field: String) throws -> Int64 {
+        let prefix = "# \(field)\t0x"
+        let line = try XCTUnwrap(fixups.split(separator: "\n").first { $0.hasPrefix(prefix) })
+        return try XCTUnwrap(Int64(line.dropFirst(prefix.count), radix: 16))
+    }
+
     func testDiagnosticOrderingAndDataIsolation() throws {
         let text = [Self.ldxrW, Self.ldxrX, Self.stxrW, Self.ldaxrW, Self.nop]
         var input = Self.module(text: text)
@@ -78,23 +92,119 @@ final class NSORewriterTests: XCTestCase {
                        Array(stride(from: UInt64(32), to: 64, by: 4)))
     }
 
+    func testNxNativeCTRUsesCortexA57ProfileAndVirtualizesX18() throws {
+        for register in UInt32(0)...UInt32(30) where register != 18 {
+            let result = try NSORewriter.rewriteForNxNative(module: Self.module(
+                text: [Self.mrsCTR | register], fixtureHeader: true
+            ))
+            XCTAssertEqual(branchTarget(NSORewriter.readU32(result.patched, 8), pc: 8), result.patchOffset)
+            let stub = words(result.patched, at: Int(result.patchFileOffset), count: 3)
+            XCTAssertEqual(stub[0], 0x5298_0080 | register)
+            XCTAssertEqual(stub[1], 0x72B0_8880 | register)
+            XCTAssertEqual(((stub[1] >> 5 & 0xffff) << 16) | (stub[0] >> 5 & 0xffff), 0x8444_C004)
+            XCTAssertEqual(branchTarget(stub[2], pc: result.patchOffset + 8), 12)
+            XCTAssertTrue(result.outstanding.isEmpty)
+            XCTAssertTrue(result.gates.isEmpty)
+        }
+
+        let zero = try NSORewriter.rewriteForNxNative(module: Self.module(
+            text: [Self.mrsCTR | 31], fixtureHeader: true
+        ))
+        XCTAssertEqual(NSORewriter.readU32(zero.patched, 8), Self.nop)
+        XCTAssertEqual(zero.patched.count, Int(zero.patchFileOffset))
+
+        let x18 = try NSORewriter.rewriteForNxNative(module: Self.module(
+            text: [Self.mrsCTR | 18], fixtureHeader: true
+        ))
+        XCTAssertEqual(branchTarget(NSORewriter.readU32(x18.patched, 8), pc: 8), x18.patchOffset)
+        let stub = words(x18.patched, at: Int(x18.patchFileOffset), count: 16)
+        XCTAssertEqual(stub[0], 0xD100_83FF)
+        XCTAssertEqual(Array(stub[1..<4]), [0xF800_03F0, 0xF800_83F1, 0xF801_03EF])
+        XCTAssertEqual(stub[4], 0xD53B_D070)
+        XCTAssertEqual(stub[5] & 0x9F00_001F, 0x9000_0011)
+        XCTAssertEqual(adrpTarget(stub[5], pc: x18.patchOffset + 20), try fixupValue(x18.fixups, field: "KEY_PAGE_OFF"))
+        XCTAssertEqual(stub[6], 0xF940_0231)
+        XCTAssertEqual(stub[7], 0x8B11_0210)
+        XCTAssertEqual(stub[8], 0x5298_008F)
+        XCTAssertEqual(stub[9], 0x72B0_888F)
+        XCTAssertEqual(stub[10], 0xF900_020F)
+        XCTAssertEqual(Array(stub[11..<15]), [0xF841_03EF, 0xF840_83F1, 0xF840_03F0, 0x9100_83FF])
+        XCTAssertEqual(((stub[9] >> 5 & 0xffff) << 16) | (stub[8] >> 5 & 0xffff), 0x8444_C004)
+        XCTAssertEqual(branchTarget(stub[15], pc: Int64(x18.patchOffset) + 60), 12)
+        XCTAssertTrue(x18.outstanding.isEmpty)
+        XCTAssertTrue(x18.gates.isEmpty)
+    }
+
+    func testNxNativeCTRRewritesBothSDKLineFieldConsumers() throws {
+        let input = Self.module(text: [
+            Self.mrsCTR | 9, 0x5310_4D29, 0x5280_008A, 0x1AC9_2149, 0xD65F_03C0,
+            Self.mrsCTR | 9, 0x1200_0D29, 0x5280_008A, 0x1AC9_2149, 0xD65F_03C0
+        ], fixtureHeader: true)
+        let result = try NSORewriter.rewriteForNxNative(module: input)
+        XCTAssertEqual(branchTarget(NSORewriter.readU32(result.patched, 8), pc: 8), result.patchOffset)
+        XCTAssertEqual(branchTarget(NSORewriter.readU32(result.patched, 28), pc: 28), result.patchOffset + 12)
+        XCTAssertEqual(words(result.patched, at: 12, count: 4), [0x5310_4D29, 0x5280_008A, 0x1AC9_2149, 0xD65F_03C0])
+        XCTAssertEqual(words(result.patched, at: 32, count: 4), [0x1200_0D29, 0x5280_008A, 0x1AC9_2149, 0xD65F_03C0])
+        let stubs = words(result.patched, at: Int(result.patchFileOffset), count: 6)
+        for index in [0, 3] {
+            let value = ((stubs[index + 1] >> 5 & 0xffff) << 16) | (stubs[index] >> 5 & 0xffff)
+            XCTAssertEqual(value, 0x8444_C004)
+            XCTAssertEqual(value & 0xf, 4)
+            XCTAssertEqual((value >> 16) & 0xf, 4)
+        }
+        XCTAssertEqual(branchTarget(stubs[2], pc: result.patchOffset + 8), 12)
+        XCTAssertEqual(branchTarget(stubs[5], pc: result.patchOffset + 20), 32)
+        XCTAssertTrue(result.outstanding.isEmpty)
+        XCTAssertTrue(result.gates.isEmpty)
+    }
+
+    func testNxNativeCTRSlotAddressAcrossADRPPageBoundary() throws {
+        let text = Array(repeating: Self.mrsCTR | 9, count: 340) + [Self.mrsCTR | 18]
+        let result = try NSORewriter.rewriteForNxNative(module: Self.module(text: text, fixtureHeader: true))
+        let site = Int64(8 + 340 * 4)
+        let stubOffset = Int(result.patchFileOffset) + 340 * 12
+        XCTAssertEqual(result.patchOffset, 0x10000)
+        XCTAssertEqual(result.patchOffset + Int64(340 * 12), 0x10FF0)
+        XCTAssertEqual(stubOffset, 0x10FF0)
+        XCTAssertEqual(branchTarget(NSORewriter.readU32(result.patched, Int(site)), pc: site), 0x10FF0)
+        let stub = words(result.patched, at: stubOffset, count: 16)
+        XCTAssertEqual(adrpTarget(stub[5], pc: 0x11004), try fixupValue(result.fixups, field: "KEY_PAGE_OFF"))
+        XCTAssertEqual(branchTarget(stub[15], pc: 0x1102C), site + 4)
+        XCTAssertTrue(result.outstanding.isEmpty)
+    }
+
+    func testNxNativeCTRBranchesBackFromFrontPatch() throws {
+        let result = try NSORewriter.rewriteForNxNative(module: Self.module(
+            text: [Self.mrsCTR | 9, Self.mrsCTR | 18], bss: 0x1200_0000, fixtureHeader: true
+        ))
+        XCTAssertEqual(result.patchOffset, -0x0100_0000)
+        XCTAssertEqual(branchTarget(NSORewriter.readU32(result.patched, 8), pc: 8), result.patchOffset)
+        XCTAssertEqual(branchTarget(NSORewriter.readU32(result.patched, 12), pc: 12), result.patchOffset + 12)
+        let stubs = words(result.patched, at: Int(result.patchFileOffset), count: 19)
+        XCTAssertEqual(branchTarget(stubs[2], pc: result.patchOffset + 8), 12)
+        XCTAssertEqual(adrpTarget(stubs[8], pc: result.patchOffset + 32), try fixupValue(result.fixups, field: "KEY_PAGE_OFF"))
+        XCTAssertEqual(branchTarget(stubs[18], pc: result.patchOffset + 72), 16)
+        XCTAssertTrue(result.outstanding.isEmpty)
+    }
+
     func testNxNativeDiagnosticsPreserveGeometryAndBoundUnhandledSamples() throws {
         let input = Self.module(text: Array(repeating: Self.mrsCNTFRQ, count: 10)
-                                + [0xD53B_0020, 0xD100_0BFF], fixtureHeader: true)
+                                + [Self.mrsCTR, 0xD100_0BFF], fixtureHeader: true)
         let result = try NSORewriter.rewriteForNxNative(module: input)
         let lines = NSORewriteArtifacts.diagnosticLines(for: result)
-        XCTAssertEqual(lines.count, 4)
+        XCTAssertEqual(lines.count, 3)
         XCTAssertTrue(lines[0].contains("DATA_OFF=0x8000"))
         XCTAssertTrue(lines[0].contains("PATCH_OFF=0x10000"))
-        XCTAssertTrue(lines[0].contains("PATCH_LENGTH=0x0"))
+        XCTAssertTrue(lines[0].contains("PATCH_LENGTH=0x4000"))
         XCTAssertTrue(lines[1].contains("unhandled mrs cntfrq_el0: count=10"))
         XCTAssertTrue(lines[1].contains("0x8:0xd53be000"))
         XCTAssertTrue(lines[1].contains("0x24:0xd53be000"))
         XCTAssertFalse(lines[1].contains("0x28:0xd53be000"))
-        XCTAssertTrue(lines[2].contains("unhandled mrs ctr_el0: count=1"))
-        XCTAssertTrue(lines[2].contains("0x30:0xd53b0020"))
-        XCTAssertTrue(lines[3].contains("unhandled misaligned sp adjustment: count=1"))
-        XCTAssertTrue(lines[3].contains("0x34:0xd1000bff"))
+        let ctrWord = NSORewriter.readU32(result.patched, 0x30)
+        XCTAssertEqual(branchTarget(ctrWord, pc: 0x30), result.patchOffset)
+        XCTAssertEqual(NSORewriter.readU32(result.patched, Int(result.patchFileOffset)), 0x5298_0080)
+        XCTAssertTrue(lines[2].contains("unhandled misaligned sp adjustment: count=1"))
+        XCTAssertTrue(lines[2].contains("0x34:0xd1000bff"))
         XCTAssertTrue(result.gates.isEmpty)
     }
 

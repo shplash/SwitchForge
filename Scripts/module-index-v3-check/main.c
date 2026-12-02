@@ -196,6 +196,95 @@ static void make_manual(uint8_t *section) {
     put64(p + 224, 0x4000);
 }
 
+static uint32_t make_empty_trailing(SFModuleV3 modules[2], SFModuleV3Piece pieces[8]) {
+    uint32_t count = make_basic(modules, pieces, 0x10000, 0);
+    modules[0].image_size = 0x10000;
+    modules[0].key_page_off = 0xc000;
+    modules[0].text_end = 0x2800;
+    modules[0].ro_offset = 0x3000;
+    modules[0].data_offset = 0x5000;
+    pieces[2].length = 0;
+    for (uint32_t i = 3; i < count; i++) pieces[i].offset -= 0x8000;
+    return count;
+}
+
+static void check_empty_trailing(uint8_t *section, size_t capacity) {
+    SFModuleV3 modules[2];
+    SFModuleV3Piece pieces[8];
+    SFModuleIndexV3 index;
+    for (uint64_t data = 0x5000; data <= 0x7000; data += 0x1000) {
+        uint32_t count = make_empty_trailing(modules, pieces);
+        modules[0].data_offset = data;
+        const char *error = sf_module_index_v3_write(section, capacity, modules, 2, pieces, count);
+        require(!error, error ? error : "empty trailing patch rejected");
+        require(read_section(section, capacity, &index), "empty trailing patch did not round-trip");
+        require(index.count == 2 && index.piece_count == 6 && !index.gate_count,
+                "empty patch changed record counts");
+        require(index.modules[0].patch_delta == 0x10000 && index.modules[0].image_size == 0x10000,
+                "empty patch changed the guest extent");
+        require(index.modules[0].ro_offset == 0x3000 && index.modules[0].data_offset == data,
+                "4 KiB guest boundaries were rounded");
+        require(index.modules[0].key_page_off + 0x4000 == index.modules[0].image_size,
+                "empty patch lost the final slot page");
+        size_t table = 64 + 2 * 144;
+        require(!memcmp(section + table + 2 * 40 + 24, (uint8_t[8]){0}, 8) &&
+                pieces[2].offset == pieces[3].offset && index.modules[1].first_piece == 3,
+                "following module does not share the empty descriptor boundary");
+    }
+
+    const char *failures[] = {
+        "empty text accepted", "empty initialized piece accepted", "gate on empty patch accepted",
+        "empty front patch accepted", "inflated empty guest extent accepted",
+        "misaligned empty descriptor accepted", "out-of-bounds empty descriptor accepted",
+        "empty descriptor inside initialized bytes accepted", "noncanonical empty descriptor accepted",
+        "RO overlapping actual text accepted", "writable data on RX page accepted",
+        "non-4-KiB DATA accepted", "slot page overlapping initialized bytes accepted",
+        "slot page beyond empty guest extent accepted", "overflowing slot page accepted",
+        "out-of-range empty-module thread slot accepted", "duplicate empty-module thread slot accepted",
+        "oversized initialized image accepted", "overflowing empty descriptor accepted",
+        "INT64_MIN empty patch offset accepted", "empty back patch accepted"
+    };
+    for (unsigned bad = 0; bad < sizeof failures / sizeof *failures; bad++) {
+        uint32_t count = make_empty_trailing(modules, pieces);
+        switch (bad) {
+        case 0: pieces[0].length = 0; break;
+        case 1: pieces[1].length = 0; break;
+        case 2: modules[0].gate_count = 1; modules[1].first_gate = 1; break;
+        case 3:
+            count = make_basic(modules, pieces, -0x1000000, 0);
+            pieces[2].length = 0; pieces[2].offset = pieces[0].offset;
+            break;
+        case 4: modules[0].image_size += 0x4000; break;
+        case 5: pieces[2].offset += 4; break;
+        case 6: pieces[2].offset = capacity + 0x4000; break;
+        case 7: pieces[2].offset = pieces[1].offset; break;
+        case 8: pieces[2].offset += 0x4000; break;
+        case 9: modules[0].text_end = 0x3800; break;
+        case 10: modules[0].data_offset = 0x3000; break;
+        case 11: modules[0].data_offset = 0x5800; break;
+        case 12: modules[0].data_offset = 0x4000; modules[0].key_page_off = 0x4000; break;
+        case 13: modules[0].key_page_off = 0x10000; break;
+        case 14: modules[0].key_page_off = UINT64_MAX - 0x3fff; break;
+        case 15: modules[0].key_indices[3] = 0x800; break;
+        case 16: modules[0].key_indices[3] = modules[0].key_indices[0]; break;
+        case 17: modules[0].file_image_len = 0x14000; break;
+        case 18: pieces[2].offset = UINT64_MAX - 0x3fff; break;
+        case 19: modules[0].patch_delta = INT64_MIN; break;
+        case 20:
+            count = make_basic(modules, pieces, -0x1000000, 1);
+            pieces[3].length = 0;
+            break;
+        }
+        require(sf_module_index_v3_write(section, capacity, modules, 2, pieces, count) != NULL,
+                failures[bad]);
+    }
+    make_empty_trailing(modules, pieces);
+    require(!sf_module_index_v3_write(section, 0xc000, modules, 1, pieces, 3),
+            "bounded empty descriptor at the end of the section rejected");
+    require(read_section(section, 0xc000, &index) && index.count == 1,
+            "one-past-section empty descriptor did not read");
+}
+
 int main(void) {
     static uint8_t section[0x200000];
     SFModuleIndexV3 index;
@@ -424,6 +513,7 @@ int main(void) {
     error = sf_module_index_v3_write(section, SF_MODULE_V3_REGION_BYTES, modules, 2, pieces, small_count);
     require(error != NULL, "writer accepted an index-only 4 KiB buffer");
 
+    check_empty_trailing(section, sizeof section);
     printf("DMMODIDX v3 codec: %d checks passed\n", checks);
     return 0;
 }

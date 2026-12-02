@@ -107,7 +107,7 @@ const char *sf_module_index_v3_read(const uint8_t *section, size_t length, SFMod
             return "An embedded module has an invalid signed patch offset.";
         if (!m->image_size || !m->file_image_len || m->file_image_len % 0x4000 ||
             !m->text_end || m->text_end % 4 || m->key_page_off % 0x4000 ||
-            m->ro_offset > m->data_offset || !m->data_offset || m->data_offset % 0x4000 ||
+            m->ro_offset > m->data_offset || !m->data_offset || m->data_offset % 0x1000 ||
             m->key_page_off < m->data_offset || m->key_page_off > UINT64_MAX - 0x4000 ||
             m->file_image_len > m->image_size || m->key_page_off + 0x4000 > m->image_size)
             return "An embedded module has invalid guest geometry.";
@@ -119,6 +119,9 @@ const char *sf_module_index_v3_read(const uint8_t *section, size_t length, SFMod
                     return "An embedded module repeats a thread-slot index.";
         }
 
+        int empty_patch = m->patch_delta > 0 && m->piece_count == 3 && !m->gate_count &&
+                          m->image_size == (uint64_t)m->patch_delta &&
+                          m->key_page_off >= m->file_image_len;
         SFModuleV3Piece pieces[4] = {0};
         for (uint32_t j = 0; j < m->piece_count; j++) {
             const uint8_t *piece_record = section + SF_MODULE_V3_HEADER_BYTES +
@@ -132,17 +135,20 @@ const char *sf_module_index_v3_read(const uint8_t *section, size_t length, SFMod
             if (pieces[j].kind != j + 1) return "An embedded module has pieces out of order.";
             if (pieces[j].offset < SF_MODULE_V3_REGION_BYTES || pieces[j].offset % 0x4000 ||
                 pieces[j].length % 4 || pieces[j].offset > length ||
-                pieces[j].length > length - pieces[j].offset || !pieces[j].length)
+                pieces[j].length > length - pieces[j].offset ||
+                (!pieces[j].length && !(j == 2 && empty_patch)))
                 return "An embedded piece is misaligned or outside the reservation.";
-            ranges[range_count][0] = pieces[j].offset;
-            ranges[range_count][1] = pieces[j].length;
-            range_count++;
+            if (pieces[j].length) {
+                ranges[range_count][0] = pieces[j].offset;
+                ranges[range_count][1] = pieces[j].length;
+                range_count++;
+            }
         }
 
         if (pieces[1].offset != pieces[0].offset + pieces[0].length ||
             m->file_image_len != pieces[0].length + pieces[1].length ||
-            m->text_end > pieces[0].length ||
-            m->ro_offset < pieces[0].length)
+            m->text_end > pieces[0].length || m->ro_offset < m->text_end ||
+            m->data_offset < pieces[0].length)
             return "An embedded module has inconsistent stored bytes.";
         if (m->patch_delta > 0) {
             uint64_t delta = (uint64_t)m->patch_delta;
@@ -150,6 +156,7 @@ const char *sf_module_index_v3_read(const uint8_t *section, size_t length, SFMod
                 delta < m->file_image_len ||
                 delta > UINT64_MAX - pieces[2].length ||
                 pieces[2].offset < pieces[1].offset + pieces[1].length ||
+                (!pieces[2].length && pieces[2].offset != pieces[1].offset + pieces[1].length) ||
                 m->image_size < delta + pieces[2].length)
                 return "An embedded module has an invalid trailing patch.";
         } else {

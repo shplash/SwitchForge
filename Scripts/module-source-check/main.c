@@ -131,6 +131,73 @@ static void check_generated(const char *code_path, const char *gate_path) {
     free(gates);
 }
 
+static void check_empty_source(void) {
+    static uint8_t code[0x1c000];
+    uint8_t gate_bytes[96];
+    SFModuleV3 modules[2];
+    SFModuleV3Piece pieces[6];
+    SFGateRecord gates[3], gate;
+    build_index(modules, pieces);
+    build_gates(gates);
+    modules[0].gate_count = 0;
+    modules[0].patch_delta = 0x10000;
+    modules[0].image_size = 0x10000;
+    modules[0].key_page_off = 0xc000;
+    modules[0].text_end = 0x2800;
+    modules[0].ro_offset = 0x3000;
+    modules[0].data_offset = 0x5000;
+    modules[1].first_gate = 0;
+    modules[1].patch_delta = 0x10000;
+    modules[1].image_size = 0x14000;
+    modules[1].key_page_off = 0xc000;
+    pieces[2].length = 0;
+    pieces[3].offset = 0xc000;
+    pieces[4].offset = 0x10000;
+    pieces[5].offset = 0x18000;
+    gates[0].ret_offset = 0x10020;
+    code[0x4000] = 0x11;
+    code[0x8000] = 0x22;
+    code[0xc000] = 0x33;
+    code[0x18000] = 0x44;
+    require(!sf_module_index_v3_write(code, sizeof code, modules, 2, pieces, 6),
+            "empty and following module index did not write");
+    require(!sf_gate_table_write(gate_bytes, sizeof gate_bytes, gates, 1),
+            "following module gate table did not write");
+    const char *error = dm_module_source_open(code, sizeof code, code, sizeof code,
+                                             gate_bytes, sizeof gate_bytes);
+    require(!error, error ? error : "empty patch source did not open");
+    const dm_source_module *empty = dm_module_source_module(0);
+    const dm_source_module *following = dm_module_source_module(1);
+    require(empty && following && dm_module_source_count() == 2, "empty source lost a module");
+    require(empty->piece_count == 3 && !empty->gate_count && empty->pieces[2].length == 0,
+            "empty source fabricated a patch or gates");
+    require(empty->pieces[2].bytes == following->pieces[0].bytes &&
+            following->pieces[0].bytes == code + 0xc000 && following->pieces[0].bytes[0] == 0x33,
+            "following text did not start at the empty descriptor boundary");
+    require(empty->ro_off == 0x3000 && empty->data_off == 0x5000 &&
+            empty->pieces[0].length == 0x4000 && empty->pieces[1].length == 0x4000,
+            "adapter rounded guest boundaries or changed mapping alignment");
+    require(empty->image_size == 0x10000 && empty->key_page_off + 0x4000 == empty->image_size,
+            "adapter truncated BSS or the final slot page");
+    require(dm_module_source_gate(empty, 0, &gate) != NULL, "gate lookup on an empty patch succeeded");
+    require(!dm_module_source_gate(following, 0, &gate) && gate.ret_offset == 0x10020 &&
+            gate.orig_offset == 0x100 && following->pieces[2].bytes[0] == 0x44,
+            "following module lost its gate or patch bytes");
+    dm_module_source_close();
+
+    require(!sf_module_index_v3_write(code, 0xc000, modules, 1, pieces, 3),
+            "terminal empty descriptor index did not write");
+    error = dm_module_source_open(code, 0xc000, code, 0xc000, NULL, 0);
+    require(!error, error ? error : "terminal empty descriptor did not open");
+    empty = dm_module_source_module(0);
+    require(empty && empty->pieces[2].bytes == code + 0xc000 && !empty->pieces[2].length,
+            "adapter did not preserve the one-past-section empty descriptor");
+    dm_module_source_close();
+    require(dm_module_source_open(code, 0xc000, code, 0xbfff, NULL, 0) != NULL,
+            "truncated packed section accepted for an empty patch module");
+    dm_module_source_close();
+}
+
 int main(int argc, char **argv) {
     if (argc == 3) {
         check_generated(argv[1], argv[2]);
@@ -253,6 +320,7 @@ int main(int argc, char **argv) {
     require(sf_gate_table_read(gate_bytes, sizeof gate_bytes, &count) != NULL, "a gate count beyond the records accepted");
     require(sf_gate_table_read(gate_bytes, sizeof gate_bytes, NULL) != NULL, "a missing gate count pointer accepted");
 
+    check_empty_source();
     printf("embedded module source: %d checks passed\n", checks);
     return 0;
 }
