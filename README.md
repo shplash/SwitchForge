@@ -20,8 +20,8 @@ playable IPA for a game, and it will not pretend to.**
 | Choose the base game when an update is beside it | in source, unit-tested; not yet run on a dump |
 | Merge an update (BKTR patch RomFS) | not built |
 | Rewrite supported NSO modules into NxNative sidecars | in source, tested on a synthetic fixture; not run on a real dump |
-| Read and write the signed module index (DMMODIDX v3), and load modules from it | the converter writes the v3 index and gate table into the reserved sections; Play accepts v3; checked in CI, not yet run on a device |
-| Bind rewritten modules into a signed executable and boot them | producer and loader path in source; a device boot is the remaining proof |
+| Read and write the signed module index (DMMODIDX v3), and load modules from it | the converter writes the v3 index and gate table into the reserved sections; Play accepts v3; the generated index opens through the real C adapter; not yet run on a device |
+| Bind rewritten modules into a signed executable and boot them | producer and loader path in source, compiled and tested on this branch; a device install and boot are the remaining proof |
 | Translate shaders, build and package a converted game IPA | not built |
 
 The next piece of work is on `runtime/embedded-modules`: a signed index that tells
