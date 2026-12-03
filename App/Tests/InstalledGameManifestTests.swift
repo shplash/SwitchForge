@@ -35,7 +35,12 @@ final class InstalledGameManifestTests: XCTestCase {
                 gates: name == "main" ? "0x10020\tsvc\t64\t0x100\n" : ""
             )
         }
-        return Data(try EmbedPlanner.embed(for: EmbedPlanner.Plan(modules: modules)).payload)
+        let embedded = try EmbedPlanner.embed(for: EmbedPlanner.Plan(modules: modules))
+        // The payload omits trailing zeros already provided by __dmcode. The reader
+        // validates piece extents against the full section, just as packaging does.
+        var section = embedded.payload
+        section.append(contentsOf: repeatElement(0, count: embedded.trimmedTail))
+        return Data(section)
     }
 
     func testEmbeddedModulesReadsEveryModuleAndGateCount() throws {
@@ -54,6 +59,17 @@ final class InstalledGameManifestTests: XCTestCase {
     func testEmbeddedModulesRejectsTruncatedIndex() throws {
         let payload = try indexedPayload()
         XCTAssertThrowsError(try InstalledGameManifest.embeddedModules(in: Data(payload.prefix(64))))
+    }
+
+    func testEmbeddedModulesRejectsMissingReservedTail() throws {
+        let section = try indexedPayload()
+        XCTAssertEqual(section.last, 0, "the fixture ends in reserved zero-filled bytes")
+        XCTAssertThrowsError(try InstalledGameManifest.embeddedModules(in: Data(section.dropLast()))) { error in
+            guard case InstalledGameManifest.Failure.invalid(let reason) = error else {
+                return XCTFail("Expected invalid, got \(error)")
+            }
+            XCTAssertTrue(reason.contains("outside the reservation"))
+        }
     }
 
     func testEmbeddedModulesRejectsUnsupportedIndex() throws {
