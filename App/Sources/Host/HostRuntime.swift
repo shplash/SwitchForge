@@ -368,35 +368,19 @@ enum HostRuntime {
 
     /// Converts a fixed-size C char array from a bridged struct to a Swift String.
     private static func cString16(_ bytes: (Int8, Int8, Int8, Int8, Int8, Int8, Int8, Int8, Int8, Int8, Int8, Int8, Int8, Int8, Int8, Int8)) -> String {
-        var cChars: [CChar] = []
-        withUnsafePointer(to: bytes) { ptr in
-            let bytePtr = UnsafeRawBufferPointer(start: ptr, count: MemoryLayout.size(ofValue: bytes))
-            for b in bytePtr {
-                if b == 0 { break }
-                cChars.append(CChar(b))
-            }
+        withUnsafeBytes(of: bytes) { buffer in
+            buffer.baseAddress?.assumingMemoryBound(to: CChar.self).map { String(cString: $0) } ?? ""
         }
-        return String(cString: cChars)
     }
     private static func cString32(_ bytes: (Int8, Int8, Int8, Int8, Int8, Int8, Int8, Int8, Int8, Int8, Int8, Int8, Int8, Int8, Int8, Int8, Int8, Int8, Int8, Int8, Int8, Int8, Int8, Int8, Int8, Int8, Int8, Int8, Int8, Int8, Int8)) -> String {
-        var cChars: [CChar] = []
-        withUnsafePointer(to: bytes) { ptr in
-            let bytePtr = UnsafeRawBufferPointer(start: ptr, count: MemoryLayout.size(ofValue: bytes))
-            for b in bytePtr {
-                if b == 0 { break }
-                cChars.append(CChar(b))
-            }
+        withUnsafeBytes(of: bytes) { buffer in
+            buffer.baseAddress?.assumingMemoryBound(to: CChar.self).map { String(cString: $0) } ?? ""
         }
         return String(cString: cChars)
     }
     private static func cString33(_ bytes: (Int8, Int8, Int8, Int8, Int8, Int8, Int8, Int8, Int8, Int8, Int8, Int8, Int8, Int8, Int8, Int8, Int8, Int8, Int8, Int8, Int8, Int8, Int8, Int8, Int8, Int8, Int8, Int8, Int8, Int8, Int8, Int8)) -> String {
-        var cChars: [CChar] = []
-        withUnsafePointer(to: bytes) { ptr in
-            let bytePtr = UnsafeRawBufferPointer(start: ptr, count: MemoryLayout.size(ofValue: bytes))
-            for b in bytePtr {
-                if b == 0 { break }
-                cChars.append(CChar(b))
-            }
+        withUnsafeBytes(of: bytes) { buffer in
+            buffer.baseAddress?.assumingMemoryBound(to: CChar.self).map { String(cString: $0) } ?? ""
         }
         return String(cString: cChars)
     }
