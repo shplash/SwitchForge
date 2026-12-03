@@ -17,20 +17,19 @@ on:
     branches:
       - main
   push:
-    # `main` publishes the IPA. A branch does not need to be listed here, because its
-    # pull request already runs this job; keeping the list short also means one push to
-    # a branch in an open pull request runs the job once, not twice.
+    # `main` publishes the IPA. Feature branches do not trigger automatic full
+    # IPA builds; they are built and tested only via pull_request or
+    # workflow_dispatch. This avoids consuming scarce macOS runners on every
+    # feature push.
     #
-    # `runtime/embedded-modules` is listed because nothing else compiles the app on it:
-    # the unit tests are the only place `HostRuntime.swift`, `BuildPipeline.swift`,
-    # `ConverterPipeline.swift` and `EmbedPlannerV3Tests.swift` are built, and this
-    # branch cannot reach them through a pull request while it is not one. Publishing
-    # stays gated to `main` below, so a working branch proves its tests without
-    # replacing the IPA a person is about to install.
+    # `runtime/embedded-modules` is listed because nothing else compiles the app
+    # on it: the unit tests are the only place `HostRuntime.swift`,
+    # `BuildPipeline.swift`, `ConverterPipeline.swift` and `EmbedPlannerV3Tests`
+    # are built, and this branch cannot reach them through a pull request while
+    # it is not one. Publishing stays gated to `main` below, so a working branch
+    # proves its tests without replacing the IPA a person is about to install.
     branches:
       - main
-      - runtime/embedded-modules
-      - runtime/king-first-launch
     paths-ignore:
       - '**.md'
       - 'LICENSE'
@@ -120,6 +119,16 @@ jobs:
     runs-on: macos-15-intel
     timeout-minutes: 30
     continue-on-error: true
+    # Only run when host sources change: the host is compiled with the iPhoneOS
+    # SDK and needs Xcode, so skip it on pushes that touch only Swift app code.
+    paths:
+      - 'Host/host/**'
+      - 'Host/ios/Sources/**'
+      - 'Host/gfx/**'
+      - 'Host/third_party/**'
+      - 'Scripts/host-compile-check.py'
+      - 'Scripts/check-sources.sh'
+      - '.github/workflows/build.yml'
     steps:
       - name: Check out the repository
         uses: actions/checkout@v7
