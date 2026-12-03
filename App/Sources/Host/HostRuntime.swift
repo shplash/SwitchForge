@@ -126,7 +126,8 @@ enum HostRuntime {
         let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         let romfsURL = documents.appendingPathComponent(RomFSIdentity.hostImageName)
         do {
-            if !try InstalledGameManifest.imageMatches(romfsURL, expectedIdentity: manifest.romFSIdentity) {
+            let matches = try InstalledGameManifest.imageMatches(romfsURL, expectedIdentity: manifest.romFSIdentity)
+            if !matches {
                 indexMessage = "The game data image does not match the installed build's RomFS identity."
                 return false
             }
