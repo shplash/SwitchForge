@@ -15,17 +15,19 @@ final class KingProbeSession {
         var block: () -> Void
         var prepare: () throws -> Void
         var stageA: () throws -> Void
-        var execute: () -> Bool
+        var execute: () throws -> Bool
         var stageB: () throws -> Void
         var validateGame: () throws -> Void
         var launchGame: () -> Void
     }
 
+    let id: UUID
     private let operations: Operations
     private(set) var phase = Phase.idle
     private(set) var message: String?
 
-    init(operations: Operations) {
+    init(id: UUID = UUID(), operations: Operations) {
+        self.id = id
         self.operations = operations
     }
 
@@ -50,8 +52,8 @@ final class KingProbeSession {
     func continueProbe() -> Bool {
         guard phase == .ready else { return false }
         phase = .executing
-        let passed = operations.execute()
         do {
+            let passed = try operations.execute()
             try operations.stageB()
             phase = passed ? .passed : .failed
             message = passed
@@ -82,5 +84,91 @@ final class KingProbeSession {
     private func fail(_ error: Error) {
         phase = .failed
         message = "\(error.localizedDescription) Guest execution remains blocked."
+    }
+}
+
+final class KingProbeRuntimeState {
+    struct Snapshot {
+        let booted: Bool
+        let busy: Bool
+        let sessionID: UUID?
+        let phase: KingProbeSession.Phase
+        let message: String?
+    }
+
+    enum NormalAdmission: Equatable {
+        case admitted
+        case alreadyBooted
+        case denied
+    }
+
+    private let lock = NSLock()
+    private var booted = false
+    private var busy = false
+    private var diagnostic = false
+    private var sessionID: UUID?
+    private var phase = KingProbeSession.Phase.idle
+    private var message: String?
+
+    var snapshot: Snapshot {
+        locked { Snapshot(booted: booted, busy: busy, sessionID: sessionID, phase: phase, message: message) }
+    }
+
+    func admitNormal() -> NormalAdmission {
+        locked {
+            if booted { return .alreadyBooted }
+            guard !busy && !diagnostic else { return .denied }
+            busy = true
+            return .admitted
+        }
+    }
+
+    func finishNormal(success: Bool, message: String?) {
+        locked {
+            booted = success
+            busy = false
+            self.message = message
+        }
+    }
+
+    func beginProbe(id: UUID) -> Bool {
+        locked {
+            guard !booted && !busy else { return false }
+            diagnostic = true
+            busy = true
+            sessionID = id
+            phase = .preparing
+            message = nil
+            return true
+        }
+    }
+
+    func admitContinuation(id: UUID, expected: KingProbeSession.Phase) -> Bool {
+        locked {
+            guard !booted && !busy && sessionID == id && phase == expected else { return false }
+            busy = true
+            if expected == .ready { phase = .executing }
+            return true
+        }
+    }
+
+    func finishProbe(id: UUID, phase: KingProbeSession.Phase, message: String?) {
+        locked {
+            guard sessionID == id else { return }
+            self.phase = phase
+            self.message = message
+            booted = phase == .continued
+            busy = false
+        }
+    }
+
+    func setMessage(_ message: String?) {
+        locked { self.message = message }
+    }
+
+    private func locked<T>(_ action: () -> T) -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return action()
     }
 }

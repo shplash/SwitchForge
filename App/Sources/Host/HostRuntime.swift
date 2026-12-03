@@ -21,59 +21,65 @@ enum HostRuntime {
     /// EmbeddedModules.c).
     private static let KING_PROBE_FUNCTION_OFFSET: UInt64 = 0x336c50
 
-    private static var booted = false
-    private static var indexMessage: String?
+    private static let runtimeState = KingProbeRuntimeState()
+    private static var indexMessage: String? {
+        get { runtimeState.snapshot.message }
+        set { runtimeState.setMessage(newValue) }
+    }
 
-    static func prepare() -> Bool {
-        if booted { return true }
-        if king_diagnostic_should_block() != 0 {
-            indexMessage = "King diagnostic mode blocks normal startup until explicit Continue."
-            return false
+    static func prepare() async -> Bool {
+        await performNormal {
+            if diagnosticEnabled || king_diagnostic_should_block() != 0 {
+                indexMessage = "King diagnostic mode blocks normal startup until explicit Continue."
+                return false
+            }
+            var version: UInt32 = 0
+            var moduleCount: UInt32 = 0
+            var gateCount: UInt32 = 0
+            if let error = sf_loaded_module_index_summary(&version, &moduleCount, &gateCount) {
+                indexMessage = String(cString: error)
+                return false
+            }
+            if version != 0 && version != 3 {
+                indexMessage = "The executable contains \(moduleCount) indexed game module(s) in index version "
+                    + "\(version), which this build cannot map for play."
+                return false
+            }
+            indexMessage = nil
+            return dm_ios_main() != 0
         }
-
-        var version: UInt32 = 0
-        var moduleCount: UInt32 = 0
-        var gateCount: UInt32 = 0
-        if let error = sf_loaded_module_index_summary(&version, &moduleCount, &gateCount) {
-            indexMessage = String(cString: error)
-            return false
-        }
-        if version != 0 && version != 3 {
-            indexMessage = "The executable contains \(moduleCount) indexed game module(s) in index version "
-                + "\(version), which this build cannot map for play."
-            return false
-        }
-        indexMessage = nil
-        booted = dm_ios_main() != 0
-        return booted
     }
 
     /// Validates the embedded module index, reserved section hashes, gate count,
     /// and module identities. Normal Play also requires matching RomFS data;
     /// the diagnostic path validates only the signed code and its manifest.
-    static func validate(game manifest: InstalledGameManifest, includeGameData: Bool) -> Bool {
+    private static func validate(game manifest: InstalledGameManifest, includeGameData: Bool) -> Bool {
+        let error = validationError(game: manifest, includeGameData: includeGameData)
+        indexMessage = error
+        return error == nil
+    }
+
+    private static func validationError(game manifest: InstalledGameManifest, includeGameData: Bool) -> String? {
+        do { try manifest.validate() }
+        catch { return error.localizedDescription }
         var version: UInt32 = 0
         var moduleCount: UInt32 = 0
         var gateCount: UInt32 = 0
         if let error = sf_loaded_module_index_summary(&version, &moduleCount, &gateCount) {
-            indexMessage = String(cString: error)
-            return false
+            return String(cString: error)
         }
         if version != 3 {
-            indexMessage = "The executable contains no v3 module index, so the game build cannot be mapped."
-            return false
+            return "The executable contains no v3 module index, so the game build cannot be mapped."
         }
 
         var rows = [SFLoadedModuleSnapshot](repeating: SFLoadedModuleSnapshot(), count: 64)
         var snapshotCount: UInt32 = 0
         var snapshotGates: UInt32 = 0
         if let error = sf_loaded_module_snapshot(&rows, UInt32(rows.count), &snapshotCount, &snapshotGates) {
-            indexMessage = String(cString: error)
-            return false
+            return String(cString: error)
         }
         if Int(snapshotCount) != manifest.modules.count {
-            indexMessage = "The embedded module count (\(snapshotCount)) does not match the manifest (\(manifest.modules.count))."
-            return false
+            return "The embedded module count (\(snapshotCount)) does not match the manifest (\(manifest.modules.count))."
         }
         for i in 0..<Int(snapshotCount) {
             var row = rows[i]
@@ -87,41 +93,34 @@ enum HostRuntime {
             }
             let expected = manifest.modules[i]
             if name != expected.name {
-                indexMessage = "Module \(i) name mismatch: embedded '\(name)', manifest '\(expected.name)'."
-                return false
+                return "Module \(i) name mismatch: embedded '\(name)', manifest '\(expected.name)'."
             }
             if buildID.caseInsensitiveCompare(expected.buildID) != .orderedSame {
-                indexMessage = "Module \(name) build ID mismatch: embedded '\(buildID)', manifest '\(expected.buildID)'."
-                return false
+                return "Module \(name) build ID mismatch: embedded '\(buildID)', manifest '\(expected.buildID)'."
             }
         }
         if Int(snapshotGates) != Int(manifest.gateCount) {
-            indexMessage = "Gate count mismatch: embedded \(snapshotGates), manifest \(manifest.gateCount)."
-            return false
+            return "Gate count mismatch: embedded \(snapshotGates), manifest \(manifest.gateCount)."
         }
 
         var codeLength: UInt64 = 0
         guard let codeBytes = sf_loaded_module_code_bytes(&codeLength), codeLength > 0 else {
-            indexMessage = "The embedded code section could not be read."
-            return false
+            return "The embedded code section could not be read."
         }
         let codeHash = SHA256.hash(data: Data(bytes: codeBytes, count: Int(codeLength)))
             .map { String(format: "%02x", $0) }.joined()
         if codeHash.lowercased() != manifest.codeSHA256.lowercased() {
-            indexMessage = "Code section SHA-256 does not match the installed build manifest."
-            return false
+            return "Code section SHA-256 does not match the installed build manifest."
         }
 
         var gateLength: UInt64 = 0
         guard let gateBytes = sf_loaded_module_gate_bytes(&gateLength), gateLength > 0 else {
-            indexMessage = "The embedded gate section could not be read."
-            return false
+            return "The embedded gate section could not be read."
         }
         let gateHash = SHA256.hash(data: Data(bytes: gateBytes, count: Int(gateLength)))
             .map { String(format: "%02x", $0) }.joined()
         if gateHash.lowercased() != manifest.gateSHA256.lowercased() {
-            indexMessage = "Gate section SHA-256 does not match the installed build manifest."
-            return false
+            return "Gate section SHA-256 does not match the installed build manifest."
         }
 
         if includeGameData {
@@ -130,30 +129,79 @@ enum HostRuntime {
             do {
                 let matches = try InstalledGameManifest.imageMatches(romfsURL, expectedIdentity: manifest.romFSIdentity)
                 if !matches {
-                    indexMessage = "The game data image does not match the installed build's RomFS identity."
-                    return false
+                    return "The game data image does not match the installed build's RomFS identity."
                 }
             } catch {
-                indexMessage = "The game data image could not be verified: \(error.localizedDescription)"
-                return false
+                return "The game data image could not be verified: \(error.localizedDescription)"
             }
         }
-        indexMessage = nil
-        return true
+        return nil
     }
 
-    static func prepare(game manifest: InstalledGameManifest) -> Bool {
-        if booted { return true }
-        let enableURL = kingProbeURL.deletingLastPathComponent().appendingPathComponent("king-probe.enable")
-        let diagnosticEnabled = ProcessInfo.processInfo.environment["DM_KING_PROBE"] == "1"
-            || FileManager.default.fileExists(atPath: enableURL.path)
-        if diagnosticEnabled || king_diagnostic_should_block() != 0 {
-            indexMessage = "King diagnostic mode is enabled. Use Run King probe, then the explicit Continue controls."
-            return false
+    static func prepare(game manifest: InstalledGameManifest) async -> Bool {
+        await performNormal {
+            if diagnosticEnabled || king_diagnostic_should_block() != 0 {
+                indexMessage = "King diagnostic mode is enabled. Use Run King probe, then the explicit Continue controls."
+                return false
+            }
+            guard validate(game: manifest, includeGameData: true) else { return false }
+            return prepareValidatedGame()
         }
-        guard validate(game: manifest, includeGameData: true) else { return false }
-        booted = dm_ios_prepare_game() != 0
-        return booted
+    }
+
+    private static var diagnosticEnabled: Bool {
+        let enableURL = kingProbeURL.deletingLastPathComponent().appendingPathComponent("king-probe.enable")
+        return ProcessInfo.processInfo.environment["DM_KING_PROBE"] == "1"
+            || FileManager.default.fileExists(atPath: enableURL.path)
+    }
+
+    private static func prepareValidatedGame() -> Bool {
+        let image = kingProbeURL.deletingLastPathComponent().appendingPathComponent(RomFSIdentity.hostImageName)
+        return image.path.withCString { dm_ios_prepare_game_at_path($0) != 0 }
+    }
+
+    enum InstalledStatus: String {
+        case verified = "King code embedded and verified"
+        case baseApp = "base app only"
+        case manifestMismatch = "manifest mismatch"
+    }
+
+    struct InstalledVerification {
+        let gameID: UUID
+        let status: InstalledStatus
+        let message: String?
+    }
+
+    static func installedVerification(gameID: UUID, manifest: InstalledGameManifest?) async -> InstalledVerification {
+        await performWork {
+            func verdict(_ status: InstalledStatus, _ message: String? = nil) -> InstalledVerification {
+                InstalledVerification(gameID: gameID, status: status, message: message)
+            }
+            var version: UInt32 = 0
+            var modules: UInt32 = 0
+            var gates: UInt32 = 0
+            if let error = sf_loaded_module_index_summary(&version, &modules, &gates) {
+                return verdict(.manifestMismatch, String(cString: error))
+            }
+            if version == 0 && manifest == nil {
+                let path = Bundle.main.bundleURL.appendingPathComponent(InstalledGameManifest.fileName).path
+                return FileManager.default.fileExists(atPath: path)
+                    ? verdict(.manifestMismatch, "The installed manifest could not be loaded.")
+                    : verdict(.baseApp)
+            }
+            guard let manifest, manifest.gameID == gameID else {
+                return verdict(.manifestMismatch, "No installed manifest associates these modules with this game.")
+            }
+            guard manifest.modules.contains(where: {
+                $0.name == "subsdk1" && $0.buildID.lowercased() == "ab62fe8edd07a6a293f885d54359e559"
+            }) else {
+                return verdict(.manifestMismatch, "The installed modules do not identify the expected King build.")
+            }
+            if let error = validationError(game: manifest, includeGameData: false) {
+                return verdict(.manifestMismatch, error)
+            }
+            return verdict(.verified)
+        }
     }
 
     private static let probeQueue = DispatchQueue(label: "com.shplash.switchforge.king-probe")
@@ -169,17 +217,15 @@ enum HostRuntime {
             .appendingPathComponent("king-probe.txt")
     }
 
-    static var kingProbePhase: KingProbeSession.Phase { probeSession?.phase ?? .idle }
+    static var kingProbeSnapshot: KingProbeRuntimeState.Snapshot { runtimeState.snapshot }
 
-    static func beginKingProbe(game manifest: InstalledGameManifest) async -> Bool {
-        await performProbe {
-            guard !booted else {
-                indexMessage = "Restart the app before probing: normal game startup was already prepared."
-                return false
-            }
+    static func beginKingProbe(game manifest: InstalledGameManifest, sessionID: UUID) async -> Bool {
+        guard runtimeState.beginProbe(id: sessionID) else { return false }
+        king_diagnostic_set_block(1)
+        return await performWork {
             let documents = kingProbeURL.deletingLastPathComponent()
             var result = KingProbeResult()
-            let session = KingProbeSession(operations: .init(
+            let session = KingProbeSession(id: sessionID, operations: .init(
                 block: { king_diagnostic_set_block(1) },
                 prepare: {
                     try Data().write(to: documents.appendingPathComponent("king-probe.enable"), options: .atomic)
@@ -210,7 +256,10 @@ enum HostRuntime {
                 },
                 execute: {
                     // Execute the mapped guest function only after explicit Continue and pre-call checks.
-                    dm_king_probe_execute(&result)
+                    let persisted = kingProbeURL.path.withCString { dm_king_probe_execute(&result, $0) }
+                    guard persisted == 1 else {
+                        throw ProbeFailure(reason: "Execution-time Stage A could not be written and synced. The guest function was not called.")
+                    }
                     dm_king_probe_finalize(&result)
                     return result.overall == 1
                 },
@@ -224,7 +273,7 @@ enum HostRuntime {
                     guard validate(game: manifest, includeGameData: true) else {
                         throw ProbeFailure(reason: indexMessage ?? "The game data could not be verified.")
                     }
-                    guard dm_ios_prepare_game() != 0 else {
+                    guard prepareValidatedGame() else {
                         throw ProbeFailure(reason: "Normal game startup requires matching game files.")
                     }
                     try Data().write(to: documents.appendingPathComponent("king-probe-continue"), options: .atomic)
@@ -232,43 +281,63 @@ enum HostRuntime {
                 launchGame: {
                     // Release only after a passing probe, durable Stage B, full validation and explicit Continue.
                     king_diagnostic_set_complete(1)
-                    booted = true
                 }
             ))
             probeSession = session
             let ready = session.begin()
-            indexMessage = session.message
+            runtimeState.finishProbe(id: session.id, phase: session.phase, message: session.message)
             return ready
         }
     }
 
-    static func continueKingProbe() async -> Bool {
-        await performProbe {
-            guard let session = probeSession else { return false }
+    static func continueKingProbe(sessionID: UUID) async -> Bool {
+        guard runtimeState.admitContinuation(id: sessionID, expected: .ready) else { return false }
+        return await performWork {
+            guard let session = probeSession, session.id == sessionID else {
+                runtimeState.finishProbe(id: sessionID, phase: .failed, message: "The diagnostic session is no longer available.")
+                return false
+            }
             let passed = session.continueProbe()
-            indexMessage = session.message
+            runtimeState.finishProbe(id: session.id, phase: session.phase, message: session.message)
             return passed
         }
     }
 
-    static func continueAfterKingProbe() async -> Bool {
-        await performProbe {
-            guard let session = probeSession else { return false }
+    static func continueAfterKingProbe(sessionID: UUID) async -> Bool {
+        guard runtimeState.admitContinuation(id: sessionID, expected: .passed) else { return false }
+        return await performWork {
+            guard let session = probeSession, session.id == sessionID else {
+                runtimeState.finishProbe(id: sessionID, phase: .failed, message: "The diagnostic session is no longer available.")
+                return false
+            }
             let continued = session.continueGame()
-            indexMessage = session.message
+            runtimeState.finishProbe(id: session.id, phase: session.phase, message: session.message)
             return continued
         }
     }
 
-    private static func performProbe(_ action: @escaping () -> Bool) async -> Bool {
+    private static func performNormal(_ action: @escaping () -> Bool) async -> Bool {
+        switch runtimeState.admitNormal() {
+        case .alreadyBooted: return true
+        case .denied: return false
+        case .admitted: break
+        }
+        return await performWork {
+            let success = action()
+            var message = indexMessage
+            if !success && message == nil, let text = front_ios_boot_message() {
+                message = String(cString: text)
+            }
+            runtimeState.finishNormal(success: success, message: message)
+            return success
+        }
+    }
+
+    private static func performWork<T>(_ action: @escaping () -> T) async -> T {
         await withCheckedContinuation { continuation in
             probeQueue.async { continuation.resume(returning: action()) }
         }
     }
 
-    static var gameFilesMessage: String? {
-        if let indexMessage { return indexMessage }
-        guard booted == false, let text = front_ios_boot_message() else { return nil }
-        return String(cString: text)
-    }
+    static var gameFilesMessage: String? { runtimeState.snapshot.message }
 }

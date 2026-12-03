@@ -96,6 +96,41 @@ void front_ios_audio_session(void) {}
     XCTAssertEqual(test_guest_calls, 0);
 }
 
+- (void)testValidatedImageOverridesAnUnrelatedRuntimeImage {
+    NSString *directory = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+    XCTAssertTrue([NSFileManager.defaultManager createDirectoryAtPath:directory withIntermediateDirectories:YES attributes:nil error:nil]);
+    NSString *path = [directory stringByAppendingPathComponent:@"validated.img"];
+    NSMutableData *image = [NSMutableData dataWithLength:32 + sizeof(img_ent)];
+    memcpy(image.mutableBytes, "DMROMFS1", 8);
+    uint64_t fields[] = {32, sizeof(img_ent), 1};
+    memcpy((uint8_t *)image.mutableBytes + 8, fields, sizeof fields);
+    img_ent root = {.a = 1};
+    memcpy((uint8_t *)image.mutableBytes + 32, &root, sizeof root);
+    XCTAssertTrue([image writeToFile:path atomically:YES]);
+    setenv("DM_ROMFS", "/unvalidated/alternate.img", 1);
+    king_diagnostic_set_block(1);
+    XCTAssertEqual(dm_ios_prepare_game_at_path(path.fileSystemRepresentation), 1);
+    XCTAssertEqualObjects(@(getenv("DM_ROMFS")), path);
+    XCTAssertEqual(test_preload_calls, 1);
+    XCTAssertEqual(test_guest_calls, 0);
+    XCTAssertEqual(king_diagnostic_should_block(), 1);
+    XCTAssertTrue([NSFileManager.defaultManager removeItemAtPath:directory error:nil]);
+}
+
+- (void)testInvalidValidatedImageCannotFallBackOrReleaseGate {
+    NSString *path = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+    setenv("DM_ROMFS", "/unvalidated/alternate.img", 1);
+    king_diagnostic_set_block(1);
+    XCTAssertEqual(dm_ios_prepare_game_at_path(path.fileSystemRepresentation), 0);
+    XCTAssertEqualObjects(@(getenv("DM_ROMFS")), @"/unvalidated/alternate.img");
+    XCTAssertEqual(dm_ios_prepare_game_at_path(NULL), 0);
+    XCTAssertEqual(dm_ios_prepare_game_at_path(""), 0);
+    XCTAssertEqual(dm_ios_prepare_game_at_path("relative.img"), 0);
+    XCTAssertEqual(test_preload_calls, 0);
+    XCTAssertEqual(test_guest_calls, 0);
+    XCTAssertEqual(king_diagnostic_should_block(), 1);
+}
+
 - (void)testEachDiagnosticRearmsCompletedGate {
     king_diagnostic_set_block(1);
     king_diagnostic_set_complete(1);

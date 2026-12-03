@@ -19,7 +19,7 @@ final class KingProbeSessionTests: XCTestCase {
                 block: { self.events.append("block") },
                 prepare: { try self.step("prepare") },
                 stageA: { try self.step("stageA") },
-                execute: { self.events.append("execute"); return self.probePasses },
+                execute: { try self.step("execute"); return self.probePasses },
                 stageB: { try self.step("stageB") },
                 validateGame: { try self.step("validateGame") },
                 launchGame: { self.events.append("launchGame") }
@@ -67,6 +67,17 @@ final class KingProbeSessionTests: XCTestCase {
         XCTAssertEqual(fixture.events, ["block", "prepare", "stageA", "execute", "stageB"])
         XCTAssertFalse(session.continueProbe())
         XCTAssertFalse(session.begin())
+    }
+
+    func testExecutionTimeStageAFailureCannotWriteStageBOrLaunch() {
+        let fixture = Fixture()
+        let session = fixture.session()
+        XCTAssertTrue(session.begin())
+        fixture.failure = "execute"
+        XCTAssertFalse(session.continueProbe())
+        XCTAssertEqual(session.phase, .failed)
+        XCTAssertFalse(session.continueGame())
+        XCTAssertEqual(fixture.events, ["block", "prepare", "stageA", "execute"])
     }
 
     func testStageBFailureCannotLaunchGame() {

@@ -76,5 +76,14 @@ typedef struct {
 /// Stage A (pre-call) appends when `stage` is 0. Stage B (post-call) is
 /// appended when `stage` is 1; all other stage values fail with EINVAL.
 int dm_king_probe_write_report(const KingProbeResult *result, const char *path, int stage);
+int dm_king_probe_execute(KingProbeResult *result, const char *report_path);
+
+static inline int dm_king_probe_ready(const KingProbeResult *result) {
+    return result && result->diagnostic_enabled && result->preload_completed &&
+        result->check_index_active && result->check_module_loaded &&
+        result->check_build_id && result->check_section_size &&
+        result->check_memory_protections && result->check_instruction_bytes &&
+        result->check_not_traced;
+}
 
 #endif

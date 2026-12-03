@@ -1921,18 +1921,13 @@ struct BuildPipeline {
                         ? "The app carries the game's rewritten code. "
                         : "**The app does not carry the game's code**, because the link stage could not place it. ")
                     + "The bundle is unsigned: the sideloader signs it. The game's data is deliberately not in it. "
-                    + (recovered == nil
-                        ? "**This IPA is built from the app's own executable, so it is the app again**: one that "
-                            + "carries no game code and does not run the game. The app carries the host, so the game's "
-                            + "system calls have an answer; no shader has been translated to Metal yet, so a game "
-                            + "whose shaders matter still stops at its first pipeline."
-                        : "**This IPA's executable had its header field read as MH_EXECUTE**, because the copy "
-                            + "this build ran in had been relabelled \(MachO.fileTypeName(MachO.fileTypeDylib)) by "
-                            + "the tool that installed it. No other byte is changed, and the file is one iOS "
-                            + "launches from a bundle — but this is the first time that has been tried, so if it "
-                            + "will not open, that header field is the thing to look at. It does not run the game: "
-                            + "it carries no game code. The app carries the host, but no shader has been translated "
-                            + "to Metal yet.")
+                    + (carriesGameCode
+                        ? "Embedding and packaging do not prove device runtime execution, shader translation or gameplay."
+                        : "This fallback IPA reuses the app's own executable and has no installed game manifest for this build. "
+                            + (recovered == nil
+                                ? ""
+                                : "Its executable's header was corrected to MH_EXECUTE without changing other bytes. ")
+                            + "Packaging it does not establish a runnable game.")
             )
         } catch {
             Diagnostics.error(.io, "Packaging failed", error)

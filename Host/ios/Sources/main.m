@@ -124,8 +124,8 @@ static void romfs_identity_report(NSString *doc) {
     fprintf(stderr, "[RED] boot: %s\n", g_boot_message);
 }
 
-static NSString *program_env(void);
-static int boot_env(int probe_only) {
+static NSString *program_env(NSString *validated_romfs);
+static int boot_env(int probe_only, NSString *validated_romfs) {
     g_boot_message[0] = 0;
     NSFileManager *fm = NSFileManager.defaultManager;
     NSString *doc = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES)[0];
@@ -175,7 +175,7 @@ static int boot_env(int probe_only) {
     NSString *lang = [NSBundle.mainBundle objectForInfoDictionaryKey:@"DMLanguage"];
     if (!getenv("DM_LANG") && [lang isKindOfClass:NSString.class] && lang.length) setenv("DM_LANG", lang.UTF8String, 0);
     fprintf(stderr, "boot: game language %s\n", getenv("DM_LANG") ?: "en-US");
-    NSString *dm = probe_only ? [res stringByAppendingPathComponent:@"dm"] : program_env();
+    NSString *dm = probe_only ? [res stringByAppendingPathComponent:@"dm"] : program_env(validated_romfs);
     if (probe_only) fprintf(stderr, "boot: King probe preload only; game data is not required; normal guest execution is blocked\n");
     if (!dm) { romfs_identity_report(doc); fprintf(stderr, "boot: game files not found (Documents/romfs.img, Documents/romfs or <App>/romfs)\n"); return 0; }
     setenv("DM_SAVE", [doc stringByAppendingPathComponent:@"save"].fileSystemRepresentation, 0);
@@ -196,7 +196,7 @@ static int boot_env(int probe_only) {
 // The host's profile is the program's (DM_PROGRAM, main.c dm_game_cur). oe::ExecuteProgram records the program and its parameters in Documents/program.bin (DM_EXEC_OUT, hle_oe.c), names it on screen, schedules a
 // notification that opens the app (front_ios.m front_program_handoff) and ends; this start reads the record and takes it away, so a later start, after the player quit the game, is at the launcher as on the Switch.
 // Started from the record, the settings screen stays away (DM_LAUNCHER=0): the player is on the way into a game. Returns the program's dm folder (the host's modules folder), nil when its game files are missing
-static NSString *program_env(void) {
+static NSString *program_env(NSString *validated_romfs) {
     NSFileManager *fm = NSFileManager.defaultManager;
     NSString *doc = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES)[0], *res = NSBundle.mainBundle.resourcePath;
     NSString *dmdir = [res stringByAppendingPathComponent:@"dm"], *msl = [res stringByAppendingPathComponent:@"msl"], *prog = nil;
@@ -217,10 +217,11 @@ static NSString *program_env(void) {
         setenv("DM_APP_DM", dmdir.fileSystemRepresentation, 1);   // the launcher's settings (Launcher.swift)
         fprintf(stderr, "boot: program %d of %s (%zu bytes of launch parameter)\n", n, [[plist stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] stringByReplacingOccurrencesOfString:@"\n" withString:@" "].UTF8String, d.length > 4 ? (size_t)d.length - 4 : 0);
     }
-    NSString *romfs = romfs_locate(prog);
-    if (!romfs) return nil;
+    NSString *romfs = validated_romfs ?: romfs_locate(prog);
+    if (!romfs || (validated_romfs &&
+        (!romfs_image_complete(romfs) || !romfs_identity_accepts(romfs)))) return nil;
     fprintf(stderr, "boot: game files %s\n", romfs.fileSystemRepresentation);
-    setenv("DM_ROMFS", romfs.fileSystemRepresentation, 0);
+    if (setenv("DM_ROMFS", romfs.fileSystemRepresentation, validated_romfs ? 1 : 0) != 0) return nil;
     setenv("DM_NVN_SHMAP", [dmdir stringByAppendingPathComponent:@"shader_map.tsv"].fileSystemRepresentation, 0);
     setenv("DM_MSL_DIR", msl.fileSystemRepresentation, 0);
     return dmdir;
@@ -283,12 +284,22 @@ int front_ios_boot_ok(void) { return g_boot_ok; }
 @end
 
 int dm_ios_main(void) {
-    @autoreleasepool { g_boot_ok = boot_env(king_diagnostic_should_block()); }
+    @autoreleasepool { g_boot_ok = boot_env(king_diagnostic_should_block(), nil); }
     return g_boot_ok;
 }
 
 int dm_ios_prepare_game(void) {
-    @autoreleasepool { g_boot_ok = boot_env(0); }
+    @autoreleasepool { g_boot_ok = boot_env(0, nil); }
+    return g_boot_ok;
+}
+
+int dm_ios_prepare_game_at_path(const char *validated_romfs_path) {
+    g_boot_ok = 0;
+    @autoreleasepool {
+        NSString *path = validated_romfs_path ? [NSString stringWithUTF8String:validated_romfs_path] : nil;
+        if (!path.isAbsolutePath) { errno = EINVAL; return 0; }
+        g_boot_ok = boot_env(0, path);
+    }
     return g_boot_ok;
 }
 

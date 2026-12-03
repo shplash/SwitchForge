@@ -7,6 +7,7 @@ struct KingProbeControlsView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var isRunning = false
     @State private var phase = KingProbeSession.Phase.idle
+    @State private var sessionID: UUID?
     @State private var message = ""
     @State private var reportRevision = 0
     @State private var reportText = ""
@@ -80,8 +81,8 @@ struct KingProbeControlsView: View {
             }
         }
         .onAppear {
-            phase = HostRuntime.kingProbePhase
-            loadReport()
+            sessionID = HostRuntime.kingProbeSnapshot.sessionID
+            refresh()
         }
         .confirmationDialog("Start normal guest execution?", isPresented: $confirmGame, titleVisibility: .visible) {
             Button("Continue to game", action: continueGame)
@@ -92,37 +93,48 @@ struct KingProbeControlsView: View {
     }
 
     private func begin() {
-        guard let manifest else { return }
+        guard !isRunning, let manifest else { return }
+        let id = UUID()
+        sessionID = id
+        confirmGame = false
         isRunning = true
         message = "Preloading indexed modules without game data. Normal guest execution is blocked."
-        Task {
-            _ = await HostRuntime.beginKingProbe(game: manifest)
+        Task { @MainActor in
+            _ = await HostRuntime.beginKingProbe(game: manifest, sessionID: id)
             refresh()
         }
     }
 
     private func continueProbe() {
+        guard !isRunning, let sessionID else { return }
         isRunning = true
         message = "Calling the checked probe function. The durable Stage A record is already saved."
-        Task {
-            _ = await HostRuntime.continueKingProbe()
+        Task { @MainActor in
+            _ = await HostRuntime.continueKingProbe(sessionID: sessionID)
             refresh()
         }
     }
 
     private func continueGame() {
+        guard !isRunning, let sessionID else { return }
         isRunning = true
         message = "Validating the full installed game and data image."
-        Task {
-            let continued = await HostRuntime.continueAfterKingProbe()
+        Task { @MainActor in
+            let continued = await HostRuntime.continueAfterKingProbe(sessionID: sessionID)
             refresh()
             if continued { onContinue() }
         }
     }
 
     private func refresh() {
-        phase = HostRuntime.kingProbePhase
-        message = HostRuntime.gameFilesMessage ?? "No diagnostic status was reported."
+        let snapshot = HostRuntime.kingProbeSnapshot
+        if sessionID == snapshot.sessionID {
+            phase = snapshot.phase
+            message = snapshot.message ?? (snapshot.busy ? "Startup preparation is still running." : "No diagnostic status was reported.")
+        } else {
+            phase = .idle
+            message = "This diagnostic session was replaced or could not start. Run a new probe before continuing."
+        }
         reportRevision += 1
         loadReport()
         isRunning = false

@@ -39,7 +39,7 @@ extern int dm_module_source_active(void);
 /// If diagnostic_mode is false, all fields are zeroed except overall=0 and
 /// diagnostic_enabled=0, and the probe is not executed.
 void dm_king_probe_precall(int diagnostic_mode, KingProbeResult *result);
-void dm_king_probe_execute(KingProbeResult *result);
+void dm_king_probe_call_checked(KingProbeResult *result);
 void dm_king_probe_finalize(KingProbeResult *result);
 
 typedef struct {
@@ -298,16 +298,12 @@ void dm_king_probe_precall(int diagnostic_mode, KingProbeResult *result) {
 #endif
 }
 
-void dm_king_probe_execute(KingProbeResult *result) {
+void dm_king_probe_call_checked(KingProbeResult *result) {
     if (!result) return;
 
 #if TARGET_OS_IPHONE
     // Only execute if all pre-call checks passed.
-    if (!result->diagnostic_enabled || !result->preload_completed ||
-        !result->check_index_active || !result->check_module_loaded ||
-        !result->check_build_id || !result->check_section_size ||
-        !result->check_memory_protections || !result->check_instruction_bytes ||
-        !result->check_not_traced) {
+    if (!dm_king_probe_ready(result)) {
         result->function_return_value = 0;
         result->check_function_executed = 0;
         return;

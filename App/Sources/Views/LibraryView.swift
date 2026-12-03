@@ -134,11 +134,12 @@ struct LibraryView: View {
                     Label(game.titleID, systemImage: "number")
                 }
                 if let built = game.lastBuiltAt {
-                    Label(built.formatted(date: .abbreviated, time: .shortened), systemImage: "checkmark.seal")
+                    Label("Last build \(built.formatted(date: .abbreviated, time: .shortened))", systemImage: "clock")
                 }
             }
             .font(.caption)
             .foregroundStyle(.secondary)
+            InstalledBuildIndicator(gameID: game.id, manifest: model.installedGame)
         }
         .padding(.vertical, 4)
         .contextMenu {
@@ -155,6 +156,7 @@ struct GameDetailView: View {
     @EnvironmentObject private var model: AppModel
     let game: GameRecord
     @State private var playing = false
+    @State private var preparing = false
 
     private var current: GameRecord {
         model.games.first { $0.id == game.id } ?? game
@@ -170,6 +172,14 @@ struct GameDetailView: View {
                 if let built = current.lastBuiltAt {
                     DetailRow(label: "Last build", value: built.formatted(date: .abbreviated, time: .shortened))
                 }
+            }
+
+            Section {
+                InstalledBuildIndicator(gameID: current.id, manifest: model.installedGame, showsDetails: true)
+            } header: {
+                Text("Installed game code")
+            } footer: {
+                Text("Checks this installation's manifest, module index and runtime section hashes. It does not verify an exported IPA, device execution or gameplay; a completed build is not proof of embedded code.")
             }
 
             if !current.notes.isEmpty {
@@ -200,18 +210,23 @@ struct GameDetailView: View {
             Section {
                 Button {
                     if let manifest = model.installedGame, manifest.gameID == current.id {
-                        if HostRuntime.prepare(game: manifest) {
-                            playing = true
-                        } else {
-                            model.lastError = HostRuntime.gameFilesMessage
-                                ?? "The runtime could not prepare this game build."
+                        preparing = true
+                        Task {
+                            defer { preparing = false }
+                            if await HostRuntime.prepare(game: manifest) {
+                                playing = true
+                            } else {
+                                model.lastError = HostRuntime.gameFilesMessage
+                                    ?? "The runtime could not prepare this game build."
+                            }
                         }
                     } else {
                         model.lastError = "No installed game build for this game. Build and export an IPA for this game first."
                     }
                 } label: {
-                    Label("Play", systemImage: "play.fill")
+                    Label(preparing ? "Preparing game…" : "Play", systemImage: "play.fill")
                 }
+                .disabled(preparing)
             } footer: {
                 Text(HostRuntime.gameFilesMessage
                      ?? "Runs the game through the built-in NxNative runtime: its settings screen, its touch gamepad and the game's own picture. The game data is read from this app's Documents folder, never from the installed app.")
@@ -245,6 +260,61 @@ struct GameDetailView: View {
     private var kingProbeURL: URL? {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("king-probe.txt")
+    }
+}
+
+private struct InstalledBuildIndicator: View {
+    let gameID: UUID
+    let manifest: InstalledGameManifest?
+    var showsDetails = false
+    @State private var verification: HostRuntime.InstalledVerification?
+
+    private struct Request: Equatable {
+        let gameID: UUID
+        let manifest: InstalledGameManifest?
+    }
+
+    private var request: Request { Request(gameID: gameID, manifest: manifest) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let verification {
+                Label("Installed build: \(verification.status.rawValue)", systemImage: symbol(for: verification.status))
+                    .font(.caption)
+                    .foregroundStyle(tint(for: verification.status))
+                if showsDetails, let message = verification.message, !message.isEmpty {
+                    Text(message)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                }
+            } else {
+                ProgressView("Checking installed game code…")
+                    .font(.caption)
+            }
+        }
+        .task(id: request) {
+            verification = nil
+            let result = await HostRuntime.installedVerification(gameID: gameID, manifest: manifest)
+            guard !Task.isCancelled, result.gameID == gameID else { return }
+            verification = result
+        }
+    }
+
+    private func symbol(for status: HostRuntime.InstalledStatus) -> String {
+        switch status {
+        case .verified: return "checkmark.shield"
+        case .baseApp: return "shippingbox"
+        case .manifestMismatch: return "exclamationmark.triangle"
+        }
+    }
+
+    private func tint(for status: HostRuntime.InstalledStatus) -> Color {
+        switch status {
+        case .verified: return .green
+        case .baseApp: return .secondary
+        case .manifestMismatch: return .orange
+        }
     }
 }
 

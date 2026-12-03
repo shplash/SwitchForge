@@ -11,11 +11,12 @@ typedef struct {
 
 int dm_ios_main(void);
 int dm_ios_prepare_game(void);
+int dm_ios_prepare_game_at_path(const char *validated_romfs_path);
 int dm_host_preload_wait(void);
 int dm_process_is_traced(void);
 int dm_king_indexed_probe(void);
 void dm_king_probe_precall(int diagnostic_mode, KingProbeResult *result);
-void dm_king_probe_execute(KingProbeResult *result);
+int dm_king_probe_execute(KingProbeResult *result, const char *report_path);
 void dm_king_probe_finalize(KingProbeResult *result);
 int king_diagnostic_should_block(void);
 void king_diagnostic_set_block(int block);
