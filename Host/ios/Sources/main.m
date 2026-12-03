@@ -229,6 +229,7 @@ static int g_boot_ok;
 
 static void *boot_thread(void *p) {
     (void)p;
+    if (king_diagnostic_should_block()) return NULL;
     static char alt[65536]; stack_t ss = {.ss_sp = alt, .ss_size = sizeof alt}; sigaltstack(&ss, 0);   // crash printing must work on the host thread too
     int rc = dm_main(g_argc, g_argv);
     fprintf(stderr, "boot: dm_main returned %d\n", rc);
@@ -248,6 +249,7 @@ void front_ios_boot(void) {   // Called by front_ios.m once the window and Metal
 // startup, and by the Swift diagnostic path after clearing the boot gate when the
 // continuation marker is present.
 void dm_ios_launch_guest(void) {
+    if (!g_boot_ok || king_diagnostic_should_block()) return;
     static int launched = 0;
     if (launched++) return;
     void front_ios_audio_session(void); front_ios_audio_session();   // set a short I/O buffer before the game opens audio output (front_ios.m)

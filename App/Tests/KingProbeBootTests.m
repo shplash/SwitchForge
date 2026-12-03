@@ -82,6 +82,8 @@ void front_ios_audio_session(void) {}
     XCTAssertTrue(getenv("DM_ROMFS") == NULL);
     XCTAssertEqual(king_diagnostic_should_block(), 1);
     front_ios_boot();
+    dm_ios_launch_guest();
+    XCTAssertTrue(boot_thread(NULL) == NULL);
     XCTAssertEqual(test_guest_calls, 0);
 }
 

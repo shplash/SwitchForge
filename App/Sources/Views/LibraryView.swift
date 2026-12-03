@@ -7,6 +7,9 @@ struct LibraryView: View {
     @State private var renaming: GameRecord?
     @State private var newName = ""
     @State private var pendingDelete: GameRecord?
+    @State private var showKingProbe = false
+    @State private var continueFromProbe = false
+    @State private var playing = false
 
     var body: some View {
         NavigationStack {
@@ -28,6 +31,9 @@ struct LibraryView: View {
             }
             .navigationTitle("Library")
             .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Button("Run King probe") { showKingProbe = true }
+                }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button {
                         showImporter = true
@@ -35,6 +41,22 @@ struct LibraryView: View {
                         Label("Import game", systemImage: "plus")
                     }
                 }
+            }
+            .sheet(isPresented: $showKingProbe, onDismiss: {
+                if continueFromProbe {
+                    continueFromProbe = false
+                    playing = true
+                }
+            }) {
+                NavigationStack {
+                    KingProbeControlsView(manifest: model.installedGame) {
+                        continueFromProbe = true
+                        showKingProbe = false
+                    }
+                }
+            }
+            .fullScreenCover(isPresented: $playing) {
+                HostRuntimeView().ignoresSafeArea()
             }
             .navigationDestination(for: GameRecord.self) { game in
                 GameDetailView(game: game)
@@ -208,7 +230,7 @@ struct GameDetailView: View {
                         KingProbeView(url: probeURL)
                     }
                 } footer: {
-                    Text("Structured result of the King module execution probe. Enable diagnostic mode by setting DM_KING_PROBE=1 in the launch environment or by creating Documents/king-probe.enable on the device.")
+                    Text("Read the saved Stage A and Stage B records. To start another diagnostic without creating files, use Run King probe in the Library toolbar.")
                 }
             }
         }

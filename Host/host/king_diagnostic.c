@@ -1,8 +1,8 @@
 #include <stdatomic.h>
 
 // King diagnostic boot gate. When set, front_ios_boot() must not start dm_main().
-// Set by the Swift diagnostic path before waiting for preload; cleared only when
-// the probe passes and the continuation marker exists.
+// Set by the Swift diagnostic path before waiting for preload; released only after
+// a passing probe, full game-data validation and explicit Continue to game.
 static _Atomic int g_king_diagnostic_block_boot = 0;
 static _Atomic int g_king_diagnostic_complete = 0;
 

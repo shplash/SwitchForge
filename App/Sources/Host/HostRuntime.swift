@@ -26,6 +26,10 @@ enum HostRuntime {
 
     static func prepare() -> Bool {
         if booted { return true }
+        if king_diagnostic_should_block() != 0 {
+            indexMessage = "King diagnostic mode blocks normal startup until explicit Continue."
+            return false
+        }
 
         var version: UInt32 = 0
         var moduleCount: UInt32 = 0
@@ -139,89 +143,127 @@ enum HostRuntime {
     }
 
     static func prepare(game manifest: InstalledGameManifest) -> Bool {
-        let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-
-        // Determine whether King diagnostic mode is opted in.
-        // Accepted sources: DM_KING_PROBE=1 in the process environment, or
-        // Documents/king-probe.enable marker file (usable on sideloaded iPhone
-        // where arbitrary launch environment variables cannot be set).
-        let enableURL = documents.appendingPathComponent("king-probe.enable")
-        let enableMarker = FileManager.default.fileExists(atPath: enableURL.path)
-        let diagnosticEnabled = ProcessInfo.processInfo.environment["DM_KING_PROBE"] == "1" || enableMarker
-        if diagnosticEnabled { king_diagnostic_set_block(1) }
-        guard validate(game: manifest, includeGameData: !diagnosticEnabled) else { return false }
-
-        if diagnosticEnabled {
-            // Block front_ios_boot() from starting dm_main() until the diagnostic
-            // completes or is cleared. This prevents UIKit from independently
-            // launching the guest while we are probing.
-            king_diagnostic_set_block(1)
-
-            // Initialise the host environment (boot_env starts the preload thread
-            // in the background). dm_ios_main() is idempotent; calling it here
-            // ensures preload is running before we wait for it.
-            let bootOk = dm_ios_main() != 0
-            if !bootOk {
-                indexMessage = "Host environment initialisation failed. Guest execution remains blocked."
-                return false
-            }
-
-            // Wait for module preloading to complete before probing.
-            let preloadRc = dm_host_preload_wait()
-            if preloadRc != 1 {
-                indexMessage = "Module preload did not complete (rc=\(preloadRc)). Guest execution remains blocked."
-                return false
-            }
-
-            // Stage A: run pre-call validation and write a durable record before
-            // touching the guest function.
-            var result = KingProbeResult()
-            dm_king_probe_precall(1, &result)
-
-            let probeURL = documents.appendingPathComponent("king-probe.txt")
-            guard dm_king_probe_write_report(&result, probeURL.path, 0) == 1 else {
-                indexMessage = "Stage A could not be written and synced. The guest function was not called. Guest execution remains blocked."
-                return false
-            }
-
-            // Execute the mapped guest function only if all pre-call checks passed.
-            dm_king_probe_execute(&result)
-            dm_king_probe_finalize(&result)
-
-            // Stage B: append post-call result and synchronise to disk.
-            guard dm_king_probe_write_report(&result, probeURL.path, 1) == 1 else {
-                indexMessage = "Stage B could not be written and synced. Guest execution remains blocked."
-                return false
-            }
-
-            // Gate normal guest execution: only unblock when the probe passed
-            // AND the continuation marker exists.
-            let continueURL = documents.appendingPathComponent("king-probe-continue")
-            let continueMarker = FileManager.default.fileExists(atPath: continueURL.path)
-            if result.overall == 1 && continueMarker {
-                guard validate(game: manifest, includeGameData: true) else { return false }
-                guard dm_ios_prepare_game() != 0 else {
-                    indexMessage = "Game files are required for normal guest execution. Guest execution remains blocked."
-                    return false
-                }
-                king_diagnostic_set_complete(1)
-                // Launch the guest on a detached thread (front_ios_boot() may have
-                // already returned early due to the boot gate).
-                dm_ios_launch_guest()
-                indexMessage = nil
-            } else {
-                // Keep the boot gate blocked; normal guest execution cannot proceed.
-                if result.overall != 1 {
-                    indexMessage = "King execution probe failed (overall=0). Guest execution blocked. See Documents/king-probe.txt."
-                } else {
-                    indexMessage = "King execution probe passed but continuation marker is absent. Guest execution blocked."
-                }
-                return false
-            }
+        if booted { return true }
+        let enableURL = kingProbeURL.deletingLastPathComponent().appendingPathComponent("king-probe.enable")
+        let diagnosticEnabled = ProcessInfo.processInfo.environment["DM_KING_PROBE"] == "1"
+            || FileManager.default.fileExists(atPath: enableURL.path)
+        if diagnosticEnabled || king_diagnostic_should_block() != 0 {
+            indexMessage = "King diagnostic mode is enabled. Use Run King probe, then the explicit Continue controls."
+            return false
         }
-
-        booted = dm_ios_main() != 0
+        guard validate(game: manifest, includeGameData: true) else { return false }
+        booted = dm_ios_prepare_game() != 0
         return booted
+    }
+
+    private static let probeQueue = DispatchQueue(label: "com.shplash.switchforge.king-probe")
+    private static var probeSession: KingProbeSession?
+
+    private struct ProbeFailure: LocalizedError {
+        let reason: String
+        var errorDescription: String? { reason }
+    }
+
+    static var kingProbeURL: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("king-probe.txt")
+    }
+
+    static var kingProbePhase: KingProbeSession.Phase { probeSession?.phase ?? .idle }
+
+    static func beginKingProbe(game manifest: InstalledGameManifest) async -> Bool {
+        await performProbe {
+            guard !booted else {
+                indexMessage = "Restart the app before probing: normal game startup was already prepared."
+                return false
+            }
+            let documents = kingProbeURL.deletingLastPathComponent()
+            var result = KingProbeResult()
+            let session = KingProbeSession(operations: .init(
+                block: { king_diagnostic_set_block(1) },
+                prepare: {
+                    try Data().write(to: documents.appendingPathComponent("king-probe.enable"), options: .atomic)
+                    guard manifest.modules.contains(where: {
+                        $0.name == "subsdk1" && $0.buildID.lowercased() == "ab62fe8edd07a6a293f885d54359e559"
+                    }) else {
+                        throw ProbeFailure(reason: "This installed build does not contain the expected King subsdk1 build.")
+                    }
+                    guard validate(game: manifest, includeGameData: false) else {
+                        throw ProbeFailure(reason: indexMessage ?? "The embedded game code could not be verified.")
+                    }
+                    // Initialise the host environment and start module preload without game data.
+                    guard dm_ios_main() != 0 else {
+                        throw ProbeFailure(reason: "Host environment initialisation failed.")
+                    }
+                    // Wait for module preloading to complete before probing.
+                    let preloadRC = dm_host_preload_wait()
+                    guard preloadRC == 1 else {
+                        throw ProbeFailure(reason: "Module preload did not complete (rc=\(preloadRC)).")
+                    }
+                },
+                stageA: {
+                    // Stage A: validate and persist before any guest call; then wait for Continue.
+                    dm_king_probe_precall(1, &result)
+                    guard dm_king_probe_write_report(&result, kingProbeURL.path, 0) == 1 else {
+                        throw ProbeFailure(reason: "Stage A could not be written and synced. The guest function was not called.")
+                    }
+                },
+                execute: {
+                    // Execute the mapped guest function only after explicit Continue and pre-call checks.
+                    dm_king_probe_execute(&result)
+                    dm_king_probe_finalize(&result)
+                    return result.overall == 1
+                },
+                stageB: {
+                    // Stage B: append post-call result and synchronise to disk.
+                    guard dm_king_probe_write_report(&result, kingProbeURL.path, 1) == 1 else {
+                        throw ProbeFailure(reason: "Stage B could not be written and synced.")
+                    }
+                },
+                validateGame: {
+                    guard validate(game: manifest, includeGameData: true) else {
+                        throw ProbeFailure(reason: indexMessage ?? "The game data could not be verified.")
+                    }
+                    guard dm_ios_prepare_game() != 0 else {
+                        throw ProbeFailure(reason: "Normal game startup requires matching game files.")
+                    }
+                    try Data().write(to: documents.appendingPathComponent("king-probe-continue"), options: .atomic)
+                },
+                launchGame: {
+                    // Release only after a passing probe, durable Stage B, full validation and explicit Continue.
+                    king_diagnostic_set_complete(1)
+                    booted = true
+                }
+            ))
+            probeSession = session
+            let ready = session.begin()
+            indexMessage = session.message
+            return ready
+        }
+    }
+
+    static func continueKingProbe() async -> Bool {
+        await performProbe {
+            guard let session = probeSession else { return false }
+            let passed = session.continueProbe()
+            indexMessage = session.message
+            return passed
+        }
+    }
+
+    static func continueAfterKingProbe() async -> Bool {
+        await performProbe {
+            guard let session = probeSession else { return false }
+            let continued = session.continueGame()
+            indexMessage = session.message
+            return continued
+        }
+    }
+
+    private static func performProbe(_ action: @escaping () -> Bool) async -> Bool {
+        await withCheckedContinuation { continuation in
+            probeQueue.async { continuation.resume(returning: action()) }
+        }
     }
 
     static var gameFilesMessage: String? {
