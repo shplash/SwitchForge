@@ -1569,7 +1569,7 @@ struct BuildPipeline {
                 "needed \(payload.count) byte(s)",
                 "reserved \(reserved.size) byte(s)"
             ])
-            report(LogLine(level: .error, text: "  " + message))
+            report(LogLine(level: .bad, text: "  " + message))
             return .failed(message)
         }
 
