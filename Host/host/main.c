@@ -193,28 +193,6 @@ int dm_process_is_traced(void) {
     if (sysctl(mib, 4, &kp, &n, NULL, 0) || !n) return -1;
     return (kp.kp_proc.p_flag & P_TRACED) != 0;
 }
-// King diagnostic boot gate. When set, front_ios_boot() must not start dm_main().
-// Set by the Swift diagnostic path before waiting for preload; cleared only when
-// the probe passes and the continuation marker exists.
-static _Atomic int g_king_diagnostic_block_boot = 0;
-static _Atomic int g_king_diagnostic_complete = 0;
-
-// Returns 1 when the diagnostic boot gate is blocking normal guest execution.
-int king_diagnostic_should_block(void) {
-    return atomic_load(&g_king_diagnostic_block_boot) && !atomic_load(&g_king_diagnostic_complete);
-}
-
-// Call from the Swift diagnostic path before running the probe: block front_ios_boot()
-// from starting dm_main() until the diagnostic completes or is cleared.
-void king_diagnostic_set_block(int block) {
-    if (block) atomic_store(&g_king_diagnostic_complete, 0);
-    atomic_store(&g_king_diagnostic_block_boot, block ? 1 : 0);
-}
-
-// Call from the Swift diagnostic path when the probe completes: release the boot gate.
-void king_diagnostic_set_complete(int complete) {
-    atomic_store(&g_king_diagnostic_complete, complete ? 1 : 0);
-}
 int main(int argc, char **argv) {
     { int mtl_pso_prebuild_tool(void); int r = mtl_pso_prebuild_tool(); if (r) return r == 2; }   // DM_PSO_PREBUILD=tool: what a first start would build, made with no game (nvn_mtl.m)
     if (getenv("DM_PRELOAD")) dm_host_preload_start(argc, argv);   // Exercise the early-start path on Mac (on iOS it is called from the App's main())

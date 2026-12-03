@@ -10,6 +10,7 @@ typedef struct {
 } SFLoadedModuleSnapshot;
 
 int dm_ios_main(void);
+int dm_ios_prepare_game(void);
 int dm_host_preload_wait(void);
 int dm_process_is_traced(void);
 int dm_king_indexed_probe(void);

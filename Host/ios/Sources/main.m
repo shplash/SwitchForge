@@ -125,7 +125,8 @@ static void romfs_identity_report(NSString *doc) {
 }
 
 static NSString *program_env(void);
-static int boot_env(void) {
+static int boot_env(int probe_only) {
+    g_boot_message[0] = 0;
     NSFileManager *fm = NSFileManager.defaultManager;
     NSString *doc = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES)[0];
     NSString *res = NSBundle.mainBundle.resourcePath;
@@ -174,7 +175,8 @@ static int boot_env(void) {
     NSString *lang = [NSBundle.mainBundle objectForInfoDictionaryKey:@"DMLanguage"];
     if (!getenv("DM_LANG") && [lang isKindOfClass:NSString.class] && lang.length) setenv("DM_LANG", lang.UTF8String, 0);
     fprintf(stderr, "boot: game language %s\n", getenv("DM_LANG") ?: "en-US");
-    NSString *dm = program_env();
+    NSString *dm = probe_only ? [res stringByAppendingPathComponent:@"dm"] : program_env();
+    if (probe_only) fprintf(stderr, "boot: King probe preload only; game data is not required; normal guest execution is blocked\n");
     if (!dm) { romfs_identity_report(doc); fprintf(stderr, "boot: game files not found (Documents/romfs.img, Documents/romfs or <App>/romfs)\n"); return 0; }
     setenv("DM_SAVE", [doc stringByAppendingPathComponent:@"save"].fileSystemRepresentation, 0);
     setenv("DM_TEMP", [doc stringByAppendingPathComponent:@"temp"].fileSystemRepresentation, 0);
@@ -279,7 +281,12 @@ int front_ios_boot_ok(void) { return g_boot_ok; }
 @end
 
 int dm_ios_main(void) {
-    @autoreleasepool { g_boot_ok = boot_env(); }
+    @autoreleasepool { g_boot_ok = boot_env(king_diagnostic_should_block()); }
+    return g_boot_ok;
+}
+
+int dm_ios_prepare_game(void) {
+    @autoreleasepool { g_boot_ok = boot_env(0); }
     return g_boot_ok;
 }
 

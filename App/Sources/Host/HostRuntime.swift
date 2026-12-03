@@ -44,19 +44,10 @@ enum HostRuntime {
         return booted
     }
 
-    /// Prepares the runtime for a specific installed game build.
-    ///
     /// Validates the embedded module index, reserved section hashes, gate count,
-    /// module names/build IDs, and ROMFS identity before calling `dm_ios_main`.
-    /// Returns false with `gameFilesMessage` set on any validation failure.
-    ///
-    /// When King diagnostic mode is enabled (DM_KING_PROBE=1 in the environment
-    /// or Documents/king-probe.enable marker file), runs the King execution probe
-    /// after all validation passes, writes a crash-resilient diagnostic report
-    /// to Documents/king-probe.txt (Stage A before the guest call, Stage B after),
-    /// and gates normal guest execution behind the boot gate and the optional
-    /// Documents/king-probe-continue marker.
-    static func prepare(game manifest: InstalledGameManifest) -> Bool {
+    /// and module identities. Normal Play also requires matching RomFS data;
+    /// the diagnostic path validates only the signed code and its manifest.
+    static func validate(game manifest: InstalledGameManifest, includeGameData: Bool) -> Bool {
         var version: UInt32 = 0
         var moduleCount: UInt32 = 0
         var gateCount: UInt32 = 0
@@ -129,20 +120,26 @@ enum HostRuntime {
             return false
         }
 
-        let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        let romfsURL = documents.appendingPathComponent(RomFSIdentity.hostImageName)
-        do {
-            let matches = try InstalledGameManifest.imageMatches(romfsURL, expectedIdentity: manifest.romFSIdentity)
-            if !matches {
-                indexMessage = "The game data image does not match the installed build's RomFS identity."
+        if includeGameData {
+            let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            let romfsURL = documents.appendingPathComponent(RomFSIdentity.hostImageName)
+            do {
+                let matches = try InstalledGameManifest.imageMatches(romfsURL, expectedIdentity: manifest.romFSIdentity)
+                if !matches {
+                    indexMessage = "The game data image does not match the installed build's RomFS identity."
+                    return false
+                }
+            } catch {
+                indexMessage = "The game data image could not be verified: \(error.localizedDescription)"
                 return false
             }
-        } catch {
-            indexMessage = "The game data image could not be verified: \(error.localizedDescription)"
-            return false
         }
-
         indexMessage = nil
+        return true
+    }
+
+    static func prepare(game manifest: InstalledGameManifest) -> Bool {
+        let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
 
         // Determine whether King diagnostic mode is opted in.
         // Accepted sources: DM_KING_PROBE=1 in the process environment, or
@@ -151,6 +148,8 @@ enum HostRuntime {
         let enableURL = documents.appendingPathComponent("king-probe.enable")
         let enableMarker = FileManager.default.fileExists(atPath: enableURL.path)
         let diagnosticEnabled = ProcessInfo.processInfo.environment["DM_KING_PROBE"] == "1" || enableMarker
+        if diagnosticEnabled { king_diagnostic_set_block(1) }
+        guard validate(game: manifest, includeGameData: !diagnosticEnabled) else { return false }
 
         if diagnosticEnabled {
             // Block front_ios_boot() from starting dm_main() until the diagnostic
@@ -200,6 +199,11 @@ enum HostRuntime {
             let continueURL = documents.appendingPathComponent("king-probe-continue")
             let continueMarker = FileManager.default.fileExists(atPath: continueURL.path)
             if result.overall == 1 && continueMarker {
+                guard validate(game: manifest, includeGameData: true) else { return false }
+                guard dm_ios_prepare_game() != 0 else {
+                    indexMessage = "Game files are required for normal guest execution. Guest execution remains blocked."
+                    return false
+                }
                 king_diagnostic_set_complete(1)
                 // Launch the guest on a detached thread (front_ios_boot() may have
                 // already returned early due to the boot gate).

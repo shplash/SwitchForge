@@ -235,8 +235,11 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         CODE_SIGNING_ALLOWED: NO
         SWIFT_OBJC_BRIDGING_HEADER: App/Sources/Backend/Modules/ModuleIndexV3.h
-        # The tests are Foundation only, so they stay at the floor a simulator on any
-        # recent SDK can run: the runtime's iOS 26 is the app's requirement, not theirs.
+        HEADER_SEARCH_PATHS:
+          - $(SRCROOT)/App/Tests/Fixtures/ProbeBootProfile
+          - $(SRCROOT)/Host/host
+        # The tests start no app; native boot checks stub preload and guest entry.
+        # They keep a simulator floor of 16.0; the runtime app itself requires iOS 26.
         IPHONEOS_DEPLOYMENT_TARGET: "16.0"
 
 schemes:
