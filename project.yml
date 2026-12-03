@@ -49,6 +49,8 @@ targets:
           - "tools"
           - "tex/tests"
           - "tex/README.md"
+          - "nvn/nvn_entry.S"
+          - "nvn/nvn_thunks.S"
       - path: Host/ios/Sources
         excludes:
           - "main.m"
