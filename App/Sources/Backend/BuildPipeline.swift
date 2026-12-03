@@ -120,6 +120,16 @@ struct BuildPipeline {
             return .failed("No files are in this game's folder. Import the game's packages again.")
         }
 
+        do {
+            for file in files {
+                try KingCompatibilityPreflight.validateContainer(url: folder.appendingPathComponent(file.relativePath))
+            }
+        } catch {
+            Diagnostics.warn(.package, "Unsupported compressed container", [error.localizedDescription])
+            report(LogLine(level: .bad, text: error.localizedDescription))
+            return .blocked(error.localizedDescription)
+        }
+
         let keys = loadKeys(context: context, report: report)
         Diagnostics.debug(.keys, keys == nil ? "No prod.keys is available" : "prod.keys loaded")
 
@@ -140,6 +150,7 @@ struct BuildPipeline {
                     try PackageScanner.scan(url: url, keys: keys)
                 }.value
 
+                try KingCompatibilityPreflight.validateContainer(url: url, scan: scan)
                 Diagnostics.info(.package, "\(file.relativePath): \(scan.summary)")
                 Diagnostics.debug(.package, scan.census)
                 report(LogLine(level: .good, text: "\(file.relativePath): \(scan.summary)"))
@@ -200,6 +211,10 @@ struct BuildPipeline {
                 decryptedNCAs += scan.ncas.count
                 undecryptedNCAs += scan.undecryptedNCAs.count
                 if let tid = scan.titleID { titleIDs.append(tid) }
+            } catch let error as KingCompatibilityPreflight.Refusal {
+                Diagnostics.warn(.package, "Unsupported compressed container", [error.localizedDescription])
+                report(LogLine(level: .bad, text: error.localizedDescription))
+                return .blocked(error.localizedDescription)
             } catch {
                 failed += 1
                 Diagnostics.error(.package, "\(file.relativePath) could not be read", error)
@@ -533,6 +548,15 @@ struct BuildPipeline {
 
         do {
             let token = context.cancellation
+            let identity = try await Task.detached(priority: .userInitiated) {
+                try KingCompatibilityPreflight.readIdentity(
+                    package: found.url, scan: found.scan, member: found.member, keys: keys,
+                    isCancelled: { token.isCancelled }
+                )
+            }.value
+            Diagnostics.info(.package, "Selected application version verified", [identity.summary])
+            report(LogLine(level: .good, text: "Selected application version verified: \(identity.summary). "
+                + "The CNMT Program content SHA-256 and size match the actual selected NCA."))
             let result = try await Task.detached(priority: .userInitiated) {
                 try ExeFSExtractor.extract(
                     package: found.url,
@@ -544,6 +568,12 @@ struct BuildPipeline {
                     isCancelled: { token.isCancelled }
                 )
             }.value
+
+            let preflight = try KingCompatibilityPreflight.verify(
+                identity: identity, exefs: output, extractedFiles: result.files.map { $0.name }
+            )
+            Diagnostics.info(.package, "King compatibility preflight passed", [preflight.summary])
+            report(LogLine(level: .good, text: "King compatibility preflight passed: \(preflight.summary)."))
 
             // One line per step, and only for steps that ran. The order is the
             // proof: a later line is never printed if an earlier step failed.
@@ -588,7 +618,12 @@ struct BuildPipeline {
                     + "file was then read back and matched."
                     + (result.moduleBuildID.map { " The main module is build \($0)." } ?? "")
                     + (result.moduleProblem.map { " No module build ID: \($0)" } ?? "")
+                    + " King compatibility preflight passed: \(preflight.summary)."
             )
+        } catch let error as KingCompatibilityPreflight.Refusal {
+            Diagnostics.warn(.package, "King compatibility preflight refused", [error.localizedDescription])
+            report(LogLine(level: .bad, text: error.localizedDescription))
+            return .blocked(error.localizedDescription)
         } catch let error as ExeFSExtractor.Error {
             return .failed(error.localizedDescription)
         } catch let error as NCADecryptor.Error {
