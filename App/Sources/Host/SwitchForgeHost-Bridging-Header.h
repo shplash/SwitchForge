@@ -48,6 +48,7 @@ int dm_king_indexed_probe(void);
 void dm_king_probe_precall(int diagnostic_mode, KingProbeResult *result);
 void dm_king_probe_execute(KingProbeResult *result);
 void dm_king_probe_finalize(KingProbeResult *result);
+void dm_king_probe_write_report(const KingProbeResult *result, const char *path, int stage);
 int king_diagnostic_should_block(void);
 void king_diagnostic_set_block(int block);
 void king_diagnostic_set_complete(int complete);

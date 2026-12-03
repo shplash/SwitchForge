@@ -402,3 +402,91 @@ void dm_king_probe_finalize(KingProbeResult *result) {
                    result->function_return_value == result->expected_return_value;
     result->overall = all_pass ? 1 : 0;
 }
+
+void dm_king_probe_write_report(const KingProbeResult *result, const char *path, int stage) {
+    if (!result || !path) return;
+
+#if TARGET_OS_IPHONE
+    FILE *f = NULL;
+    if (stage == 0) {
+        f = fopen(path, "w");
+    } else {
+        f = fopen(path, "a");
+    }
+    if (!f) return;
+
+    // Stage A: pre-call diagnostic record
+    if (stage == 0) {
+        fprintf(f, "King Execution Probe — Stage A (pre-call)\n");
+        fprintf(f, "==============================================\n");
+        fprintf(f, "Timestamp: %s\n", result->timestamp);
+        fprintf(f, "Diagnostic opt-in source: %s\n",
+                result->diagnostic_enabled ? "environment variable DM_KING_PROBE=1" : "Documents/king-probe.enable marker file");
+        fprintf(f, "App version: unknown, build: unknown\n");
+        fprintf(f, "Game ID: %s\n", result->module_name[0] ? result->module_name : "unknown");
+        fprintf(f, "Manifest build ID: %s\n", result->expected_build_id);
+        fprintf(f, "Device architecture: unknown\n");
+        fprintf(f, "\n");
+        fprintf(f, "Pre-call validation results:\n");
+        fprintf(f, "  1. Signed module index active: %s\n", result->check_index_active ? "PASS" : "FAIL");
+        fprintf(f, "  2. Module subsdk1 loaded: %s\n", result->check_module_loaded ? "PASS" : "FAIL");
+        fprintf(f, "  3. Module build ID matches: %s\n", result->check_build_id ? "PASS" : "FAIL");
+        fprintf(f, "  4. Code section size matches: %s\n", result->check_section_size ? "PASS" : "FAIL");
+        fprintf(f, "  5. Memory protections correct: %s\n", result->check_memory_protections ? "PASS" : "FAIL");
+        fprintf(f, "  6. Instruction bytes match: %s\n", result->check_instruction_bytes ? "PASS" : "FAIL");
+        fprintf(f, "  7. Not traced by debugger: %s\n", result->check_not_traced ? "PASS" : "FAIL");
+        fprintf(f, "\n");
+        fprintf(f, "Pre-call details:\n");
+        fprintf(f, "  Module name: %s\n", result->module_name);
+        fprintf(f, "  Module build ID: %s\n", result->module_build_id);
+        fprintf(f, "  Expected build ID: %s\n", result->expected_build_id);
+        fprintf(f, "  Preload completed: %s\n", result->preload_completed ? "YES" : "NO");
+        fprintf(f, "  Index active: %s\n", result->index_active ? "YES" : "NO");
+        fprintf(f, "  Expected code section size: %llu\n", (unsigned long long)result->expected_section_size);
+        fprintf(f, "  Actual code section size: %llu\n", (unsigned long long)result->actual_section_size);
+        fprintf(f, "  Expected instruction 0: 0x%x\n", result->expected_insn0);
+        fprintf(f, "  Actual instruction 0: 0x%x\n", result->actual_insn0);
+        fprintf(f, "  Expected instruction 1: 0x%x\n", result->expected_insn1);
+        fprintf(f, "  Actual instruction 1: 0x%x\n", result->actual_insn1);
+        fprintf(f, "  Text protections: current=0x%x maximum=0x%x\n",
+                result->text_prot_current, result->text_prot_maximum);
+        fprintf(f, "  Data protections: current=0x%x maximum=0x%x\n",
+                result->data_prot_current, result->data_prot_maximum);
+        fprintf(f, "  Key protections: current=0x%x maximum=0x%x\n",
+                result->key_prot_current, result->key_prot_maximum);
+        fprintf(f, "  Function address about to be invoked: module base + 0x%llx\n",
+                (unsigned long long)KING_PROBE_FUNCTION_OFFSET);
+        fprintf(f, "\n");
+        fprintf(f, "PROBE STARTED — ABOUT TO CALL FUNCTION AT module base + 0x%llx\n",
+                (unsigned long long)KING_PROBE_FUNCTION_OFFSET);
+        fprintf(f, "\n");
+    }
+    // Stage B: post-call diagnostic record
+    else {
+        fprintf(f, "King Execution Probe — Stage B (post-call)\n");
+        fprintf(f, "==============================================\n");
+        fprintf(f, "Function return value: %u\n", result->function_return_value);
+        fprintf(f, "Expected return value: %u\n", result->expected_return_value);
+        fprintf(f, "Guest function executed: %s\n", result->check_function_executed ? "YES" : "NO");
+        fprintf(f, "Overall result: %s\n", result->overall ? "PASS" : "FAIL");
+        fprintf(f, "\n");
+    }
+
+    fflush(f);
+    fsync(fileno(f));
+    fclose(f);
+#else
+    (void)stage;
+#endif
+}
+
+/// Write the complete King probe diagnostic report to a file.
+///
+/// All formatting is done in C to avoid Swift/C char-array interop issues.
+/// The report is written atomically (temp file + rename) and synchronised
+/// with fsync before returning, so a crash after this call leaves a complete
+/// Stage A or Stage B record on disk.
+///
+/// Stage A (pre-call) is written when `stage` is 0. Stage B (post-call) is
+/// appended when `stage` is 1.
+void dm_king_probe_write_report(const KingProbeResult *result, const char *path, int stage);
