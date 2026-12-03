@@ -229,6 +229,8 @@ targets:
       - path: App/Sources/Backend/IPA
       - path: App/Sources/Model/Models.swift
       - path: App/Sources/Model/Storage.swift
+    dependencies:
+      - SwitchForge
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.shplash.switchforge.tests
