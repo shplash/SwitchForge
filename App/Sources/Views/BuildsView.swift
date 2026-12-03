@@ -96,7 +96,17 @@ struct BuildDetailView: View {
                             .font(.caption)
                     }
                 }
-                if let blocker = build.blocker {
+                if let failure = build.conversionFailure {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Label("Conversion failed", systemImage: "exclamationmark.octagon.fill")
+                            .font(.headline)
+                        Text(failure)
+                            .font(.footnote)
+                            .textSelection(.enabled)
+                    }
+                    .foregroundStyle(.red)
+                    .padding(.vertical, 6)
+                } else if let blocker = build.blocker {
                     Text(blocker)
                         .font(.footnote)
                         .foregroundStyle(.orange)
@@ -142,7 +152,9 @@ struct BuildDetailView: View {
                 } header: {
                     Text("Output")
                 } footer: {
-                    Text("Sideload this with SideStore, AltStore or LiveContainer. It carries the game's rewritten code and none of its data.")
+                    Text(build.conversionFailure == nil
+                         ? "An IPA existing is not proof of embedded game code. After signing and installation, check the Library's installed-code indicator. Game data is separate."
+                         : "This output is not a successful game conversion. Do not treat a base-app fallback as a King-bearing build.")
                 }
             }
 

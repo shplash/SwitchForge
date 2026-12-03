@@ -83,6 +83,21 @@ struct BuildJob: Identifiable, Codable {
 
     var finishedStageCount: Int { stages.filter { $0.state == .done }.count }
 
+    var conversionFailure: String? {
+        guard status != .cancelled else { return nil }
+        if let failed = stages.first(where: { $0.state == .failed }) {
+            return "\(failed.title): \(failed.note ?? "The stage failed.")"
+        }
+        guard !stages.contains(where: { $0.state == .blocked }) else { return nil }
+        if let missing = stages.first(where: {
+            ($0.id == "link" || $0.id == "package") && $0.state == .skipped
+        }) {
+            return "\(missing.title): \(missing.note ?? "Game code was not produced.") "
+                + "A base-app fallback is not a successful game conversion."
+        }
+        return nil
+    }
+
     var progress: Double {
         guard !stages.isEmpty else { return 0 }
         let total = Double(stages.count)

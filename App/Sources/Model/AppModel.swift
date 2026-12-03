@@ -487,6 +487,9 @@ final class AppModel: ObservableObject {
 
         if cancelled {
             builds[jobIndex].status = .cancelled
+        } else if let failure = job.conversionFailure {
+            builds[jobIndex].status = .failed
+            builds[jobIndex].blocker = failure
         } else if let blocker {
             builds[jobIndex].status = .blocked
             builds[jobIndex].blocker = blocker
@@ -503,7 +506,10 @@ final class AppModel: ObservableObject {
 
         builds[jobIndex].finishedAt = Date()
         builds[jobIndex].outputPath = publishedIPA(for: jobID)
-        if let blocker {
+        if builds[jobIndex].status == .failed, let failure = builds[jobIndex].blocker {
+            builds[jobIndex].log.append(LogLine(level: .bad, text: "Conversion failed: \(failure)"))
+            Diagnostics.error(.pipeline, "Conversion failed", [failure])
+        } else if let blocker {
             builds[jobIndex].log.append(LogLine(level: .warn, text: "Build stopped: \(blocker)"))
         }
 
