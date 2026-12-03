@@ -1,20 +1,20 @@
 name: Check embedded module layout
 
 on:
+  workflow_dispatch:
   push:
-    branches:
-      - runtime/embedded-modules
-      - runtime/king-first-launch
-    paths: &module_paths
+  pull_request:
+    paths:
       - 'App/Sources/Backend/Modules/**'
       - 'App/Sources/Backend/MachO/**'
       - 'App/Sources/Backend/Package/**'
-      - 'App/Sources/Host/EmbeddedModuleMapping.*'
+      - 'App/Sources/Host/**'
       - 'App/Tests/EmbedBoundsTests.swift'
       - 'App/Tests/EmbedPlannerV3Tests.swift'
       - 'App/Tests/NSORewriterTests.swift'
       - 'App/Tests/Fixtures/SyntheticMachO.swift'
       - 'Host/host/**'
+      - 'Host/ios/Sources/**'
       - 'Host/games/**'
       - 'Scripts/check-indexed-loader.sh'
       - 'Scripts/indexed-loader-check/**'
@@ -23,8 +23,6 @@ on:
       - 'Scripts/module-*-check/**'
       - 'Scripts/producer-check/**'
       - '.github/workflows/module-index.yml'
-  pull_request:
-    paths: *module_paths
 
 permissions:
   contents: read

@@ -17,19 +17,12 @@ on:
     branches:
       - main
   push:
-    # `main` publishes the IPA. Feature branches do not trigger automatic full
-    # IPA builds; they are built and tested only via pull_request or
-    # workflow_dispatch. This avoids consuming scarce macOS runners on every
-    # feature push.
-    #
-    # `runtime/embedded-modules` is listed because nothing else compiles the app
-    # on it: the unit tests are the only place `HostRuntime.swift`,
-    # `BuildPipeline.swift`, `ConverterPipeline.swift` and `EmbedPlannerV3Tests`
-    # are built, and this branch cannot reach them through a pull request while
-    # it is not one. Publishing stays gated to `main` below, so a working branch
-    # proves its tests without replacing the IPA a person is about to install.
+    # `main` publishes the IPA. Both active runtime branches are built and tested
+    # on push without publishing or replacing the main release.
     branches:
       - main
+      - runtime/embedded-modules
+      - runtime/king-first-launch
     paths-ignore:
       - '**.md'
       - 'LICENSE'
