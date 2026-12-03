@@ -15,6 +15,17 @@ extern uint64_t dm_probe_module_key_page_off(int index);
 extern uint64_t dm_probe_module_key_page_size(int index);
 extern int dm_module_source_active(void);
 
+#include <dlfcn.h>
+#include <mach-o/getsect.h>
+#include <mach-o/loader.h>
+#include <stdint.h>
+#include <string.h>
+#include <time.h>
+
+#if TARGET_OS_IPHONE
+#include <mach/mach.h>
+#endif
+
 /// Structured result of the King module execution probe.
 /// Every field is populated individually so the diagnostic report shows exactly
 /// which check passed or failed, rather than a single opaque pass/fail code.
