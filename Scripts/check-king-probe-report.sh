@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+host=App/Sources/Host
+fixture=Scripts/king-probe-report-check
+compiler=${CC:-clang}
+flags=(-std=c11 -Wall -Wextra -Werror -fno-builtin -I "$host")
+
+"$compiler" "${flags[@]}" "$host/KingProbeReport.c" "$fixture/main.c" -o "$work/native"
+"$work/native" "$work/report.txt" native
+
+"$compiler" "${flags[@]}" \
+  -Dfopen=probe_test_fopen -Dfprintf=probe_test_fprintf -Dferror=probe_test_ferror \
+  -Dfflush=probe_test_fflush -Dfsync=probe_test_fsync -Dfclose=probe_test_fclose \
+  -c "$host/KingProbeReport.c" -o "$work/writer.o"
+"$compiler" "${flags[@]}" "$fixture/main.c" "$work/writer.o" -o "$work/faults"
+"$work/faults" "$work/report.txt"

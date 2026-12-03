@@ -41,6 +41,7 @@ jobs:
         with:
           persist-credentials: false
       - run: bash Scripts/check-sources.sh
+      - run: bash Scripts/check-king-probe-report.sh
       - run: bash Scripts/check-module-index.sh
       - run: bash Scripts/check-module-layout.sh --portable
 

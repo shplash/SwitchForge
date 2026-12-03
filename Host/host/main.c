@@ -207,6 +207,7 @@ int king_diagnostic_should_block(void) {
 // Call from the Swift diagnostic path before running the probe: block front_ios_boot()
 // from starting dm_main() until the diagnostic completes or is cleared.
 void king_diagnostic_set_block(int block) {
+    if (block) atomic_store(&g_king_diagnostic_complete, 0);
     atomic_store(&g_king_diagnostic_block_boot, block ? 1 : 0);
 }
 

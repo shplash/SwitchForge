@@ -163,16 +163,14 @@ enum HostRuntime {
             // ensures preload is running before we wait for it.
             let bootOk = dm_ios_main() != 0
             if !bootOk {
-                king_diagnostic_set_block(0)
-                indexMessage = "Host environment initialisation failed."
+                indexMessage = "Host environment initialisation failed. Guest execution remains blocked."
                 return false
             }
 
             // Wait for module preloading to complete before probing.
             let preloadRc = dm_host_preload_wait()
             if preloadRc != 1 {
-                king_diagnostic_set_block(0)
-                indexMessage = "Module preload did not complete (rc=\(preloadRc))."
+                indexMessage = "Module preload did not complete (rc=\(preloadRc)). Guest execution remains blocked."
                 return false
             }
 
@@ -182,14 +180,20 @@ enum HostRuntime {
             dm_king_probe_precall(1, &result)
 
             let probeURL = documents.appendingPathComponent("king-probe.txt")
-            dm_king_probe_write_report(&result, probeURL.path, 0)
+            guard dm_king_probe_write_report(&result, probeURL.path, 0) == 1 else {
+                indexMessage = "Stage A could not be written and synced. The guest function was not called. Guest execution remains blocked."
+                return false
+            }
 
             // Execute the mapped guest function only if all pre-call checks passed.
             dm_king_probe_execute(&result)
             dm_king_probe_finalize(&result)
 
             // Stage B: append post-call result and synchronise to disk.
-            dm_king_probe_write_report(&result, probeURL.path, 1)
+            guard dm_king_probe_write_report(&result, probeURL.path, 1) == 1 else {
+                indexMessage = "Stage B could not be written and synced. Guest execution remains blocked."
+                return false
+            }
 
             // Gate normal guest execution: only unblock when the probe passed
             // AND the continuation marker exists.
