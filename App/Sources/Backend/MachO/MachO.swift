@@ -32,6 +32,7 @@ enum MachO {
     static let symtabCommand: UInt32 = 0x2
     static let dysymtabCommand: UInt32 = 0xB
     static let loadDylibCommand: UInt32 = 0xC
+    static let idDylibCommand: UInt32 = 0xD
     static let uuidCommand: UInt32 = 0x1B
     static let segmentSplitInfoCommand: UInt32 = 0x1E
     static let dyldInfoCommand: UInt32 = 0x22
@@ -59,6 +60,8 @@ enum MachO {
     /// binary into its own process. `Bundle.main.executableURL` then points at a dylib, which
     /// is neither launchable nor a template the game's code can be placed in.
     static let fileTypeDylib: UInt32 = 0x6
+    static let noReexportedDylibsFlag: UInt32 = 0x0010_0000
+    static let pieFlag: UInt32 = 0x0020_0000
 
     /// The name fields are `char[16]`: a name may be up to 16 bytes, and one that
     /// fills the field simply has no terminator. It is still matchable, because
@@ -663,6 +666,57 @@ enum MachO {
             seen += 1
         }
         return false
+    }
+
+    /// Whether a dylibified app still carries mutations made by a container loader.
+    ///
+    /// Changing only `MH_DYLIB` back to `MH_EXECUTE` is not a recovery: LiveContainer
+    /// also changes `__PAGEZERO`, flags, and load commands. An executable with the
+    /// loader's `LC_ID_DYLIB` or injected TweakLoader dependency is malformed for a
+    /// normal app launch, so it must not become an exported IPA.
+    static func hasSideloadPatchBeyondFileType(_ bytes: [UInt8]) -> Bool {
+        guard bytes.count >= headerSize, readU32(bytes, 0) == magic64 else { return true }
+        let ncmds = Int(readU32(bytes, 16))
+        let sizeofcmds = Int(readU32(bytes, 20))
+        guard ncmds > 0, sizeofcmds >= 8,
+              headerSize + sizeofcmds <= bytes.count else { return true }
+
+        let flags = readU32(bytes, 24)
+        var cursor = headerSize
+        for _ in 0..<ncmds {
+            guard cursor + 8 <= headerSize + sizeofcmds else { return true }
+            let command = readU32(bytes, cursor)
+            let size = Int(readU32(bytes, cursor + 4))
+            guard size >= 8, cursor + size <= headerSize + sizeofcmds else { return true }
+
+            if command == idDylibCommand {
+                return true
+            }
+            if command == loadDylibCommand {
+                let nameOffset = Int(readU32(bytes, cursor + 8))
+                guard nameOffset >= 8, nameOffset < size else { return true }
+                let start = cursor + nameOffset
+                let commandEnd = cursor + size
+                let nameBytes = bytes[start..<commandEnd]
+                let end = nameBytes.firstIndex(of: 0) ?? commandEnd
+                let name = String(bytes: bytes[start..<end], encoding: .utf8) ?? ""
+                if name.localizedCaseInsensitiveContains("TweakLoader") {
+                    return true
+                }
+            }
+            if command == segmentCommand, size >= segmentCommandHeaderSize {
+                let nameEnd = min(cursor + 24, bytes.count)
+                let segmentName = String(bytes: bytes[(cursor + 8)..<nameEnd].prefix { $0 != 0 }, encoding: .utf8) ?? ""
+                if segmentName == "__PAGEZERO",
+                   readU64(bytes, cursor + 0x18) == 0xFFFF_C000,
+                   readU64(bytes, cursor + 0x20) == 0x4000 {
+                    return true
+                }
+            }
+            cursor += size
+        }
+
+        return flags & noReexportedDylibsFlag != 0 && flags & pieFlag == 0
     }
 
     /// The same bytes with the header's `filetype` field set to `MH_EXECUTE`.

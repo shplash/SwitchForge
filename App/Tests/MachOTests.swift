@@ -559,6 +559,15 @@ final class MachOTests: XCTestCase {
 
     // MARK: - Telling a relabelled program from a library
 
+    func testAContainerPatchIsNotMistakenForARecoverableDylib() {
+        let plainDylib = SyntheticMachO.asDylib(SyntheticMachO.build()).bytes
+        XCTAssertFalse(MachO.hasSideloadPatchBeyondFileType(plainDylib))
+
+        var patched = plainDylib
+        SyntheticMachO.put(&patched, 0x20, SyntheticMachO.u32(MachO.idDylibCommand))
+        XCTAssertTrue(MachO.hasSideloadPatchBeyondFileType(patched))
+    }
+
     /// A refusal that says "file type 6" names nothing a person can act on, and the number
     /// matters here: an install that runs the app as a library hands out `MH_DYLIB`.
     func testTheRefusalNamesTheFileTypeRatherThanItsNumber() {

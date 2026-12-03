@@ -1378,6 +1378,15 @@ struct BuildPipeline {
             return .none(candidate: named, found: type)
         }
         let bytes = [UInt8](data)
+        guard !MachO.hasSideloadPatchBeyondFileType(bytes) else {
+            Diagnostics.warn(.macho, "The bundle executable is a patched container copy", [
+                "its MH_DYLIB header still contains loader mutations such as LC_ID_DYLIB, a TweakLoader dependency, "
+                    + "or the reduced __PAGEZERO",
+                "changing only the file type would create a malformed executable; install SwitchForge as an ordinary app "
+                    + "before exporting a game IPA"
+            ])
+            return .none(candidate: named, found: type)
+        }
         guard MachO.hasMainEntry(bytes) else {
             Diagnostics.warn(.macho, "The bundle's executable is a library, not a relabelled program", [
                 "\(named.lastPathComponent) is \(MachO.fileTypeName(MachO.fileTypeDylib))",
@@ -1426,13 +1435,24 @@ struct BuildPipeline {
 
         var note = "There is no `MH_EXECUTE` in this app's bundle to write the game's code into: "
             + "\(name) is \(what). "
+        let hasContainerPatch = candidate.flatMap { url -> Bool? in
+            guard let data = try? Data(contentsOf: url) else { return nil }
+            return MachO.hasSideloadPatchBeyondFileType([UInt8](data))
+        } ?? false
         if found == MachO.fileTypeDylib {
-            note += "That is what an install that runs the app as a library looks like — LiveContainer "
-                + "and the other dylib-converting sideloaders rewrite an app's main binary into a "
-                + "`MH_DYLIB` and load it into their own process. A dylib is not a program, so there is "
-                + "nothing here for the game's code to be part of. Install the same IPA as an ordinary "
-                + "app (SideStore, AltStore, Feather, TrollStore) and run the build again: this stage "
-                + "needs the app's own executable, and that install has one. "
+            if hasContainerPatch {
+                note += "This is a container-patched copy of the host executable: changing `MH_DYLIB` back to "
+                    + "`MH_EXECUTE` would leave incompatible load commands and cannot produce a valid IPA. "
+                    + "Run SwitchForge as an ordinary app (not inside LiveContainer or another dylib-converting "
+                    + "container) and export the game again. "
+            } else {
+                note += "That is what an install that runs the app as a library looks like — LiveContainer "
+                    + "and the other dylib-converting sideloaders rewrite an app's main binary into a "
+                    + "`MH_DYLIB` and load it into their own process. A dylib is not a program, so there is "
+                    + "nothing here for the game's code to be part of. Install the same IPA as an ordinary "
+                    + "app (SideStore, AltStore, Feather, TrollStore) and run the build again: this stage "
+                    + "needs the app's own executable, and that install has one. "
+            }
         } else {
             note += "The template has to be an `MH_EXECUTE` with the `__TEXT,__dmcode` section "
                 + "`ExecutableReservation.c` reserves. "
@@ -1991,6 +2011,9 @@ struct BuildPipeline {
             "embedded.mobileprovision",
             ".DS_Store",
             "PkgInfo",
+            "LCAppInfo.plist",
+            "LCAppIconDark.png",
+            "LCAppExtension.plist",
             RomFSIdentity.hostIdentityName,
             InstalledGameManifest.fileName
         ]
