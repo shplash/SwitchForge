@@ -119,16 +119,9 @@ jobs:
     runs-on: macos-15-intel
     timeout-minutes: 30
     continue-on-error: true
-    # Only run when host sources change: the host is compiled with the iPhoneOS
-    # SDK and needs Xcode, so skip it on pushes that touch only Swift app code.
-    paths:
-      - 'Host/host/**'
-      - 'Host/ios/Sources/**'
-      - 'Host/gfx/**'
-      - 'Host/third_party/**'
-      - 'Scripts/host-compile-check.py'
-      - 'Scripts/check-sources.sh'
-      - '.github/workflows/build.yml'
+    # The host is compiled with the iPhoneOS SDK and needs Xcode. It runs on
+    # every push to main and every pull request; it is allowed to fail without
+    # blocking the IPA build.
     steps:
       - name: Check out the repository
         uses: actions/checkout@v7
