@@ -1,8 +1,8 @@
 #include "../Backend/Modules/ModuleGateTable.h"
 #include "../Backend/Modules/ModuleIndex.h"
 #include "../Backend/Modules/ModuleIndexV3.h"
-#include "../Host/host/dm.h"
-#include "../Host/host/module_source.h"
+#include "../../../Host/host/dm.h"
+#include "../../../Host/host/module_source.h"
 
 #include <dlfcn.h>
 #include <mach-o/getsect.h>
