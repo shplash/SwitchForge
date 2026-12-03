@@ -242,10 +242,10 @@ schemes:
   SwitchForge:
     build:
       targets:
-        # The app is built for run, profile, archive and `xcodebuild build`. Not for
-        # `test`: the tests have no host app, and building the host for the simulator
-        # would compile a device runtime for a machine that never runs it.
-        SwitchForge: [run, profile, archive]
+        # The app is built for run, profile, archive. It is also built for test
+        # because SwitchForgeTests uses @testable import SwitchForge and needs the
+        # app module to be available.
+        SwitchForge: [run, profile, archive, test]
         SwitchForgeTests: [test]
     run:
       config: Debug
