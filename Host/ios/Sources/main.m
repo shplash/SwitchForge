@@ -232,6 +232,10 @@ static void *boot_thread(void *p) {
     fprintf(stderr, "boot: dm_main returned %d\n", rc);
     return NULL;
 }
+// Launch the guest on a detached thread. Forward declaration: used by front_ios_boot()
+// during normal startup and by the Swift diagnostic path after clearing the boot gate.
+void dm_ios_launch_guest(void);
+
 void front_ios_boot(void) {   // Called by front_ios.m once the window and Metal view exist
     if (!g_boot_ok) return;
     if (king_diagnostic_should_block()) return;   // diagnostic in progress: do not start dm_main()
