@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 struct LibraryView: View {
@@ -255,14 +256,29 @@ struct KingProbeView: View {
     var body: some View {
         ScrollView {
             Text(text.isEmpty ? "(no diagnostic data available)" : text)
+                .textSelection(.enabled)
                 .font(.system(.body, design: .monospaced))
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding()
         }
         .navigationTitle("King probe diagnostic")
         .navigationBarTitleDisplayMode(.inline)
-        .onAppear {
-            text = (try? String(contentsOf: url, encoding: .utf8)) ?? "(could not read probe result)"
+        .toolbar {
+            ToolbarItemGroup(placement: .navigationBarTrailing) {
+                Button("Copy") { UIPasteboard.general.string = text }
+                    .disabled(text.isEmpty)
+                ShareLink(item: url) { Image(systemName: "square.and.arrow.up") }
+                Button("Refresh", action: load)
+            }
+        }
+        .onAppear(perform: load)
+    }
+
+    private func load() {
+        do {
+            text = try String(contentsOf: url, encoding: .utf8)
+        } catch {
+            text = "Could not read Documents/king-probe.txt: \(error.localizedDescription)"
         }
     }
 }

@@ -135,7 +135,7 @@ static void check_healthy(const char *path) {
     require(dm_king_probe_write_report(&result, path, 0) == 1, "Stage A success");
     check_io("OWEFSC");
     char *before = read_report(path);
-    require(strstr(before, "previous run") == NULL, "Stage A overwrites previous run");
+    require(strstr(before, "previous run") != NULL, "Stage A preserves previous run");
     require(strstr(before, "Stage A (pre-call)") != NULL, "Stage A title");
     require(strstr(before, "PROBE STARTED") != NULL, "Stage A pre-call marker");
     require(strstr(before, "Stage B") == NULL, "Stage A excludes post-call status");
@@ -156,8 +156,21 @@ static void check_healthy(const char *path) {
     require(strstr(after, "Function return value: 1\n") != NULL, "return value rendered");
     require(strstr(after, "Guest function executed: YES\nOverall result: PASS\n") != NULL,
             "post-call result rendered");
+    ++cases;
+    snprintf(result.timestamp, sizeof result.timestamp, "%s", "2000-01-02T03:05:06Z");
+    reset(0);
+    require(dm_king_probe_write_report(&result, path, 0) == 1, "second run Stage A");
+    require(dm_king_probe_write_report(&result, path, 1) == 1, "second run Stage B");
+    char *both = read_report(path);
+    require(strncmp(both, after, strlen(after)) == 0, "second run preserves complete first run");
+    const char *second = both + strlen(after);
+    require(strstr(second, "Stage A (pre-call)") != NULL, "second run Stage A retained");
+    require(strstr(second, "Stage B (post-call)") != NULL, "second run Stage B retained");
+    require(strstr(second, "Timestamp: 2000-01-02T03:05:06Z") != NULL, "second run timestamp retained");
+    snprintf(result.timestamp, sizeof result.timestamp, "%s", "2000-01-02T03:04:05Z");
     free(before);
     free(after);
+    free(both);
 }
 
 static void check_invalid(const char *path) {
@@ -181,6 +194,7 @@ static void check_invalid(const char *path) {
 
 static void check_fault(const char *path, int stage, unsigned mask, int expected_errno, int clear_errno) {
     ++cases;
+    seed(path);
     reset(0);
     require(dm_king_probe_write_report(&result, path, 0) == 1, "fault fixture Stage A");
     char *before = read_report(path);
@@ -214,6 +228,7 @@ static void check_real_open_failure(const char *path) {
 
 static void check_disabled(const char *path) {
     ++cases;
+    seed(path);
     result.diagnostic_enabled = 0;
     result.check_function_executed = 0;
     result.overall = 0;

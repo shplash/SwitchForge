@@ -13,7 +13,7 @@ int dm_king_probe_write_report(const KingProbeResult *result, const char *path, 
     }
 
     errno = 0;
-    FILE *f = fopen(path, stage == 0 ? "w" : "a");
+    FILE *f = fopen(path, "a");
     if (!f) {
         if (!errno) errno = EIO;
         return 0;

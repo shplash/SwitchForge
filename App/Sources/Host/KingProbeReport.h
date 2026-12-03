@@ -73,7 +73,7 @@ typedef struct {
 /// succeed; returns 0 with errno on failure. Writes are not atomic: a failure
 /// or crash during writing may leave a partial record.
 ///
-/// Stage A (pre-call) overwrites when `stage` is 0. Stage B (post-call) is
+/// Stage A (pre-call) appends when `stage` is 0. Stage B (post-call) is
 /// appended when `stage` is 1; all other stage values fail with EINVAL.
 int dm_king_probe_write_report(const KingProbeResult *result, const char *path, int stage);
 

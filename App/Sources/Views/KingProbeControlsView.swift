@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct KingProbeControlsView: View {
     let manifest: InstalledGameManifest?
@@ -8,6 +9,7 @@ struct KingProbeControlsView: View {
     @State private var phase = KingProbeSession.Phase.idle
     @State private var message = ""
     @State private var reportRevision = 0
+    @State private var reportText = ""
     @State private var confirmGame = false
 
     private var supportsProbe: Bool {
@@ -48,7 +50,20 @@ struct KingProbeControlsView: View {
                 }
             }
 
-            Section("Saved diagnostic") {
+            Section("Saved diagnostic — all runs") {
+                if !reportText.isEmpty {
+                    Text(reportText)
+                        .font(.system(.footnote, design: .monospaced))
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Button("Copy all probe runs") { UIPasteboard.general.string = reportText }
+                    ShareLink(item: HostRuntime.kingProbeURL) {
+                        Label("Share king-probe.txt", systemImage: "square.and.arrow.up")
+                    }
+                } else {
+                    Text("No saved report yet. Stage A appears here before any guest call.")
+                        .foregroundStyle(.secondary)
+                }
                 NavigationLink("Read Stage A and Stage B") {
                     KingProbeView(url: HostRuntime.kingProbeURL).id(reportRevision)
                 }
@@ -66,6 +81,7 @@ struct KingProbeControlsView: View {
         }
         .onAppear {
             phase = HostRuntime.kingProbePhase
+            loadReport()
         }
         .confirmationDialog("Start normal guest execution?", isPresented: $confirmGame, titleVisibility: .visible) {
             Button("Continue to game", action: continueGame)
@@ -108,6 +124,19 @@ struct KingProbeControlsView: View {
         phase = HostRuntime.kingProbePhase
         message = HostRuntime.gameFilesMessage ?? "No diagnostic status was reported."
         reportRevision += 1
+        loadReport()
         isRunning = false
+    }
+
+    private func loadReport() {
+        guard FileManager.default.fileExists(atPath: HostRuntime.kingProbeURL.path) else {
+            reportText = ""
+            return
+        }
+        do {
+            reportText = try String(contentsOf: HostRuntime.kingProbeURL, encoding: .utf8)
+        } catch {
+            reportText = "Could not read Documents/king-probe.txt: \(error.localizedDescription)"
+        }
     }
 }
