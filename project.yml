@@ -61,6 +61,7 @@ targets:
           - "arm/asm.S"
           - "arm/64/*_tmpl.S"
           - "arm/64/util.S"
+          - "arm/64/*.S"
       - path: Host/third_party/dav1d/config
       - path: Host/third_party/dav1d/include
       - path: Host/third_party/libvpx
