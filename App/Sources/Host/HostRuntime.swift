@@ -95,7 +95,7 @@ enum HostRuntime {
                 indexMessage = "Module \(i) name mismatch: embedded '\(name)', manifest '\(expected.name)'."
                 return false
             }
-            if buildID != expected.buildID {
+            if buildID.caseInsensitiveCompare(expected.buildID) != .orderedSame {
                 indexMessage = "Module \(name) build ID mismatch: embedded '\(buildID)', manifest '\(expected.buildID)'."
                 return false
             }

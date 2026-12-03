@@ -1,7 +1,66 @@
 import XCTest
-@testable import SwitchForge
 
 final class InstalledGameManifestTests: XCTestCase {
+
+    private func indexedPayload() throws -> Data {
+        var patched = [UInt8](repeating: 0, count: 0x14000)
+        func store32(_ offset: Int, _ value: UInt32) {
+            for i in 0..<4 { patched[offset + i] = UInt8(truncatingIfNeeded: value >> (i * 8)) }
+        }
+        store32(4, 0x1000)
+        patched.replaceSubrange(0x1000..<0x1004, with: "MOD0".utf8)
+        store32(0x1008, 0x5000)
+        store32(0x100c, 0x7000)
+        let identities = [
+            ("main", "00112233445566778899aabbccddeeff"),
+            ("sdk", "ffeeddccbbaa99887766554433221100")
+        ]
+        let modules = try identities.map { name, buildID in
+            try EmbedPlanner.plan(
+                fixups: """
+                # PATCH_OFF\t0x10000
+                # KEY_PAGE_OFF\t0x8000
+                # KEY_PAGE_SIZE\t0x4000
+                # TEXT_END\t0x1000
+                # RO_OFF\t0x4000
+                # DATA_OFF\t0x8000
+                # BUILD_ID\t\(buildID)
+                # KEY_K18_IDX\t4
+                # KEY_KTLS_IDX\t7
+                # KEY_KTLR_IDX\t11
+                # KEY_KGATE_IDX\t15
+                """,
+                patched: patched,
+                name: name,
+                gates: name == "main" ? "0x10020\tsvc\t64\t0x100\n" : ""
+            )
+        }
+        return Data(try EmbedPlanner.embed(for: EmbedPlanner.Plan(modules: modules)).payload)
+    }
+
+    func testEmbeddedModulesReadsEveryModuleAndGateCount() throws {
+        let snapshot = try InstalledGameManifest.embeddedModules(in: indexedPayload())
+        XCTAssertEqual(snapshot.modules, [
+            InstalledGameManifest.Module(name: "main", buildID: "00112233445566778899aabbccddeeff"),
+            InstalledGameManifest.Module(name: "sdk", buildID: "ffeeddccbbaa99887766554433221100")
+        ])
+        XCTAssertEqual(snapshot.gateCount, 1)
+    }
+
+    func testEmbeddedModulesRejectsEmptyIndex() {
+        XCTAssertThrowsError(try InstalledGameManifest.embeddedModules(in: Data()))
+    }
+
+    func testEmbeddedModulesRejectsTruncatedIndex() throws {
+        let payload = try indexedPayload()
+        XCTAssertThrowsError(try InstalledGameManifest.embeddedModules(in: Data(payload.prefix(64))))
+    }
+
+    func testEmbeddedModulesRejectsUnsupportedIndex() throws {
+        var payload = try indexedPayload()
+        payload[8] = 4
+        XCTAssertThrowsError(try InstalledGameManifest.embeddedModules(in: payload))
+    }
 
     func testValidManifestPassesValidation() throws {
         let manifest = InstalledGameManifest(
@@ -189,7 +248,7 @@ final class InstalledGameManifestTests: XCTestCase {
 
     func testRomFSIdentityMetadataMismatchFails() {
         var manifest = InstalledGameManifest(
-            game: GameRecord(titleID: "0100F2B023A26000", name: "Test", version: "1.0.0", buildID: "abcd", files: [], notes: []),
+            game: GameRecord(titleID: "0100F2B023A26000", name: "Test", version: "1.0.0", buildID: "00112233445566778899aabbccddeeff", files: [], notes: []),
             modules: [InstalledGameManifest.Module(name: "rtld", buildID: "00000000000000000000000000000001")],
             gateCount: 0,
             codeSHA256: String(repeating: "a", count: 64),

@@ -1823,31 +1823,9 @@ struct BuildPipeline {
                     codeSHA256 = SHA256.hash(data: codeData)
                         .map { String(format: "%02x", $0) }.joined()
 
-                    try codeData.withUnsafeBytes { ptr in
-                        guard let base = ptr.baseAddress else { return }
-                        var index = SFModuleIndexV3()
-                        let error = sf_module_index_v3_read(
-                            base.assumingMemoryBound(to: UInt8.self), codeData.count, &index)
-                        if error == nil {
-                            try withUnsafeBytes(of: &index.modules) { modulesBuffer in
-                                let moduleSize = MemoryLayout<SFModuleV3>.size
-                                for i in 0..<Int(index.count) {
-                                    let offset = i * moduleSize
-                                    guard offset + moduleSize <= modulesBuffer.count else { break }
-                                    let moduleBytes = modulesBuffer[offset..<(offset + moduleSize)]
-                                    let name = moduleBytes.baseAddress?.assumingMemoryBound(to: CChar.self).map { String(cString: $0) } ?? ""
-                                    var buildID = ""
-                                    for byte in moduleBytes[16..<32] {
-                                        buildID += String(format: "%02x", byte)
-                                    }
-                                    modules.append(
-                                        InstalledGameManifest.Module(name: name, buildID: buildID)
-                                    )
-                                }
-                            }
-                            gateCount = index.gate_count
-                        }
-                    }
+                    let snapshot = try InstalledGameManifest.embeddedModules(in: codeData)
+                    modules = snapshot.modules
+                    gateCount = snapshot.gateCount
                 }
 
                 if let gateSection = linkedImage.section("__TEXT", "__dmmeta") {
@@ -1983,7 +1961,8 @@ struct BuildPipeline {
             "embedded.mobileprovision",
             ".DS_Store",
             "PkgInfo",
-            RomFSIdentity.hostIdentityName
+            RomFSIdentity.hostIdentityName,
+            InstalledGameManifest.fileName
         ]
         var placements: [HostBundle.Placement] = []
         guard let walker = manager.enumerator(

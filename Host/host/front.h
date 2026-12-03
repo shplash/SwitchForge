@@ -70,6 +70,7 @@ int dm_probe_module_loaded(int index);
 const char *dm_probe_module_name(int index);
 const char *dm_probe_module_build_id(int index);
 uint8_t *dm_probe_module_base(int index);
+uint64_t dm_probe_module_size(int index);
 uint64_t dm_probe_module_text_end(int index);
 uint64_t dm_probe_module_key_page_off(int index);
 uint64_t dm_probe_module_key_page_size(int index);

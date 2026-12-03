@@ -70,6 +70,18 @@ struct InstalledGameManifest: Codable, Equatable {
         }
     }
 
+    var gameRecord: GameRecord {
+        GameRecord(
+            id: gameID,
+            titleID: titleID,
+            name: name,
+            version: version,
+            buildID: buildID,
+            files: [],
+            notes: []
+        )
+    }
+
     init(
         game: GameRecord,
         modules: [Module],
@@ -169,6 +181,38 @@ struct InstalledGameManifest: Codable, Equatable {
             throw Failure.fileOperation(error.localizedDescription)
         }
         return url
+    }
+
+    static func embeddedModules(in code: Data) throws -> (modules: [Module], gateCount: UInt32) {
+        try code.withUnsafeBytes { (buffer: UnsafeRawBufferPointer) in
+            guard let base = buffer.baseAddress else {
+                throw Failure.invalid("the embedded module index is empty")
+            }
+            var index = SFModuleIndexV3()
+            if let error = sf_module_index_v3_read(
+                base.assumingMemoryBound(to: UInt8.self), buffer.count, &index
+            ) {
+                throw Failure.invalid("the embedded module index could not be read: \(String(cString: error))")
+            }
+            let moduleCount = Int(index.count)
+            let gateCount = index.gate_count
+            let modules = withUnsafeBytes(of: &index.modules) { records in
+                (0..<moduleCount).map { i -> Module in
+                    var module = records.load(
+                        fromByteOffset: i * MemoryLayout<SFModuleV3>.stride,
+                        as: SFModuleV3.self
+                    )
+                    let name = withUnsafeBytes(of: &module.name) {
+                        String(decoding: $0.prefix(while: { $0 != 0 }), as: UTF8.self)
+                    }
+                    let buildID = withUnsafeBytes(of: &module.build_id) {
+                        $0.map { String(format: "%02x", $0) }.joined()
+                    }
+                    return Module(name: name, buildID: buildID)
+                }
+            }
+            return (modules: modules, gateCount: gateCount)
+        }
     }
 
     static func imageMatches(_ imageURL: URL, expectedIdentity: String) throws -> Bool {

@@ -1152,6 +1152,10 @@ uint8_t *dm_probe_module_base(int index) {
     return index >= 0 && index < g_nmod ? g_mod[index].base : NULL;
 }
 
+uint64_t dm_probe_module_size(int index) {
+    return index >= 0 && index < g_nmod ? g_mod[index].size : 0;
+}
+
 uint64_t dm_probe_module_text_end(int index) {
     return index >= 0 && index < g_nmod ? g_mod[index].text_end : 0;
 }

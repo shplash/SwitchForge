@@ -10,6 +10,7 @@ extern int dm_probe_module_loaded(int index);
 extern const char *dm_probe_module_name(int index);
 extern const char *dm_probe_module_build_id(int index);
 extern uint8_t *dm_probe_module_base(int index);
+extern uint64_t dm_probe_module_size(int index);
 extern uint64_t dm_probe_module_text_end(int index);
 extern uint64_t dm_probe_module_key_page_off(int index);
 extern uint64_t dm_probe_module_key_page_size(int index);
@@ -19,8 +20,10 @@ extern int dm_module_source_active(void);
 #include <mach-o/getsect.h>
 #include <mach-o/loader.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 #if TARGET_OS_IPHONE
 #include <mach/mach.h>
@@ -239,7 +242,7 @@ const char *sf_loaded_module_snapshot(SFLoadedModuleSnapshot *rows, uint32_t cap
 extern int dm_host_preload_wait(void);
 extern int dm_process_is_traced(void);
 
-static int king_probe_protection(uintptr_t address, vm_prot_t *current, vm_prot_t *maximum) {
+static int king_probe_protection(uintptr_t address, size_t length, uint32_t *current, uint32_t *maximum) {
     vm_address_t base = (vm_address_t)address;
     vm_size_t size = 0;
     vm_region_basic_info_data_64_t info;
@@ -249,7 +252,8 @@ static int king_probe_protection(uintptr_t address, vm_prot_t *current, vm_prot_
                                     (vm_region_info_t)&info, &count, &object);
     if (MACH_PORT_VALID(object)) mach_port_deallocate(mach_task_self(), object);
     uintptr_t start = (uintptr_t)base;
-    if (kr != KERN_SUCCESS || start > address || size <= address - start) return 0;
+    if (kr != KERN_SUCCESS || start > address || size <= address - start ||
+        length > size - (address - start)) return 0;
     *current = info.protection;
     *maximum = info.max_protection;
     return 1;
@@ -274,6 +278,13 @@ void dm_king_probe_precall(int diagnostic_mode, KingProbeResult *result) {
         result->overall = 0;
         return;
     }
+    snprintf(result->expected_build_id, sizeof result->expected_build_id,
+             "%s", "ab62fe8edd07a6a293f885d54359e559");
+    result->expected_section_size = KING_PROBE_EXPECTED_SECTION_SIZE;
+    result->expected_insn0 = KING_PROBE_EXPECTED_INSN0;
+    result->expected_insn1 = KING_PROBE_EXPECTED_INSN1;
+    result->expected_return_value = KING_PROBE_EXPECTED_RETURN;
+    result->check_not_traced = (dm_process_is_traced() == 0) ? 1 : 0;
 
     // 1. Wait for module preloading to complete.
     int preload_rc = dm_host_preload_wait();
@@ -282,27 +293,20 @@ void dm_king_probe_precall(int diagnostic_mode, KingProbeResult *result) {
     // 2. Check the signed module index is active.
     result->index_active = dm_module_source_active() ? 1 : 0;
     result->check_index_active = result->index_active;
+    if (!result->preload_completed || !result->index_active) return;
 
     // 3. Find the subsdk1 module via accessor (avoids including dm.h which needs
     // generated game_profile.h unavailable to the iOS app target).
     int subsdk1_idx = dm_probe_subsdk1_index();
     result->check_module_loaded = (subsdk1_idx >= 0 && dm_probe_module_loaded(subsdk1_idx) && dm_probe_module_base(subsdk1_idx) != NULL) ? 1 : 0;
-    if (subsdk1_idx >= 0) {
-        const char *name = dm_probe_module_name(subsdk1_idx);
-        memcpy(result->module_name, name, sizeof result->module_name);
-        result->module_name[sizeof result->module_name - 1] = 0;
-        const char *build_id = dm_probe_module_build_id(subsdk1_idx);
-        for (int j = 0; j < 16; j++) {
-            result->module_build_id[j * 2] = "0123456789abcdef"[(unsigned char)build_id[j] >> 4];
-            result->module_build_id[j * 2 + 1] = "0123456789abcdef"[(unsigned char)build_id[j] & 0xf];
-        }
-        result->module_build_id[32] = 0;
-    }
+    if (!result->check_module_loaded) return;
+    const char *name = dm_probe_module_name(subsdk1_idx);
+    snprintf(result->module_name, sizeof result->module_name, "%s", name);
+    const char *build_id = dm_probe_module_build_id(subsdk1_idx);
+    snprintf(result->module_build_id, sizeof result->module_build_id, "%s", build_id);
 
     // 4. Check build ID matches the expected King build.
-    const char *expectedBuildID = "ab62fe8edd07a6a293f885d54359e559";
-    memcpy(result->expected_build_id, expectedBuildID, 33);
-    result->check_build_id = (subsdk1_idx >= 0 && !strcmp(dm_probe_module_build_id(subsdk1_idx), expectedBuildID)) ? 1 : 0;
+    result->check_build_id = !strcmp(build_id, result->expected_build_id);
 
     // 5. Check code section size.
     unsigned long sectionSize = 0;
@@ -313,21 +317,27 @@ void dm_king_probe_precall(int diagnostic_mode, KingProbeResult *result) {
     result->check_section_size = (section && sectionSize == KING_PROBE_EXPECTED_SECTION_SIZE) ? 1 : 0;
 
     // 6. Check memory protections.
-    uint8_t *mod_base = subsdk1_idx >= 0 ? dm_probe_module_base(subsdk1_idx) : NULL;
-    uint64_t text_end = subsdk1_idx >= 0 ? dm_probe_module_text_end(subsdk1_idx) : 0;
-    uint64_t key_page_off = subsdk1_idx >= 0 ? dm_probe_module_key_page_off(subsdk1_idx) : 0;
-    uint64_t key_page_size = subsdk1_idx >= 0 ? dm_probe_module_key_page_size(subsdk1_idx) : 0;
+    uint8_t *mod_base = dm_probe_module_base(subsdk1_idx);
+    uint64_t module_size = dm_probe_module_size(subsdk1_idx);
+    uint64_t text_end = dm_probe_module_text_end(subsdk1_idx);
+    uint64_t key_page_off = dm_probe_module_key_page_off(subsdk1_idx);
+    uint64_t key_page_size = dm_probe_module_key_page_size(subsdk1_idx);
+    if (!result->check_build_id || !result->check_section_size ||
+        text_end < KING_PROBE_FUNCTION_OFFSET + 8 || text_end > module_size ||
+        text_end > UINT64_MAX - 0x3fff || !key_page_size || key_page_off > module_size ||
+        key_page_size > module_size - key_page_off ||
+        module_size > UINTPTR_MAX - (uintptr_t)mod_base) return;
 
-    uint64_t textPage = text_end + 0x3fff;
-    textPage &= ~UINT64_C(0x3fff);
+    uint64_t textPage = (text_end + 0x3fff) & ~UINT64_C(0x3fff);
+    if (textPage >= module_size) return;
     uintptr_t textAddress = (uintptr_t)mod_base + KING_PROBE_FUNCTION_OFFSET;
     uintptr_t dataAddress = (uintptr_t)mod_base + textPage;
     uintptr_t keyAddress = (uintptr_t)mod_base + key_page_off;
 
     int prot_ok = 1;
-    if (!king_probe_protection(textAddress, &result->text_prot_current, &result->text_prot_maximum)) prot_ok = 0;
-    if (!king_probe_protection(dataAddress, &result->data_prot_current, &result->data_prot_maximum)) prot_ok = 0;
-    if (!king_probe_protection(keyAddress, &result->key_prot_current, &result->key_prot_maximum)) prot_ok = 0;
+    if (!king_probe_protection(textAddress, 8, &result->text_prot_current, &result->text_prot_maximum)) prot_ok = 0;
+    if (!king_probe_protection(dataAddress, 1, &result->data_prot_current, &result->data_prot_maximum)) prot_ok = 0;
+    if (!king_probe_protection(keyAddress, (size_t)key_page_size, &result->key_prot_current, &result->key_prot_maximum)) prot_ok = 0;
 
     result->check_memory_protections =
         prot_ok &&
@@ -335,6 +345,7 @@ void dm_king_probe_precall(int diagnostic_mode, KingProbeResult *result) {
         result->data_prot_current == (VM_PROT_READ | VM_PROT_WRITE) &&
         result->key_prot_current == VM_PROT_READ
             ? 1 : 0;
+    if (!result->check_memory_protections) return;
 
     // 7. Check instruction bytes at the probed offset.
     const uint32_t *code = (const uint32_t *)((uintptr_t)mod_base + KING_PROBE_FUNCTION_OFFSET);
@@ -345,13 +356,6 @@ void dm_king_probe_precall(int diagnostic_mode, KingProbeResult *result) {
     result->check_instruction_bytes =
         (code && code[0] == KING_PROBE_EXPECTED_INSN0 && code[1] == KING_PROBE_EXPECTED_INSN1) ? 1 : 0;
 
-    // 8. Check not traced.
-    result->check_not_traced = (dm_process_is_traced() == 0) ? 1 : 0;
-
-    // Key page bounds check (uses accessor, no direct module_t access).
-    if (subsdk1_idx >= 0 && key_page_off + key_page_size > text_end) {
-        result->check_memory_protections = 0;
-    }
 #endif
 }
 
@@ -360,7 +364,8 @@ void dm_king_probe_execute(KingProbeResult *result) {
 
 #if TARGET_OS_IPHONE
     // Only execute if all pre-call checks passed.
-    if (!result->check_index_active || !result->check_module_loaded ||
+    if (!result->diagnostic_enabled || !result->preload_completed ||
+        !result->check_index_active || !result->check_module_loaded ||
         !result->check_build_id || !result->check_section_size ||
         !result->check_memory_protections || !result->check_instruction_bytes ||
         !result->check_not_traced) {
@@ -391,7 +396,9 @@ void dm_king_probe_finalize(KingProbeResult *result) {
     result->expected_return_value = KING_PROBE_EXPECTED_RETURN;
 
     // Overall result: every individual check must pass.
-    int all_pass = result->check_index_active &&
+    int all_pass = result->diagnostic_enabled &&
+                   result->preload_completed &&
+                   result->check_index_active &&
                    result->check_module_loaded &&
                    result->check_build_id &&
                    result->check_section_size &&

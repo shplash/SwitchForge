@@ -1,7 +1,7 @@
 # Embedded module loading
 
 ## Status
-Published baseline: `runtime/embedded-modules` at `199a27bc3adb313751aff2cc48ed1690b28a954d`. `runtime/king-first-launch` is published through `24417f2e8105443f8e516790fba0040d5094989e` and tracks origin. The current implementation and validation commits are `1cee0c9`, `8d15b43`, and `24417f2`; the exact-revision app/host workflow passed 601 XCTest cases, and the arm64 Darwin signed production-loader fixture passed with an executed synthetic leaf. No actual King module or iPhone run has succeeded. The pre-existing edits to `Host/ios/tools/build_ipa.sh`, `Host/ios/tools/compile_check.py`, and `minis-research.md` remain preserved.
+Published baseline: `runtime/embedded-modules` at `199a27bc3adb313751aff2cc48ed1690b28a954d`. `runtime/king-first-launch` is published through `29fb97097daf98bd7493777dd590367549757915` and tracks origin. The current worktree contains the uncommitted manifest/probe hardening and project-target fixes listed below, plus two preserved mode-only script changes. The last IPA workflow (`47084470691`) passed source checks and vendored-host compilation but failed before tests on the former Swift slice-pointer error and simulator ARM64 assembly pull-in. No actual King module or iPhone run has succeeded.
 
 ## Implementation checkpoint
 - The index codec (`ModuleIndexV3.h/.c`, `ModuleIndexV3Write.h/.c`) and the gate codec (`ModuleGateTable.h/.c`) are in source and checked in CI: 69 codec checks.
@@ -113,12 +113,12 @@ A separate boot gate in `Host/ios/Sources/main.m` (`front_ios_boot()` → `dm_io
 The probe result is exposed via `KingProbeView` in `LibraryView.swift`, showing `Documents/king-probe.txt` contents.
 
 ### BuildPipeline packaging changes
-`packageStage` now writes `switchforge-game.json` into the IPA when `carriesGameCode` is true, computing section hashes from the linked executable and module/gate data from the v3 index. The manifest is added to `placements` so it ships inside the bundle. If manifest writing fails, the stage warns but does not fail the build — the IPA is still produced but Play will report no installed game build.
+`packageStage` now writes `switchforge-game.json` into the IPA when `carriesGameCode` is true, computing section hashes from the linked executable and module/gate data from the v3 index. The manifest is added to `placements` so it ships inside the bundle, and `bundleResources` excludes any template copy to avoid duplicate archive entries. A manifest failure now fails the package stage rather than producing an IPA that cannot be played. `AppModel.load()` reports invalid manifest errors and restores the manifest's game record when it is not already in the library.
 
 The unsafe `MachO.asExecutable()` dylib-to-executable header conversion and `rejectedTemplate` recovery path have been removed from `BuildPipeline`. A transformed installed executable is no longer accepted as a template. Only a clean same-build host executable may be used. (Template preservation via post-build script is tracked separately.)
 
 ### Next evidence and gates
-1. Obtain the existing `rewrite-nxnative` output from this King run—at minimum `subsdk0.fixups.tsv`, `.gates.tsv` and `.patched.bin`, plus the same three files for `main`, `rtld`, `subsdk1` and `sdk`. Do not rerun extraction or expose keys. Compare each actual geometry against the producer and C-reader requirements; fix only an evidenced producer defect.
+1. Re-run the IPA workflow after the current fixes are reviewed: the test target no longer depends on the app, the test scheme no longer builds the device host for the simulator, and the app target retains the ARM64 runtime sources and `-mcpu=apple-m1` needed for the iPhoneOS build. The Alpine host cannot execute Swift/XCTest locally.
 2. Run the new production-loader fixture and the Swift tests in native arm64 Darwin CI; record exact workflow/run results. A pass proves only the synthetic loader path, not the game.
-3. Use the improved diagnostic app on the next conversion to identify both SDK sites; separately implement/test the required GameMaker shader path once the actual game assets are available.
+3. Obtain the existing `rewrite-nxnative` output from this King run—at minimum `subsdk0.fixups.tsv`, `.gates.tsv` and `.patched.bin`, plus the same three files for `main`, `rtld`, `subsdk1` and `sdk`. Do not rerun extraction or expose keys. Compare each actual geometry against the producer and C-reader requirements; fix only an evidenced producer defect.
 4. Establish a valid Apple-backed resign/install path and game-data placement in the installed host’s container. Then test indexed mapping and guest entry, followed by the real King launch on iPhone. Do not label geometry repair, fixture pass, or IPA structure as playability.

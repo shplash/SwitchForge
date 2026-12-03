@@ -52,8 +52,16 @@ final class AppModel: ObservableObject {
             noteInterruptedBuild(builds[index])
         }
         saveBuilds()
-        if let manifest = try? InstalledGameManifest.load(from: Bundle.main.bundleURL) {
-            installedGame = manifest
+        installedGame = nil
+        do {
+            installedGame = try InstalledGameManifest.load(from: Bundle.main.bundleURL)
+            if let manifest = installedGame,
+               !games.contains(where: { $0.id == manifest.gameID }) {
+                games.insert(manifest.gameRecord, at: 0)
+                saveGames()
+            }
+        } catch {
+            lastError = error.localizedDescription
         }
         installedGameLoadCompleted = true
         keySummary = decode(KeyFileSummary.self, at: layout.keys.appendingPathComponent("keys.json"))

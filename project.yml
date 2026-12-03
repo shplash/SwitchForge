@@ -49,8 +49,6 @@ targets:
           - "tools"
           - "tex/tests"
           - "tex/README.md"
-          - "nvn/nvn_entry.S"
-          - "nvn/nvn_thunks.S"
       - path: Host/ios/Sources
         excludes:
           - "main.m"
@@ -63,7 +61,6 @@ targets:
           - "arm/asm.S"
           - "arm/64/*_tmpl.S"
           - "arm/64/util.S"
-          - "arm/64/*.S"
       - path: Host/third_party/dav1d/config
       - path: Host/third_party/dav1d/include
       - path: Host/third_party/libvpx
@@ -125,6 +122,7 @@ targets:
         GCC_C_LANGUAGE_STANDARD: gnu11
         CLANG_ENABLE_OBJC_ARC: YES
         GCC_WARN_INHIBIT_ALL_WARNINGS: YES
+        OTHER_CFLAGS: "$(inherited) -mcpu=apple-m1"
         ENABLE_USER_SCRIPT_SANDBOXING: NO
         SWIFT_OBJC_BRIDGING_HEADER: App/Sources/Host/SwitchForgeHost-Bridging-Header.h
         HEADER_SEARCH_PATHS:
@@ -231,13 +229,12 @@ targets:
       - path: App/Sources/Backend/IPA
       - path: App/Sources/Model/Models.swift
       - path: App/Sources/Model/Storage.swift
-    dependencies:
-      - target: SwitchForge
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.shplash.switchforge.tests
         GENERATE_INFOPLIST_FILE: YES
         CODE_SIGNING_ALLOWED: NO
+        SWIFT_OBJC_BRIDGING_HEADER: App/Sources/Backend/Modules/ModuleIndexV3.h
         # The tests are Foundation only, so they stay at the floor a simulator on any
         # recent SDK can run: the runtime's iOS 26 is the app's requirement, not theirs.
         IPHONEOS_DEPLOYMENT_TARGET: "16.0"
@@ -246,10 +243,10 @@ schemes:
   SwitchForge:
     build:
       targets:
-        # The app is built for run, profile, archive. It is also built for test
-        # because SwitchForgeTests uses @testable import SwitchForge and needs the
-        # app module to be available.
-        SwitchForge: [run, profile, archive, test]
+        # The app is built for run, profile, archive and `xcodebuild build`. Not for
+        # `test`: the tests have no host app, and building the host for the simulator
+        # would compile a device runtime for a machine that never runs it.
+        SwitchForge: [run, profile, archive]
         SwitchForgeTests: [test]
     run:
       config: Debug
