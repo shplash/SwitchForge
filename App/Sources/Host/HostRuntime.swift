@@ -83,10 +83,10 @@ enum HostRuntime {
         for i in 0..<Int(snapshotCount) {
             var row = rows[i]
             let name = withUnsafeBytes(of: &row.name) { buffer in
-                buffer.baseAddress?.assumingMemoryBound(to: CChar.self).map { String(cString: $0) } ?? ""
+                buffer.baseAddress.map { String(cString: $0) } ?? ""
             }
             let buildID = withUnsafeBytes(of: &row.buildID) { buffer in
-                buffer.baseAddress?.assumingMemoryBound(to: CChar.self).map { String(cString: $0) } ?? ""
+                buffer.baseAddress.map { String(cString: $0) } ?? ""
             }
             let expected = manifest.modules[i]
             if name != expected.name {
