@@ -9,18 +9,14 @@ struct HostRuntimeView: UIViewControllerRepresentable {
     func updateUIViewController(_ controller: UIViewController, context: Context) {}
 }
 
-/// The King probe function offset within subsdk1 (matches the C definition in
-/// EmbeddedModules.c).
-private static let KING_PROBE_FUNCTION_OFFSET: UInt64 = 0x336c50
-
-/// What has to happen before the runtime's root view appears: `dm_ios_main` is the boot half
-/// of upstream's `main.m` (directories, log, environment, module preload), split out of `main`
-/// so a SwiftUI app provides the entry point instead of a second `UIApplicationMain`.
 ///
 /// It runs on Play and not at launch: it looks for the game's files, so a link this app has
 /// not made yet — a build that finishes after launch — is found by the next Play, and a build
 /// that publishes nothing leaves the reason for the player rather than a dead screen.
 enum HostRuntime {
+    /// The King probe function offset within subsdk1 (matches the C definition in
+    /// EmbeddedModules.c).
+    private static let KING_PROBE_FUNCTION_OFFSET: UInt64 = 0x336c50
     private static var booted = false
     private static var indexMessage: String?
 
