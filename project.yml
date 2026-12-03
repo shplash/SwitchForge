@@ -188,6 +188,8 @@ targets:
     platform: iOS
     sources:
       - path: App/Tests
+        excludes:
+          - Fixtures/ProbeBootProfile
       - path: App/Sources/Backend/Package
       # The cancellation signal and the stage loop are plain Foundation. `Package` above
       # already brings `ProgramTitle`, which is where a Program NCA's kind is decided and
