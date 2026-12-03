@@ -1124,3 +1124,42 @@ void run_module_inits(void) {
         ((void (*)(void))(m->base + m->init))();
     }
 }
+
+// Accessor functions for King probe diagnostics (called from EmbeddedModules.c).
+// These avoid including Host/host/dm.h (which requires generated game_profile.h)
+// from the iOS app target. All access goes through these functions instead of
+// direct module_t field access.
+
+int dm_probe_subsdk1_index(void) {
+    for (int i = 0; i < g_nmod; i++)
+        if (!strcmp(g_mod[i].name, "subsdk1")) return i;
+    return -1;
+}
+
+int dm_probe_module_loaded(int index) {
+    return index >= 0 && index < g_nmod ? g_mod[index].loaded : 0;
+}
+
+const char *dm_probe_module_name(int index) {
+    return index >= 0 && index < g_nmod ? g_mod[index].name : "";
+}
+
+const char *dm_probe_module_build_id(int index) {
+    return index >= 0 && index < g_nmod ? g_mod[index].build_id : "";
+}
+
+uint8_t *dm_probe_module_base(int index) {
+    return index >= 0 && index < g_nmod ? g_mod[index].base : NULL;
+}
+
+uint64_t dm_probe_module_text_end(int index) {
+    return index >= 0 && index < g_nmod ? g_mod[index].text_end : 0;
+}
+
+uint64_t dm_probe_module_key_page_off(int index) {
+    return index >= 0 && index < g_nmod ? g_mod[index].key_page_off : 0;
+}
+
+uint64_t dm_probe_module_key_page_size(int index) {
+    return index >= 0 && index < g_nmod ? g_mod[index].key_page_size : 0;
+}

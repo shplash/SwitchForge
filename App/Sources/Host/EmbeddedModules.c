@@ -1,19 +1,19 @@
 #include "../Backend/Modules/ModuleGateTable.h"
 #include "../Backend/Modules/ModuleIndex.h"
 #include "../Backend/Modules/ModuleIndexV3.h"
-#include "../../../Host/host/dm.h"
-#include "../../../Host/host/module_source.h"
 
-#include <dlfcn.h>
-#include <mach-o/getsect.h>
-#include <mach-o/loader.h>
-#include <stdint.h>
-#include <string.h>
-#include <time.h>
-
-#if TARGET_OS_IPHONE
-#include <mach/mach.h>
-#endif
+// Probe diagnostic accessors are declared in Host/host/front.h via the bridging
+// header. Do NOT include Host/host/dm.h here: it pulls in generated
+// game_profile.h which is unavailable to the iOS app target.
+extern int dm_probe_subsdk1_index(void);
+extern int dm_probe_module_loaded(int index);
+extern const char *dm_probe_module_name(int index);
+extern const char *dm_probe_module_build_id(int index);
+extern uint8_t *dm_probe_module_base(int index);
+extern uint64_t dm_probe_module_text_end(int index);
+extern uint64_t dm_probe_module_key_page_off(int index);
+extern uint64_t dm_probe_module_key_page_size(int index);
+extern int dm_module_source_active(void);
 
 /// Structured result of the King module execution probe.
 /// Every field is populated individually so the diagnostic report shows exactly
@@ -226,10 +226,7 @@ const char *sf_loaded_module_snapshot(SFLoadedModuleSnapshot *rows, uint32_t cap
 
 #if TARGET_OS_IPHONE
 extern int dm_host_preload_wait(void);
-extern int dm_module_source_active(void);
 extern int dm_process_is_traced(void);
-extern module_t *g_mod;
-extern int g_nmod;
 
 static int king_probe_protection(uintptr_t address, vm_prot_t *current, vm_prot_t *maximum) {
     vm_address_t base = (vm_address_t)address;
@@ -275,18 +272,18 @@ void dm_king_probe_precall(int diagnostic_mode, KingProbeResult *result) {
     result->index_active = dm_module_source_active() ? 1 : 0;
     result->check_index_active = result->index_active;
 
-    // 3. Find the subsdk1 module.
-    module_t *m = NULL;
-    for (int i = 0; i < g_nmod; i++) {
-        if (!strcmp(g_mod[i].name, "subsdk1")) { m = &g_mod[i]; break; }
-    }
-    result->check_module_loaded = (m != NULL && m->loaded && m->base) ? 1 : 0;
-    if (m) {
-        memcpy(result->module_name, m->name, sizeof result->module_name);
+    // 3. Find the subsdk1 module via accessor (avoids including dm.h which needs
+    // generated game_profile.h unavailable to the iOS app target).
+    int subsdk1_idx = dm_probe_subsdk1_index();
+    result->check_module_loaded = (subsdk1_idx >= 0 && dm_probe_module_loaded(subsdk1_idx) && dm_probe_module_base(subsdk1_idx) != NULL) ? 1 : 0;
+    if (subsdk1_idx >= 0) {
+        const char *name = dm_probe_module_name(subsdk1_idx);
+        memcpy(result->module_name, name, sizeof result->module_name);
         result->module_name[sizeof result->module_name - 1] = 0;
+        const char *build_id = dm_probe_module_build_id(subsdk1_idx);
         for (int j = 0; j < 16; j++) {
-            result->module_build_id[j * 2] = "0123456789abcdef"[m->build_id[j] >> 4];
-            result->module_build_id[j * 2 + 1] = "0123456789abcdef"[m->build_id[j] & 0xf];
+            result->module_build_id[j * 2] = "0123456789abcdef"[(unsigned char)build_id[j] >> 4];
+            result->module_build_id[j * 2 + 1] = "0123456789abcdef"[(unsigned char)build_id[j] & 0xf];
         }
         result->module_build_id[32] = 0;
     }
@@ -294,7 +291,7 @@ void dm_king_probe_precall(int diagnostic_mode, KingProbeResult *result) {
     // 4. Check build ID matches the expected King build.
     const char *expectedBuildID = "ab62fe8edd07a6a293f885d54359e559";
     memcpy(result->expected_build_id, expectedBuildID, 33);
-    result->check_build_id = (m && !strcmp(m->build_id, expectedBuildID)) ? 1 : 0;
+    result->check_build_id = (subsdk1_idx >= 0 && !strcmp(dm_probe_module_build_id(subsdk1_idx), expectedBuildID)) ? 1 : 0;
 
     // 5. Check code section size.
     unsigned long sectionSize = 0;
@@ -305,11 +302,16 @@ void dm_king_probe_precall(int diagnostic_mode, KingProbeResult *result) {
     result->check_section_size = (section && sectionSize == KING_PROBE_EXPECTED_SECTION_SIZE) ? 1 : 0;
 
     // 6. Check memory protections.
-    uint64_t textPage = (m ? m->text_end : 0) + 0x3fff;
+    uint8_t *mod_base = subsdk1_idx >= 0 ? dm_probe_module_base(subsdk1_idx) : NULL;
+    uint64_t text_end = subsdk1_idx >= 0 ? dm_probe_module_text_end(subsdk1_idx) : 0;
+    uint64_t key_page_off = subsdk1_idx >= 0 ? dm_probe_module_key_page_off(subsdk1_idx) : 0;
+    uint64_t key_page_size = subsdk1_idx >= 0 ? dm_probe_module_key_page_size(subsdk1_idx) : 0;
+
+    uint64_t textPage = text_end + 0x3fff;
     textPage &= ~UINT64_C(0x3fff);
-    uintptr_t textAddress = (uintptr_t)(m ? m->base : 0) + KING_PROBE_FUNCTION_OFFSET;
-    uintptr_t dataAddress = (uintptr_t)(m ? m->base : 0) + textPage;
-    uintptr_t keyAddress = (uintptr_t)(m ? m->base : 0) + (m ? m->key_page_off : 0);
+    uintptr_t textAddress = (uintptr_t)mod_base + KING_PROBE_FUNCTION_OFFSET;
+    uintptr_t dataAddress = (uintptr_t)mod_base + textPage;
+    uintptr_t keyAddress = (uintptr_t)mod_base + key_page_off;
 
     int prot_ok = 1;
     if (!king_probe_protection(textAddress, &result->text_prot_current, &result->text_prot_maximum)) prot_ok = 0;
@@ -324,7 +326,7 @@ void dm_king_probe_precall(int diagnostic_mode, KingProbeResult *result) {
             ? 1 : 0;
 
     // 7. Check instruction bytes at the probed offset.
-    const uint32_t *code = (const uint32_t *)((m ? m->base : 0) + KING_PROBE_FUNCTION_OFFSET);
+    const uint32_t *code = (const uint32_t *)((uintptr_t)mod_base + KING_PROBE_FUNCTION_OFFSET);
     result->expected_insn0 = KING_PROBE_EXPECTED_INSN0;
     result->actual_insn0 = code ? code[0] : 0;
     result->expected_insn1 = KING_PROBE_EXPECTED_INSN1;
@@ -335,8 +337,10 @@ void dm_king_probe_precall(int diagnostic_mode, KingProbeResult *result) {
     // 8. Check not traced.
     result->check_not_traced = (dm_process_is_traced() == 0) ? 1 : 0;
 
-    // Store the module pointer for later execution via a thread-local or static.
-    // We can't store it in the result struct, so we re-look it up in dm_king_probe_execute.
+    // Key page bounds check (uses accessor, no direct module_t access).
+    if (subsdk1_idx >= 0 && key_page_off + key_page_size > text_end) {
+        result->check_memory_protections = 0;
+    }
 #endif
 }
 
@@ -354,13 +358,9 @@ void dm_king_probe_execute(KingProbeResult *result) {
         return;
     }
 
-    // Re-lookup the subsdk1 module.
-    module_t *m = NULL;
-    for (int i = 0; i < g_nmod; i++) {
-        if (!strcmp(g_mod[i].name, "subsdk1")) { m = &g_mod[i]; break; }
-    }
-
-    if (!m || !m->loaded || !m->base) {
+    // Look up subsdk1 via accessor (avoids direct module_t access).
+    int subsdk1_idx = dm_probe_subsdk1_index();
+    if (subsdk1_idx < 0 || !dm_probe_module_loaded(subsdk1_idx) || dm_probe_module_base(subsdk1_idx) == NULL) {
         result->function_return_value = 0;
         result->check_function_executed = 0;
         return;
@@ -368,7 +368,8 @@ void dm_king_probe_execute(KingProbeResult *result) {
 
     // Execute the actual mapped guest function at subsdk1 + 0x336c50.
     uint64_t objectStorage = 0;
-    uint32_t (*getKind)(const void *) = (uint32_t (*)(const void *))(m->base + KING_PROBE_FUNCTION_OFFSET);
+    uint8_t *mod_base = dm_probe_module_base(subsdk1_idx);
+    uint32_t (*getKind)(const void *) = (uint32_t (*)(const void *))((uintptr_t)mod_base + KING_PROBE_FUNCTION_OFFSET);
     result->function_return_value = getKind(&objectStorage);
     result->check_function_executed = 1;
 #endif

@@ -62,6 +62,18 @@ int king_diagnostic_should_block(void);
 void king_diagnostic_set_block(int block);
 void king_diagnostic_set_complete(int complete);
 
+// King probe diagnostic accessors (defined in Host/host/loader.c): called from
+// App/Sources/Host/EmbeddedModules.c instead of including Host/host/dm.h, which
+// pulls in generated game_profile.h that is unavailable to the iOS app target.
+int dm_probe_subsdk1_index(void);
+int dm_probe_module_loaded(int index);
+const char *dm_probe_module_name(int index);
+const char *dm_probe_module_build_id(int index);
+uint8_t *dm_probe_module_base(int index);
+uint64_t dm_probe_module_text_end(int index);
+uint64_t dm_probe_module_key_page_off(int index);
+uint64_t dm_probe_module_key_page_size(int index);
+
 // Touchscreen (implemented by the host's hle_touch.c; called by the iOS / Mac front end): whenever the set of touch points changes (down / move / up / cancel) the whole set is pushed once; n = 0 = all lifted.
 // id = finger slot number 0–15 (the lowest free slot on down, unchanged until up; used directly as finger_id); x / y = normalized coordinates [0,1) on the output frame, origin at top left.
 // The host converts to the panel coordinates the game reads, 1280x720 (x·1280, y·720), and latches short taps (a down and up between two reads is reported at least once). May be called from any thread.
