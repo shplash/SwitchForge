@@ -27,10 +27,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: switchforge-module-index-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
   contract:
     name: Swift writer and C layout validation
