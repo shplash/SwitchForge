@@ -233,7 +233,17 @@ static void *boot_thread(void *p) {
     return NULL;
 }
 void front_ios_boot(void) {   // Called by front_ios.m once the window and Metal view exist
-    static int once; if (once++ || !g_boot_ok) return;
+    if (!g_boot_ok) return;
+    if (king_diagnostic_should_block()) return;   // diagnostic in progress: do not start dm_main()
+    dm_ios_launch_guest();
+}
+
+// Launch the guest on a detached thread. Used by front_ios_boot() during normal
+// startup, and by the Swift diagnostic path after clearing the boot gate when the
+// continuation marker is present.
+void dm_ios_launch_guest(void) {
+    static int launched = 0;
+    if (launched++) return;
     void front_ios_audio_session(void); front_ios_audio_session();   // set a short I/O buffer before the game opens audio output (front_ios.m)
     pthread_attr_t a; pthread_attr_init(&a); pthread_attr_setstacksize(&a, 64u << 20);   // the Switch main thread stack is set by npdm; the host gives plenty
     pthread_t t; pthread_create(&t, &a, boot_thread, NULL); pthread_detach(t);

@@ -7,6 +7,7 @@
 #include <stdatomic.h>
 #include <sys/resource.h>
 #include <sys/sysctl.h>
+#include <sys/proc.h>
 #include <sys/time.h>
 #include <unistd.h>
 void probe_install(void); void hid_keys_init(void); void stubs_report(void); void crash_install(void); void guest_thread_init(void); void guest_gate_stack(int own_stack); uint32_t svc_thread_main_init(void);
@@ -173,11 +174,51 @@ void dm_host_preload_start(int argc, char **argv) {
     pthread_attr_t a; pthread_attr_init(&a); pthread_attr_setstacksize(&a, 8 << 20);
     if (pthread_create(&g_pre.th, &a, preload_thread, NULL)) die("dm_host_preload_start: cannot start the thread");
 }
+static pthread_mutex_t g_pre_join_mutex = PTHREAD_MUTEX_INITIALIZER;
+static int g_pre_joined;
+int dm_host_preload_wait(void) {
+    if (!atomic_load(&g_pre.started)) return 0;
+    pthread_mutex_lock(&g_pre_join_mutex);
+    if (!g_pre_joined) {
+        int error = pthread_join(g_pre.th, NULL);
+        if (error) { pthread_mutex_unlock(&g_pre_join_mutex); return -error; }
+        g_pre_joined = 1;
+    }
+    pthread_mutex_unlock(&g_pre_join_mutex);
+    return 1;
+}
+int dm_process_is_traced(void) {
+    struct kinfo_proc kp; size_t n = sizeof kp; int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()};
+    memset(&kp, 0, sizeof kp);
+    if (sysctl(mib, 4, &kp, &n, NULL, 0) || !n) return -1;
+    return (kp.kp_proc.p_flag & P_TRACED) != 0;
+}
+// King diagnostic boot gate. When set, front_ios_boot() must not start dm_main().
+// Set by the Swift diagnostic path before waiting for preload; cleared only when
+// the probe passes and the continuation marker exists.
+static _Atomic int g_king_diagnostic_block_boot = 0;
+static _Atomic int g_king_diagnostic_complete = 0;
+
+// Returns 1 when the diagnostic boot gate is blocking normal guest execution.
+int king_diagnostic_should_block(void) {
+    return atomic_load(&g_king_diagnostic_block_boot) && !atomic_load(&g_king_diagnostic_complete);
+}
+
+// Call from the Swift diagnostic path before running the probe: block front_ios_boot()
+// from starting dm_main() until the diagnostic completes or is cleared.
+void king_diagnostic_set_block(int block) {
+    atomic_store(&g_king_diagnostic_block_boot, block ? 1 : 0);
+}
+
+// Call from the Swift diagnostic path when the probe completes: release the boot gate.
+void king_diagnostic_set_complete(int complete) {
+    atomic_store(&g_king_diagnostic_complete, complete ? 1 : 0);
+}
 int main(int argc, char **argv) {
     { int mtl_pso_prebuild_tool(void); int r = mtl_pso_prebuild_tool(); if (r) return r == 2; }   // DM_PSO_PREBUILD=tool: what a first start would build, made with no game (nvn_mtl.m)
     if (getenv("DM_PRELOAD")) dm_host_preload_start(argc, argv);   // Exercise the early-start path on Mac (on iOS it is called from the App's main())
     if (atomic_load(&g_pre.started)) {
-        pthread_join(g_pre.th, NULL);
+        if (dm_host_preload_wait() != 1) die("cannot join host preload thread");
         int same = argc == g_pre.argc; for (int i = 0; same && i < argc; i++) same = !strcmp(argv[i], g_pre.argv[i]);
         if (!same) die("[RED] dm_host_preload_start arguments differ from main's");
         void crash_thread_init(void); crash_thread_init();   // The signal alternate stack is per thread: loading installed it on another thread, so add it for this thread

@@ -1023,6 +1023,97 @@ void load_modules(const char *dir, const char **names, int n) {
                              tm / 1e6, tp / 1e6, tg / 1e6, tr / 1e6, (now_ns() - t0) / 1e6);
 }
 
+#if TARGET_OS_IPHONE
+static int king_probe_protection(uintptr_t address, vm_prot_t *current, vm_prot_t *maximum) {
+    vm_address_t base = (vm_address_t)address;
+    vm_size_t size = 0;
+    vm_region_basic_info_data_64_t info;
+    mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
+    mach_port_t object = MACH_PORT_NULL;
+    kern_return_t kr = vm_region_64(mach_task_self(), &base, &size, VM_REGION_BASIC_INFO_64,
+                                    (vm_region_info_t)&info, &count, &object);
+    if (MACH_PORT_VALID(object)) mach_port_deallocate(mach_task_self(), object);
+    uintptr_t start = (uintptr_t)base;
+    if (kr != KERN_SUCCESS || start > address || size <= address - start) return 0;
+    *current = info.protection;
+    *maximum = info.max_protection;
+    return 1;
+}
+#endif
+
+int dm_king_indexed_probe(void) {
+#if TARGET_OS_IPHONE
+    const uint64_t functionOffset = 0x336c50;
+    const char *expectedBuildID = "ab62fe8edd07a6a293f885d54359e559";
+    if (!g_index_loaded || !dm_module_source_active()) {
+        LOG("KING-PROBE FAIL status=1: production signed index mapping is not active");
+        return 1;
+    }
+    module_t *m = NULL;
+    for (int i = 0; i < g_nmod; i++) if (!strcmp(g_mod[i].name, "subsdk1")) { m = &g_mod[i]; break; }
+    if (!m || !m->loaded || !m->base) {
+        LOG("KING-PROBE FAIL status=2: indexed King subsdk1 is not mapped");
+        return 2;
+    }
+    if (strcmp(m->build_id, expectedBuildID)) {
+        LOG("KING-PROBE FAIL status=3: subsdk1 build ID is %s, expected %s", m->build_id, expectedBuildID);
+        return 3;
+    }
+    unsigned long sectionSize = 0;
+    const uint8_t *section = getsectiondata(IMAGE_MH, "__TEXT", "__dmcode", &sectionSize);
+    uint64_t textPage = (m->text_end + 0x3fff) & ~UINT64_C(0x3fff);
+    if (!section || sectionSize != 147734528 || functionOffset + 8 > m->text_end ||
+        textPage >= m->size || m->key_page_off + m->key_page_size > m->size) {
+        LOG("KING-PROBE FAIL status=4: section=%lu text_end=%#llx mapped=%#zx key=%#llx",
+            sectionSize, (unsigned long long)m->text_end, m->size, (unsigned long long)m->key_page_off);
+        return 4;
+    }
+    vm_prot_t textCurrent = 0, textMaximum = 0, dataCurrent = 0, dataMaximum = 0;
+    vm_prot_t keyCurrent = 0, keyMaximum = 0;
+    uintptr_t textAddress = (uintptr_t)m->base + functionOffset;
+    uintptr_t dataAddress = (uintptr_t)m->base + textPage;
+    uintptr_t keyAddress = (uintptr_t)m->base + m->key_page_off;
+    if (!king_probe_protection(textAddress, &textCurrent, &textMaximum) ||
+        !king_probe_protection(dataAddress, &dataCurrent, &dataMaximum) ||
+        !king_probe_protection(keyAddress, &keyCurrent, &keyMaximum)) {
+        LOG("KING-PROBE FAIL status=5: vm_region_64 could not inspect all mappings");
+        return 5;
+    }
+    LOG("KING-PROBE mappings module=subsdk1 build_id=%s section_capacity=%lu text=%p current=%#x max=%#x data=%p current=%#x max=%#x key=%p current=%#x max=%#x",
+        m->build_id, sectionSize, (void *)textAddress, textCurrent, textMaximum,
+        (void *)dataAddress, dataCurrent, dataMaximum, (void *)keyAddress, keyCurrent, keyMaximum);
+    if (textCurrent != (VM_PROT_READ | VM_PROT_EXECUTE) ||
+        dataCurrent != (VM_PROT_READ | VM_PROT_WRITE) || keyCurrent != VM_PROT_READ) {
+        LOG("KING-PROBE FAIL status=6: expected current protections RX/RW/R");
+        return 6;
+    }
+    const uint32_t *code = (const uint32_t *)(m->base + functionOffset);
+    if (code[0] != 0x52800020 || code[1] != 0xd65f03c0) {
+        LOG("KING-PROBE FAIL status=7: function bytes are %08x %08x, expected 52800020 d65f03c0",
+            code[0], code[1]);
+        return 7;
+    }
+    int traced = dm_process_is_traced();
+    if (traced != 0) {
+        LOG("KING-PROBE FAIL status=8: debugger trace status is %d", traced);
+        return 8;
+    }
+    uint64_t objectStorage = 0;
+    uint32_t (*getKind)(const void *) = (uint32_t (*)(const void *))(m->base + functionOffset);
+    uint32_t result = getKind(&objectStorage);
+    LOG("KING-PROBE executed module=subsdk1 symbol=SimpleBlock::GetKind offset=%#llx result=%u expected=1 debugger_traced=%d jit_api=unused",
+        (unsigned long long)functionOffset, result, traced);
+    if (result != 1) {
+        LOG("KING-PROBE FAIL status=9: dependency-free leaf returned %u, expected 1", result);
+        return 9;
+    }
+    return 0;
+#else
+    LOG("KING-PROBE unavailable: this probe requires iOS");
+    return 10;
+#endif
+}
+
 // Plays the role of rtld's InitModules (rtld+0x830): call each module's DT_INIT in forward order of the load list.
 // The timing is decided by nn::init::Start: after nninitStartup and _init_libc2, before nnMain (the 4th argument callback of Start).
 void run_module_inits(void) {

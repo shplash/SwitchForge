@@ -176,11 +176,15 @@ struct GameDetailView: View {
 
             Section {
                 Button {
-                    if HostRuntime.prepare() {
-                        playing = true
+                    if let manifest = model.installedGame, manifest.gameID == current.id {
+                        if HostRuntime.prepare(game: manifest) {
+                            playing = true
+                        } else {
+                            model.lastError = HostRuntime.gameFilesMessage
+                                ?? "The runtime could not prepare this game build."
+                        }
                     } else {
-                        model.lastError = HostRuntime.gameFilesMessage
-                            ?? "The runtime could not find this game's files."
+                        model.lastError = "No installed game build for this game. Build and export an IPA for this game first."
                     }
                 } label: {
                     Label("Play", systemImage: "play.fill")
@@ -197,11 +201,46 @@ struct GameDetailView: View {
             } footer: {
                 Text("The conversion stages are listed in full on the build screen, with what each one needs. Stages that are not implemented say so instead of reporting success.")
             }
+
+            if let probeURL = kingProbeURL, FileManager.default.fileExists(atPath: probeURL.path) {
+                Section {
+                    NavigationLink("King probe diagnostic") {
+                        KingProbeView(url: probeURL)
+                    }
+                } footer: {
+                    Text("Structured result of the King module execution probe. Enable diagnostic mode by setting DM_KING_PROBE=1 in the launch environment or by creating Documents/king-probe.enable on the device.")
+                }
+            }
         }
         .fullScreenCover(isPresented: $playing) {
             HostRuntimeView().ignoresSafeArea()
         }
         .navigationTitle(current.name)
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var kingProbeURL: URL? {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("king-probe.txt")
+    }
+}
+
+/// Displays the King probe diagnostic report saved at Documents/king-probe.txt.
+struct KingProbeView: View {
+    let url: URL
+    @State private var text = ""
+
+    var body: some View {
+        ScrollView {
+            Text(text.isEmpty ? "(no diagnostic data available)" : text)
+                .font(.system(.body, design: .monospaced))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding()
+        }
+        .navigationTitle("King probe diagnostic")
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            text = (try? String(contentsOf: url, encoding: .utf8)) ?? "(could not read probe result)"
+        }
     }
 }

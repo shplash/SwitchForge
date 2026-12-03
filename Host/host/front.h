@@ -50,9 +50,17 @@ int front_ctrl_support(int min, int max);
 // Early start of host loading (main.c): reading the NSO / relocation / forced takeover / prefetch start are moved to a background thread, in parallel with the front end (UIKit launch chain, Metal view);
 // the dm_main / main called afterwards waits for it to finish. For call timing and preconditions see the comments in main.c (set DM_ROMFS and the other environment variables and the cwd first; arguments identical item by item to those of the later main).
 void dm_host_preload_start(int argc, char **argv);
+int dm_host_preload_wait(void);
+int dm_process_is_traced(void);
 // iOS: names the loaded image that carries the game's embedded module sections (loader.c map_image, nro_pieces), for an app that links them into a framework it dlopens from its signed bundle.
 // Set it before dm_host_preload_start, once: the loader reads it on the preload thread and at every later NRO load. Not set, they are read from the executable
 void dm_set_game_image_header(const void *mh);
+// Boot gate declarations (defined in Host/host/main.c): the Swift diagnostic path
+// sets g_king_diagnostic_block_boot before running the probe, and front_ios_boot()
+// checks it before starting dm_main().
+int king_diagnostic_should_block(void);
+void king_diagnostic_set_block(int block);
+void king_diagnostic_set_complete(int complete);
 
 // Touchscreen (implemented by the host's hle_touch.c; called by the iOS / Mac front end): whenever the set of touch points changes (down / move / up / cancel) the whole set is pushed once; n = 0 = all lifted.
 // id = finger slot number 0–15 (the lowest free slot on down, unchanged until up; used directly as finger_id); x / y = normalized coordinates [0,1) on the output frame, origin at top left.

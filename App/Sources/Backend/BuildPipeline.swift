@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 /// The conversion backend.
 ///
@@ -1798,6 +1799,103 @@ struct BuildPipeline {
                 identityWritten = value.text
             } catch {
                 Diagnostics.warn(.io, "The image identity could not be written", [error.localizedDescription])
+            }
+        }
+
+        // Write the installed-game manifest so the runtime can identify and validate
+        // this build's embedded payload on the next launch. Without it, the Library
+        // cannot associate the embedded code with an imported game and Play cannot
+        // proceed.
+        if carriesGameCode {
+            do {
+                let linkedData = try Data(contentsOf: executable)
+                let linkedImage = try MachO.parse([UInt8](linkedData), fileLength: UInt64(linkedData.count))
+
+                var codeSHA256 = ""
+                var gateSHA256 = ""
+                var modules: [InstalledGameManifest.Module] = []
+                var gateCount: UInt32 = 0
+
+                if let codeSection = linkedImage.section("__TEXT", "__dmcode") {
+                    let start = Int(codeSection.offset)
+                    let end = Int(codeSection.fileEnd)
+                    let codeData = linkedData.subdata(in: start..<end)
+                    codeSHA256 = SHA256.hash(data: codeData)
+                        .map { String(format: "%02x", $0) }.joined()
+
+                    try codeData.withUnsafeBytes { ptr in
+                        guard let base = ptr.baseAddress else { return }
+                        var index = SFModuleIndexV3()
+                        let error = sf_module_index_v3_read(
+                            base.assumingMemoryBound(to: UInt8.self), codeData.count, &index)
+                        if error == nil {
+                            try withUnsafeBytes(of: &index.modules) { modulesBuffer in
+                                let moduleSize = MemoryLayout<SFModuleV3>.size
+                                for i in 0..<Int(index.count) {
+                                    let offset = i * moduleSize
+                                    guard offset + moduleSize <= modulesBuffer.count else { break }
+                                    let moduleBytes = modulesBuffer[offset..<(offset + moduleSize)]
+                                    let name = moduleBytes.baseAddress?.assumingMemoryBound(to: CChar.self).map { String(cString: $0) } ?? ""
+                                    var buildID = ""
+                                    for byte in moduleBytes[16..<32] {
+                                        buildID += String(format: "%02x", byte)
+                                    }
+                                    modules.append(
+                                        InstalledGameManifest.Module(name: name, buildID: buildID)
+                                    )
+                                }
+                            }
+                            gateCount = index.gate_count
+                        }
+                    }
+                }
+
+                if let gateSection = linkedImage.section("__TEXT", "__dmmeta") {
+                    let start = Int(gateSection.offset)
+                    let end = Int(gateSection.fileEnd)
+                    let gateData = linkedData.subdata(in: start..<end)
+                    gateSHA256 = SHA256.hash(data: gateData)
+                        .map { String(format: "%02x", $0) }.joined()
+                }
+
+                let romFSIdentity: String
+                if manager.fileExists(atPath: image.path) {
+                    let value = try RomFSIdentity.value(
+                        ofImageAt: image,
+                        title: context.game.titleID,
+                        version: context.game.version,
+                        build: context.game.buildID
+                    )
+                    romFSIdentity = value.text
+                } else {
+                    romFSIdentity = ""
+                }
+
+                let manifest = InstalledGameManifest(
+                    game: context.game,
+                    modules: modules,
+                    gateCount: gateCount,
+                    codeSHA256: codeSHA256,
+                    gateSHA256: gateSHA256,
+                    romFSIdentity: romFSIdentity
+                )
+                try manifest.validate()
+                let manifestURL = output.appendingPathComponent(InstalledGameManifest.fileName)
+                try manifest.write(to: output)
+                placements.append(HostBundle.Placement(
+                    source: manifestURL,
+                    path: InstalledGameManifest.fileName
+                ))
+                Diagnostics.info(.io, "Installed game manifest written", [
+                    "modules \(modules.count)",
+                    "gates \(gateCount)",
+                    "code SHA-256 \(codeSHA256)",
+                    "gate SHA-256 \(gateSHA256)"
+                ])
+            } catch {
+                Diagnostics.error(.io, "The installed game manifest could not be written",
+                                  [error.localizedDescription])
+                return .failed("The installed game manifest could not be written: \(error.localizedDescription)")
             }
         }
 

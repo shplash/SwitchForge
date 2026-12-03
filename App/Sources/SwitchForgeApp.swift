@@ -8,7 +8,7 @@ struct SwitchForgeApp: App {
         WindowGroup {
             RootView()
                 .environmentObject(model)
-                .task { await model.load() }
+            .task { await model.load() }
         }
     }
 }

@@ -1,11 +1,104 @@
 #include "../Backend/Modules/ModuleGateTable.h"
 #include "../Backend/Modules/ModuleIndex.h"
 #include "../Backend/Modules/ModuleIndexV3.h"
+#include "../Host/host/dm.h"
+#include "../Host/host/module_source.h"
 
 #include <dlfcn.h>
 #include <mach-o/getsect.h>
 #include <mach-o/loader.h>
+#include <stdint.h>
 #include <string.h>
+#include <time.h>
+
+#if TARGET_OS_IPHONE
+#include <mach/mach.h>
+#endif
+
+/// Structured result of the King module execution probe.
+/// Every field is populated individually so the diagnostic report shows exactly
+/// which check passed or failed, rather than a single opaque pass/fail code.
+typedef struct {
+    /// Wall-clock timestamp when the probe ran (ISO 8601, UTC).
+    char timestamp[32];
+    /// Whether diagnostic mode was opted into (DM_KING_PROBE environment variable).
+    int diagnostic_enabled;
+    /// Whether module preloading completed before the probe ran.
+    int preload_completed;
+    /// Whether the production signed module index was active.
+    int index_active;
+    /// Name of the probed module (e.g. "subsdk1").
+    char module_name[16];
+    /// Build ID of the probed module (32 hex chars).
+    char module_build_id[33];
+    /// Expected build ID from the manifest.
+    char expected_build_id[33];
+    /// Expected code section size in bytes.
+    uint64_t expected_section_size;
+    /// Actual code section size in bytes.
+    uint64_t actual_section_size;
+    /// Expected first instruction at the probed offset.
+    uint32_t expected_insn0;
+    /// Actual first instruction at the probed offset.
+    uint32_t actual_insn0;
+    /// Expected second instruction at the probed offset.
+    uint32_t expected_insn1;
+    /// Actual second instruction at the probed offset.
+    uint32_t actual_insn1;
+    /// Text section current protections.
+    uint32_t text_prot_current;
+    /// Text section maximum protections.
+    uint32_t text_prot_maximum;
+    /// Data section current protections.
+    uint32_t data_prot_current;
+    /// Data section maximum protections.
+    uint32_t data_prot_maximum;
+    /// Key page current protections.
+    uint32_t key_prot_current;
+    /// Key page maximum protections.
+    uint32_t key_prot_maximum;
+    /// Function return value from executing the mapped guest code.
+    uint32_t function_return_value;
+    /// Expected function return value.
+    uint32_t expected_return_value;
+    /// Individual check results (1 = pass, 0 = fail).
+    int check_index_active;
+    int check_module_loaded;
+    int check_build_id;
+    int check_section_size;
+    int check_memory_protections;
+    int check_instruction_bytes;
+    int check_not_traced;
+    int check_function_executed;
+    /// Overall result: 1 = PASS, 0 = FAIL.
+    int overall;
+} KingProbeResult;
+
+/// Run the full King execution probe with detailed per-check reporting.
+///
+/// Returns a KingProbeResult with every field populated. Callers can inspect
+/// individual check fields to understand exactly what passed or failed.
+/// The result is NOT written to disk here — the Swift caller decides where to store it.
+///
+/// If diagnostic_mode is false, all fields are zeroed except overall=0 and
+/// diagnostic_enabled=0, and the probe is not executed.
+void dm_king_probe_precall(int diagnostic_mode, KingProbeResult *result);
+void dm_king_probe_execute(KingProbeResult *result);
+void dm_king_probe_finalize(KingProbeResult *result);
+
+typedef struct {
+    char name[16];
+    char buildID[33];
+} SFLoadedModuleSnapshot;
+
+const char *sf_loaded_module_index(uint32_t *count);
+
+static const struct mach_header_64 *loaded_header(void) {
+    Dl_info info;
+    if (!dladdr((const void *)&sf_loaded_module_index, &info) || !info.dli_fbase) return NULL;
+    const struct mach_header_64 *header = info.dli_fbase;
+    return header->magic == MH_MAGIC_64 ? header : NULL;
+}
 
 static uint32_t read_version(const uint8_t *section) {
     return (uint32_t)section[8] | (uint32_t)section[9] << 8 |
@@ -14,11 +107,8 @@ static uint32_t read_version(const uint8_t *section) {
 
 const char *sf_loaded_module_index(uint32_t *count) {
     *count = 0;
-    Dl_info info;
-    if (!dladdr((const void *)&sf_loaded_module_index, &info) || !info.dli_fbase)
-        return "SwitchForge could not locate its loaded executable.";
-    const struct mach_header_64 *header = info.dli_fbase;
-    if (header->magic != MH_MAGIC_64) return "SwitchForge could not read its executable header.";
+    const struct mach_header_64 *header = loaded_header();
+    if (!header) return "SwitchForge could not locate its loaded executable.";
     unsigned long length = 0;
     const uint8_t *section = getsectiondata(header, "__TEXT", "__dmcode", &length);
     static const uint8_t empty[0x1000];
@@ -35,11 +125,8 @@ const char *sf_loaded_module_index_summary(uint32_t *version, uint32_t *modules,
     *version = 0;
     *modules = 0;
     *gates = 0;
-    Dl_info info;
-    if (!dladdr((const void *)&sf_loaded_module_index_summary, &info) || !info.dli_fbase)
-        return "SwitchForge could not locate its loaded executable.";
-    const struct mach_header_64 *header = info.dli_fbase;
-    if (header->magic != MH_MAGIC_64) return "SwitchForge could not read its executable header.";
+    const struct mach_header_64 *header = loaded_header();
+    if (!header) return "SwitchForge could not locate its loaded executable.";
     unsigned long length = 0, gateLength = 0;
     const uint8_t *section = getsectiondata(header, "__TEXT", "__dmcode", &length);
     static const uint8_t empty[0x1000];
@@ -76,4 +163,230 @@ const char *sf_loaded_module_index_summary(uint32_t *version, uint32_t *modules,
     *modules = index.count;
     *gates = index.gate_count;
     return NULL;
+}
+
+const uint8_t *sf_loaded_module_code_bytes(uint64_t *length) {
+    if (!length) return NULL;
+    *length = 0;
+    const struct mach_header_64 *header = loaded_header();
+    if (!header) return NULL;
+    unsigned long size = 0;
+    const uint8_t *section = getsectiondata(header, "__TEXT", "__dmcode", &size);
+    *length = size;
+    return section;
+}
+
+const uint8_t *sf_loaded_module_gate_bytes(uint64_t *length) {
+    if (!length) return NULL;
+    *length = 0;
+    const struct mach_header_64 *header = loaded_header();
+    if (!header) return NULL;
+    unsigned long size = 0;
+    const uint8_t *section = getsectiondata(header, "__TEXT", "__dmmeta", &size);
+    *length = size;
+    return section;
+}
+
+const char *sf_loaded_module_snapshot(SFLoadedModuleSnapshot *rows, uint32_t capacity,
+                                      uint32_t *count, uint32_t *gates) {
+    if (!rows || !count || !gates) return "SwitchForge was given no place to report module state.";
+    *count = 0;
+    *gates = 0;
+    uint64_t length = 0;
+    const uint8_t *section = sf_loaded_module_code_bytes(&length);
+    if (!section) return "SwitchForge could not locate its loaded module section.";
+    if (length < 32 || memcmp(section, "DMMODIDX", 8) || read_version(section) != 3)
+        return "The embedded module index is not a supported v3 index.";
+    SFModuleIndexV3 index;
+    const char *error = sf_module_index_v3_read(section, (size_t)length, &index);
+    if (error) return error;
+    if (capacity < index.count) return "The module snapshot buffer is too small.";
+    static const char hex[] = "0123456789abcdef";
+    for (uint32_t i = 0; i < index.count; i++) {
+        memcpy(rows[i].name, index.modules[i].name, sizeof rows[i].name);
+        rows[i].name[sizeof rows[i].name - 1] = 0;
+        for (unsigned j = 0; j < 16; j++) {
+            rows[i].buildID[j * 2] = hex[index.modules[i].build_id[j] >> 4];
+            rows[i].buildID[j * 2 + 1] = hex[index.modules[i].build_id[j] & 0xf];
+        }
+        rows[i].buildID[32] = 0;
+    }
+    *count = index.count;
+    *gates = index.gate_count;
+    return NULL;
+}
+
+/// The King probe function offset within subsdk1, as determined by prior
+/// reverse engineering of the King build (build ID ab62fe8edd07a6a293f885d54359e559).
+#define KING_PROBE_FUNCTION_OFFSET 0x336c50ull
+#define KING_PROBE_EXPECTED_SECTION_SIZE 147734528ull
+#define KING_PROBE_EXPECTED_INSN0 0x52800020u
+#define KING_PROBE_EXPECTED_INSN1 0xd65f03c0u
+#define KING_PROBE_EXPECTED_RETURN 1u
+
+#if TARGET_OS_IPHONE
+extern int dm_host_preload_wait(void);
+extern int dm_module_source_active(void);
+extern int dm_process_is_traced(void);
+extern module_t *g_mod;
+extern int g_nmod;
+
+static int king_probe_protection(uintptr_t address, vm_prot_t *current, vm_prot_t *maximum) {
+    vm_address_t base = (vm_address_t)address;
+    vm_size_t size = 0;
+    vm_region_basic_info_data_64_t info;
+    mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
+    mach_port_t object = MACH_PORT_NULL;
+    kern_return_t kr = vm_region_64(mach_task_self(), &base, &size, VM_REGION_BASIC_INFO_64,
+                                    (vm_region_info_t)&info, &count, &object);
+    if (MACH_PORT_VALID(object)) mach_port_deallocate(mach_task_self(), object);
+    uintptr_t start = (uintptr_t)base;
+    if (kr != KERN_SUCCESS || start > address || size <= address - start) return 0;
+    *current = info.protection;
+    *maximum = info.max_protection;
+    return 1;
+}
+
+static void now_iso8601(char *buf, size_t len) {
+    time_t t = time(NULL);
+    struct tm *tm = gmtime(&t);
+    strftime(buf, len, "%Y-%m-%dT%H:%M:%SZ", tm);
+}
+#endif
+
+void dm_king_probe_precall(int diagnostic_mode, KingProbeResult *result) {
+    if (!result) return;
+    memset(result, 0, sizeof(*result));
+
+#if TARGET_OS_IPHONE
+    now_iso8601(result->timestamp, sizeof result->timestamp);
+    result->diagnostic_enabled = diagnostic_mode ? 1 : 0;
+
+    if (!diagnostic_mode) {
+        result->overall = 0;
+        return;
+    }
+
+    // 1. Wait for module preloading to complete.
+    int preload_rc = dm_host_preload_wait();
+    result->preload_completed = (preload_rc == 1) ? 1 : 0;
+
+    // 2. Check the signed module index is active.
+    result->index_active = dm_module_source_active() ? 1 : 0;
+    result->check_index_active = result->index_active;
+
+    // 3. Find the subsdk1 module.
+    module_t *m = NULL;
+    for (int i = 0; i < g_nmod; i++) {
+        if (!strcmp(g_mod[i].name, "subsdk1")) { m = &g_mod[i]; break; }
+    }
+    result->check_module_loaded = (m != NULL && m->loaded && m->base) ? 1 : 0;
+    if (m) {
+        memcpy(result->module_name, m->name, sizeof result->module_name);
+        result->module_name[sizeof result->module_name - 1] = 0;
+        for (int j = 0; j < 16; j++) {
+            result->module_build_id[j * 2] = "0123456789abcdef"[m->build_id[j] >> 4];
+            result->module_build_id[j * 2 + 1] = "0123456789abcdef"[m->build_id[j] & 0xf];
+        }
+        result->module_build_id[32] = 0;
+    }
+
+    // 4. Check build ID matches the expected King build.
+    const char *expectedBuildID = "ab62fe8edd07a6a293f885d54359e559";
+    memcpy(result->expected_build_id, expectedBuildID, 33);
+    result->check_build_id = (m && !strcmp(m->build_id, expectedBuildID)) ? 1 : 0;
+
+    // 5. Check code section size.
+    unsigned long sectionSize = 0;
+    const struct mach_header_64 *mh = loaded_header();
+    const uint8_t *section = mh ? getsectiondata(mh, "__TEXT", "__dmcode", &sectionSize) : NULL;
+    result->expected_section_size = KING_PROBE_EXPECTED_SECTION_SIZE;
+    result->actual_section_size = (uint64_t)sectionSize;
+    result->check_section_size = (section && sectionSize == KING_PROBE_EXPECTED_SECTION_SIZE) ? 1 : 0;
+
+    // 6. Check memory protections.
+    uint64_t textPage = (m ? m->text_end : 0) + 0x3fff;
+    textPage &= ~UINT64_C(0x3fff);
+    uintptr_t textAddress = (uintptr_t)(m ? m->base : 0) + KING_PROBE_FUNCTION_OFFSET;
+    uintptr_t dataAddress = (uintptr_t)(m ? m->base : 0) + textPage;
+    uintptr_t keyAddress = (uintptr_t)(m ? m->base : 0) + (m ? m->key_page_off : 0);
+
+    int prot_ok = 1;
+    if (!king_probe_protection(textAddress, &result->text_prot_current, &result->text_prot_maximum)) prot_ok = 0;
+    if (!king_probe_protection(dataAddress, &result->data_prot_current, &result->data_prot_maximum)) prot_ok = 0;
+    if (!king_probe_protection(keyAddress, &result->key_prot_current, &result->key_prot_maximum)) prot_ok = 0;
+
+    result->check_memory_protections =
+        prot_ok &&
+        result->text_prot_current == (VM_PROT_READ | VM_PROT_EXECUTE) &&
+        result->data_prot_current == (VM_PROT_READ | VM_PROT_WRITE) &&
+        result->key_prot_current == VM_PROT_READ
+            ? 1 : 0;
+
+    // 7. Check instruction bytes at the probed offset.
+    const uint32_t *code = (const uint32_t *)((m ? m->base : 0) + KING_PROBE_FUNCTION_OFFSET);
+    result->expected_insn0 = KING_PROBE_EXPECTED_INSN0;
+    result->actual_insn0 = code ? code[0] : 0;
+    result->expected_insn1 = KING_PROBE_EXPECTED_INSN1;
+    result->actual_insn1 = code ? code[1] : 0;
+    result->check_instruction_bytes =
+        (code && code[0] == KING_PROBE_EXPECTED_INSN0 && code[1] == KING_PROBE_EXPECTED_INSN1) ? 1 : 0;
+
+    // 8. Check not traced.
+    result->check_not_traced = (dm_process_is_traced() == 0) ? 1 : 0;
+
+    // Store the module pointer for later execution via a thread-local or static.
+    // We can't store it in the result struct, so we re-look it up in dm_king_probe_execute.
+#endif
+}
+
+void dm_king_probe_execute(KingProbeResult *result) {
+    if (!result) return;
+
+#if TARGET_OS_IPHONE
+    // Only execute if all pre-call checks passed.
+    if (!result->check_index_active || !result->check_module_loaded ||
+        !result->check_build_id || !result->check_section_size ||
+        !result->check_memory_protections || !result->check_instruction_bytes ||
+        !result->check_not_traced) {
+        result->function_return_value = 0;
+        result->check_function_executed = 0;
+        return;
+    }
+
+    // Re-lookup the subsdk1 module.
+    module_t *m = NULL;
+    for (int i = 0; i < g_nmod; i++) {
+        if (!strcmp(g_mod[i].name, "subsdk1")) { m = &g_mod[i]; break; }
+    }
+
+    if (!m || !m->loaded || !m->base) {
+        result->function_return_value = 0;
+        result->check_function_executed = 0;
+        return;
+    }
+
+    // Execute the actual mapped guest function at subsdk1 + 0x336c50.
+    uint64_t objectStorage = 0;
+    uint32_t (*getKind)(const void *) = (uint32_t (*)(const void *))(m->base + KING_PROBE_FUNCTION_OFFSET);
+    result->function_return_value = getKind(&objectStorage);
+    result->check_function_executed = 1;
+#endif
+}
+
+void dm_king_probe_finalize(KingProbeResult *result) {
+    if (!result) return;
+    result->expected_return_value = KING_PROBE_EXPECTED_RETURN;
+
+    // Overall result: every individual check must pass.
+    int all_pass = result->check_index_active &&
+                   result->check_module_loaded &&
+                   result->check_build_id &&
+                   result->check_section_size &&
+                   result->check_memory_protections &&
+                   result->check_instruction_bytes &&
+                   result->check_not_traced &&
+                   result->check_function_executed &&
+                   result->function_return_value == result->expected_return_value;
+    result->overall = all_pass ? 1 : 0;
 }

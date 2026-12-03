@@ -6,6 +6,8 @@ final class AppModel: ObservableObject {
     @Published private(set) var games: [GameRecord] = []
     @Published private(set) var builds: [BuildJob] = []
     @Published private(set) var keySummary: KeyFileSummary?
+    @Published private(set) var installedGame: InstalledGameManifest?
+    @Published private(set) var installedGameLoadCompleted = false
     @Published var activeBuildID: UUID?
     @Published var lastError: String?
 
@@ -50,6 +52,10 @@ final class AppModel: ObservableObject {
             noteInterruptedBuild(builds[index])
         }
         saveBuilds()
+        if let manifest = try? InstalledGameManifest.load(from: Bundle.main.bundleURL) {
+            installedGame = manifest
+        }
+        installedGameLoadCompleted = true
         keySummary = decode(KeyFileSummary.self, at: layout.keys.appendingPathComponent("keys.json"))
     }
 

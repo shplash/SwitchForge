@@ -1,7 +1,7 @@
 # Embedded module loading
 
 ## Status
-Published baseline: `runtime/embedded-modules` at `199a27bc3adb313751aff2cc48ed1690b28a954d`. Current King investigation is on local branch `runtime/king-first-launch`, based at that commit. Focused geometry diagnostics and the synthetic loader integration fixture are committed locally as `054a5b2`; the push has not succeeded yet because the current GitHub CLI authorization lacks workflow-file scope. The three earlier unrelated working-tree changes remain preserved and unstaged. The published base build is not an indexed game build; no indexed build has been installed or run on a device.
+Published baseline: `runtime/embedded-modules` at `199a27bc3adb313751aff2cc48ed1690b28a954d`. `runtime/king-first-launch` is published through `24417f2e8105443f8e516790fba0040d5094989e` and tracks origin. The current implementation and validation commits are `1cee0c9`, `8d15b43`, and `24417f2`; the exact-revision app/host workflow passed 601 XCTest cases, and the arm64 Darwin signed production-loader fixture passed with an executed synthetic leaf. No actual King module or iPhone run has succeeded. The pre-existing edits to `Host/ios/tools/build_ipa.sh`, `Host/ios/tools/compile_check.py`, and `minis-research.md` remain preserved.
 
 ## Implementation checkpoint
 - The index codec (`ModuleIndexV3.h/.c`, `ModuleIndexV3Write.h/.c`) and the gate codec (`ModuleGateTable.h/.c`) are in source and checked in CI: 69 codec checks.
@@ -11,19 +11,22 @@ Published baseline: `runtime/embedded-modules` at `199a27bc3adb313751aff2cc48ed1
 - **A segment-space gap is now legal in v3.** A module's bss does not travel in the section: the data piece ends at the initialized image and the patch piece follows it in the section, with `patchDelta` still the guest offset. The reader requires `file_image_len == text+data`, `patchDelta >= file_image_len`, and no overlap; the loader maps the patch at the guest offset and bounds the key page against the mapped size before reserving anything. Sparse packing is necessary for large BSS, including the historical roughly 277 MB Balatro measurement; that is not a fresh game test or proof that the current producer supports its negative/front-patch layout.
 - Validation tightened after the Minis audit: thread-slot indices are bounded by the key page (`< 0x800`), counter gate destinations by the rewriter's range (`<= 28`), the reader requires `file_image_len <= image_size` and the key page inside `image_size`, an absent `.gates.tsv` is now refused for a module the fixups mark as v3 (an empty one states zero gates), and a nonblank gate row with fewer than four fields is an error.
 - Verification: `Scripts/check-module-index.sh` runs the codec, the module-source fixture and the producer→adapter fixture (`13 checks`); `App/Tests/EmbedPlannerV3Tests.swift` checks the produced records byte for byte and is now compiled and run by `build.yml`.
-- Not done: executing a guest instruction, installation, or device run. A real synthetic production-path fixture that maps index pieces through `load_modules` on Darwin now exists at `Scripts/check-indexed-loader.sh`; it has not run locally (this host lacks Swift/Xcode/codesign/Darwin). The runner is wired to the existing macOS-15 CI workflow, but that workflow change has not yet been pushed or run. No blob-shift `-Wl,-sectcreate` experiment is included in this new fixture.
+- The synthetic signed production-path fixture now passes in GitHub Actions on native arm64 macOS and executes its controlled ARM64 leaf, returning `0x51a7`. This is not King code. The current host remains Alpine/Linux and cannot run Swift/XCTest, `codesign` or Darwin mapping locally; no iPhone installation or device test has been performed.
 
 ## Converter checkpoint
 - `NSORewriteArtifacts.stage` publishes `.patched.bin`, `.fixups.tsv` and `.gates.tsv` per module in one rename, and refuses a partial set. The link stage consumes them.
-- Stubs cover SVC, CNTPCT/CNTVCT, TLS/TLR, including the virtual x18 slot. `65c9dc5` fixes the ADD/SUB immediate encoding so spilling TLS/TLR stubs reserve 32 bytes, rather than two. Regression tests decode the frame size and bound every spill within it. Apple ARM64 does have a 128-byte red zone; it did not make the old two-byte adjustment valid. The producer checks branch and ADRP reach and refuses unsupported register forms. Generated-stub execution and full register preservation remain unverified.
+- Stubs cover SVC, CNTPCT/CNTVCT, TLS/TLR, including the virtual x18 slot. `65c9dc5` fixes the ADD/SUB immediate encoding so spilling TLS/TLR stubs reserve 32 bytes, rather than two. Regression tests decode the frame size and bound every spill within it. Apple ARM64 does have a 128-byte red zone; it did not make the old two-byte adjustment valid. The producer checks branch and ADRP reach and refuses unsupported register forms. Full generated-stub execution and register preservation remain unverified.
+- CTR_EL0 reads are rewritten to the full model-based Cortex-A57 profile `0x8444C004`, including virtual x18-slot storage and XZR→NOP. The existing sanitized SDK artifact has `MRS X9, CTR_EL0` at `0x13bb64` (DminLine consumer) and `0x147034` (IminLine consumer); both consumer sequences, MOVZ/MOVK encodings, destinations, branch-backs, x18 ADRP targets, 4-KiB page crossing and front-patch case are covered by the passing XCTest suite. This profile is model-based, not measured on Switch silicon or iPhone. The CTR stubs themselves have not been executed; only a separate synthetic return-value leaf has run.
 
 ## Verification
-- Verified December 2, 2026 UTC at source commit `65c9dc5a1f4a1660c806e2443cd2de9162a1ea5c`: IPA run `46838289501`, module-index run `46838289520`, and rewriter run `46838289527` all completed successfully. The app suite executed **584 tests with zero failures**; the host compile, app build, Mach-O proof and IPA packaging also passed. These are exact-revision results, not inherited from `8180818`.
+- At exact commit `24417f2e8105443f8e516790fba0040d5094989e`, GitHub run `46963938044` passed the complete app suite (**601 tests, zero failures**), iOS app build and IPA packaging; run `46963938054` passed source/C checks, iPhoneOS/Darwin mapping checks, and the signed production v3 loader fixture on macOS 15 ARM64 / Xcode 26.3. The fixture mapped synthetic `rtld` and `main`, verified private anonymous W-copy equality and current protections, and executed only its controlled `0x51a7` ARM64 leaf. It did not execute King code or prove iPhone behavior. Targeted NSO workflow `46955926967` on `1cee0c9` passed all 14 rewriter tests; those same tests are included in the later 601-test suite.
+- Runtime evidence: `/var/minis/shared/switchforge-king-20261202/evidence/final-validation/indexed-loader-success-artifact/switchforge-indexed-loader.NJOg8C/runtime.log`; exact passing run metadata and XCTest log are in the same `final-validation/` directory. The runtime log shows the prior COW probe returning `current=max=0x5` (RX, missing RW), then W-copy to private-aliased anonymous regions, RX remaps and no current RWX mapping; the fixture ends with `PASS` and return `0x51a7`.
+- Historical baseline at `65c9dc5a1f4a1660c806e2443cd2de9162a1ea5c`: runs `46838289501`, `46838289520`, `46838289527` passed; app suite was **584 tests** at that older revision. Do not conflate this with the current 601-test result.
 - Downloaded artifact `15584415036`, build 235: ZIP CRCs, arm64 `MH_EXECUTE`, executable mode 0755, LC_MAIN, embedded signature-blob presence and CodeResources plist checked. SHA-256: `7c5c918d4426e39e5ac5497223fe20c5339e189c7a5fd8ea6c865e0c4e27bc07`. Both reserved sections are zero-filled: this is a base app, not an indexed game build. Cryptographic signature/resource seals, provisioning, Apple trust, installation and runtime are not established by those structural checks. The `__dmcode` reservation remains 32 MiB.
 - [Check embedded module layout](https://github.com/shplash/SwitchForge/actions/workflows/module-index.yml): source checks, the v1/v2 index check, the v3 codec, the module-source fixture, the producer fixture, layout checks, the `iphoneos` compile of the module sources and a signed arm64 module mapping.
 - [Check NSO rewrite ABI](https://github.com/shplash/SwitchForge/actions/workflows/nso-rewriter.yml): the Swift rewriter tests (including SP discipline and stub slot checks) and the signed arm64 loader fixture.
 - [Build SwitchForge IPA](https://github.com/shplash/SwitchForge/actions/workflows/build.yml): the app build, the unit tests, the signed `iphoneos` app and the packaged IPA.
-- No device has run an indexed build. No guest instruction has executed from an indexed section.
+- No device has run an indexed build, and no actual King guest instruction has executed. The only mapped guest-code execution is the synthetic `0x51a7` fixture leaf on macOS ARM64.
 
 ## Independent audit findings (Minis, `minis-research.md`)
 - **SF-APP-001:** resolved — `HostRuntime.prepare` dispatches on the version and accepts a validated v3 index.
@@ -37,28 +40,82 @@ Published baseline: `runtime/embedded-modules` at `199a27bc3adb313751aff2cc48ed1
 
 ## King runtime follow-up — 2026-12-02
 
-### Primary log and geometry blocker
-The latest user-supplied log (run **08:28:13–08:28:30 UTC**) confirms the content pipeline: four NCA headers decrypted, 870 ExeFS blocks verified, 33,114 RomFS IVFC blocks verified, 37 files read-back verified, and a 541.4 MB RomFS image verified. No reason to repeat these steps has appeared.
+### King artifact geometry and producer fix
+The original conversion log (run **08:28:13–08:28:30 UTC**) confirms the content pipeline completed; it did not report per-module scalar geometry. The subsequently preserved build `5F4CE03F-AC1D-4FA6-A7AE-E73AEE473640` artifacts showed that `subsdk0` and `subsdk1` legitimately have zero-length trailing patches, zero gates, `PATCH_OFF == image_size`, and bounded BSS/key-slot pages. Their guest `DATA_OFF` values are 4-KiB aligned but not all 16-KiB aligned. Details and artifact hashes: `/var/minis/shared/switchforge-king-20261202/reports/build-5F4CE03F-empty-patches.md` and the selected artifact manifest beside it.
 
-The rejection is producer-side and precedes v3 serialization: `NSORewriteArtifacts.stage` emits per-module files; `EmbedPlanner.read` calls `plan`; `EmbedPlanner.sourceLayout` rejects `subsdk0` (`App/Sources/Backend/MachO/EmbedPlanner.swift:623–681`). This is before `ModuleIndexV3.c` parsing/mapping, `load_modules`, or guest execution. Earlier `rtld` and `main` precede the failed module; later `subsdk1` and `sdk` have not been planned. The two published fixes (`7e2b05d`, `65c9dc5`) operate at later/different stages and do not explain this producer validation failure.
+The earlier producer and v3-reader rejections are now addressed in source: the planner accepts a canonical empty trailing patch without fabricating bytes or changing true guest offsets; the C parser allows zero length only for the bounded trailing kind-3 descriptor; and the loader skips an empty patch remap. Producer, parser, module-source, and fixture regressions pass. This proves acceptance of the serialized representation, not execution of any King module. No conversion pipeline was rerun and no keys were opened.
 
-The log gives **no scalar geometry**, so the exact failed predicate, malformed field and root cause are still **unknown**. No real `subsdk0` sidecars or patched bytes have yet appeared in mounted MINIS folders. The new error reports field/value/requirement; per-module diagnostics report fixup geometry, patch length and bounded MOD0 endpoints (`NSORewriteArtifacts.swift:22–56`, logged by `ConverterPipeline.swift:22–27`). `EmbedPlannerV3Tests.swift` adds synthetic tests for empty patch, unaligned DATA_OFF and unaligned initialized size. In the last fixture, MOD0’s initialized end is `0x6001`, so the initialized size relative to the `0x4000` text-piece end is `0x2001`; this is a deliberately misaligned diagnostic input, not King metadata. A separate independent review found and corrected a fixture assertion that confused the `0x24000` guest image extent with the `0x14000` packed section end. None of these findings identifies the King predicate.
+The independent producer review found no concrete defect in its scoped acceptance changes. Real King artifacts provide geometry evidence, but no current indexed King build/IPA or actual King instruction execution exists yet.
 
-The producer geometry currently checked includes nonzero/page-aligned patch length; initialized extent bounded by patch placement; key-page alignment/order/extent; RO <= DATA; DATA page alignment; initialized size word alignment; and checked addition. The C reader additionally validates the serialized index, pieces and layout (`ModuleIndexV3.c:108–150`); reaching that reader is not the current failure. A separate read-only reviewer checked that replacing the combined guard preserved its prior acceptance conditions; it did not identify the actual King field.
+### Signed production-loader fixture
+`Scripts/check-indexed-loader.sh` builds and ad-hoc signs a two-module synthetic v3 image (`rtld` with an empty patch, then gated `main`) through the real rewriter staging, `EmbedPlanner.read/embed`, `MachOWriter.write`, signed-section reader, and production `load_modules`/`map_index_image` path. It verifies copy bytes (accounting for the fixture's RELATIVE relocation), actual source/target VM ranges, exact current protections, key-page RO, BSS, gates, signed RX remaps and the no-current-W+X invariant.
 
-### Integration fixture and validation
-The new `Scripts/check-indexed-loader.sh` fixture synthesizes only a trailing-patch `main` module. It calls the real rewriter staging, `EmbedPlanner.read/embed`, `MachOWriter.write`, ad-hoc local signing, the signed-section reader and the production `load_modules` implementation. It asserts the three encoded pieces, gates, mapping/protections, key slots, sparse BSS and RELATIVE relocation. It deliberately executes **no guest code** and is not a King test or device proof. The new Darwin ARM64 CI job is wired in `.github/workflows/module-index.yml`.
+At exact commit `24417f2`, run `46963938054` passed on macOS 15.8.2 ARM64 (Darwin 24.6, Xcode 26.3, 16-KiB pages); ad-hoc codesign strict verification passed. The runtime log shows signed source RX `current=max=0x5`; the COW probe returned `kr=0` but still `current=max=0x5`, lacking required RW `0x3`. The new W path copied `0x4000`/`0x8000` bytes into anonymous private-aliased regions (`share_mode=6`, no external pager), with equality checks passing. Text/patch targets were RX `0x5`, copied W/BSS RW `0x3`, and key pages R `0x1`; no current mapping was RWX. The controlled synthetic leaf executed at the mapped address and returned `0x51a7`. Exact output is at `evidence/final-validation/indexed-loader-success-artifact/switchforge-indexed-loader.NJOg8C/runtime.log`.
 
-Verified locally on this branch: `Scripts/check-sources.sh` passed; the synthetic C loader harness passed `clang -target arm64-apple-ios16.0 -fsyntax-only` against the existing iOS SDK; `git diff --check` and `bash -n Scripts/check-indexed-loader.sh` passed. `check-module-index.sh` could not run because `swiftc` is unavailable. The integration runner correctly exited 69 on this Linux host because native Darwin/Xcode/codesign are unavailable. No Swift build, test suite, macOS link/sign, Darwin runtime fixture or device run has yet succeeded on these edits. CI results and any failing fixture must be recorded before treating this as verified.
+The fixture's first two executions caught its own incorrect relocation comparison and an overstrict expectation of `SM_PRIVATE` rather than Apple's observed `SM_PRIVATE_ALIASED`; both assertions were corrected without relaxing current protection/W^X checks. The final Darwin execution passed. This validates the synthetic production loader, not actual King code or iOS behavior.
 
 ### Other blockers
-The latest log still does not identify the two unhandled SDK site kinds/opcodes. New diagnostics retain categories and at most eight bounded offset/instruction-word samples per category; these sites remain unsupported, not bypassed.
+The preserved, guest-layout `sdk.patched.bin` has `MRS X9, CTR_EL0` at `0x13bb64` and `0x147034`. The first consumer extracts DminLine and the second IminLine; the complete model-based profile and both consumer sequences now have passing regressions. This does not establish that CTR stub execution or cache-maintenance behavior has run on device.
 
 A read-only source review found King’s logged **75.2 MB `game.win`** exceeds the scanner’s **64 MiB** per-file limit (`BuildPipeline.swift:1022, 1069–1082`). The inspected archive dispatch has no GameMaker-specific parser (`EngineArchive.swift:86–124`; `ShaderSplitter.swift:344–377`). This establishes an input-coverage gap only; it does **not** prove whether the game contains shaders or where they live.
 
 The completed key/signing audit is `shared/switchforge-king-20261202/key-signing-audit.md`. The conversion log confirms successful key use for this run; the runtime loader’s `pthread_key_t` slots are not `prod.keys`. Inspected GitHub IPA jobs are ad-hoc signed; Apple production identity/provisioning and device install remain unverified. The packager omits game data, and the separately installed host’s Documents is not the converter app’s Documents. No key, signing or provisioning configuration was changed.
 
 The existing header-recovery path (`BuildPipeline.swift:1329–1363`, `MachO.swift:649–678`) only recovers a named `MH_DYLIB` if it contains `LC_MAIN`, changing only the 4-byte file-type field, then reparses/validates as `MH_EXECUTE` and requires `__TEXT,__dmcode`. `MachOTests.swift:560–618` verifies these predicates against synthetic files. This establishes implementation/test behavior, not that a real sideloader-transformed binary preserves all dyld-required semantics or that the result launches on iOS. No transformed King IPA or device/dyld test is available; safety and launchability remain unverified.
+
+## Game/build association and manifest workflow
+
+The Library only displays games imported through `AppModel.importGame(from:)`. A pre-built IPA that contains embedded King code but no imported game record shows an empty Library — this is expected, not a defect. The intended workflow is: import game source → build → install IPA → Play.
+
+### Installed game manifest
+`App/Sources/Backend/Host/InstalledGame.swift` defines `InstalledGameManifest`, a JSON document (`switchforge-game.json`) written into the IPA bundle during `BuildPipeline.packageStage`. It records:
+- `gameID`, `titleID`, `name`, `version`, `buildID` from the imported game record
+- `modules` (name + buildID for each of the five embedded modules)
+- `gateCount` (108 for King)
+- `codeSHA256` / `gateSHA256` — SHA-256 of the full reserved `__TEXT,__dmcode` and `__TEXT,__dmmeta` sections
+- `romFSIdentity` — the `DMROMFSID1` identity line of the game-data image
+
+`AppModel.load()` reads the manifest from `Bundle.main.bundleURL` into `installedGame`. `LibraryView.Play` calls `HostRuntime.prepare(game: manifest)` only when `manifest.gameID == current.id`.
+
+### HostRuntime.prepare(game:)
+Replaces the old unconditional auto-probe hook. Validates, before calling `dm_ios_main`:
+1. The embedded index is v3
+2. Module names and build IDs match the manifest, in order
+3. Gate count matches the manifest
+4. Full reserved `__TEXT,__dmcode` SHA-256 matches `codeSHA256`
+5. Full reserved `__TEXT,__dmmeta` SHA-256 matches `gateSHA256`
+6. `Documents/romfs.img` identity matches `romFSIdentity`
+
+On any failure, returns `false` with `gameFilesMessage` set. Does not call `dm_host_preload_wait` on `@MainActor`. The old `recordIndexedProbeLaunch()` auto-probe and `sf_loaded_module_code_section_size()` have been removed.
+
+### King diagnostic probe (Phase 2)
+`dm_king_indexed_probe` in `Host/host/loader.c` previously had no call site. It is now wired through `dm_king_probe_precall()` / `dm_king_probe_execute()` / `dm_king_probe_finalize()` in `App/Sources/Host/EmbeddedModules.c`, invoked from `HostRuntime.prepare(game:)` when diagnostic mode is opted in.
+
+Diagnostic mode is enabled by either:
+- `DM_KING_PROBE=1` in the process environment, or
+- `Documents/king-probe.enable` marker file (works on sideloaded iPhone without launch arguments)
+
+When enabled:
+1. Boot gate is set (`king_diagnostic_set_block(1)`) to prevent `front_ios_boot()` from starting `dm_main()`
+2. `dm_ios_main()` is called to initialise the host environment (starts preload thread)
+3. `dm_host_preload_wait()` waits for module preloading to complete
+4. `dm_king_probe_precall()` runs all pre-call validation checks
+5. Stage A is written to `Documents/king-probe.txt` with fsync (crash-resilient pre-call record)
+6. `dm_king_probe_execute()` calls the actual mapped guest function at `subsdk1 + 0x336c50`
+7. `dm_king_probe_finalize()` computes overall PASS/FAIL
+8. Stage B is appended with fsync (post-call result)
+9. Complete diagnostic is written to `Documents/king-probe.txt`
+10. Boot gate is cleared only if probe passed AND `Documents/king-probe-continue` marker exists
+11. If cleared, `dm_ios_launch_guest()` starts `dm_main()` on a detached thread
+
+A separate boot gate in `Host/ios/Sources/main.m` (`front_ios_boot()` → `dm_ios_launch_guest()`) checks `king_diagnostic_should_block()` before starting guest execution. A separate `dm_ios_launch_guest()` entry point allows Swift to start the guest after the gate is cleared.
+
+The probe result is exposed via `KingProbeView` in `LibraryView.swift`, showing `Documents/king-probe.txt` contents.
+
+### BuildPipeline packaging changes
+`packageStage` now writes `switchforge-game.json` into the IPA when `carriesGameCode` is true, computing section hashes from the linked executable and module/gate data from the v3 index. The manifest is added to `placements` so it ships inside the bundle. If manifest writing fails, the stage warns but does not fail the build — the IPA is still produced but Play will report no installed game build.
+
+The unsafe `MachO.asExecutable()` dylib-to-executable header conversion and `rejectedTemplate` recovery path have been removed from `BuildPipeline`. A transformed installed executable is no longer accepted as a template. Only a clean same-build host executable may be used. (Template preservation via post-build script is tracked separately.)
 
 ### Next evidence and gates
 1. Obtain the existing `rewrite-nxnative` output from this King run—at minimum `subsdk0.fixups.tsv`, `.gates.tsv` and `.patched.bin`, plus the same three files for `main`, `rtld`, `subsdk1` and `sdk`. Do not rerun extraction or expose keys. Compare each actual geometry against the producer and C-reader requirements; fix only an evidenced producer defect.
