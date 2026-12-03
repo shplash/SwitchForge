@@ -8,6 +8,10 @@ extracts ExeFS and RomFS, and writes the game's data as a separate image. The re
 the pipeline is incomplete and reports where it stops. **It does not yet produce a
 playable IPA for a game, and it will not pretend to.**
 
+## Current status
+
+The active branch is `runtime/king-first-launch`; build-fix commit `a267c58` is pushed. In the latest [Build SwitchForge IPA workflow](https://github.com/shplash/SwitchForge/actions/runs/47099887767) for that commit, source checks and compilation of every vendored host source for iPhoneOS have passed; the simulator unit-test job is still running and the app build/package steps have not completed, so no IPA or test result is claimed yet. The preceding run failed before tests because the device host was pulled into the simulator build and the manifest decoder used an unavailable slice pointer; the pushed fix separates the test target and corrects decoding. The two mode-only changes to `Host/ios/tools/build_ipa.sh` and `Host/ios/tools/compile_check.py` remain preserved and are not part of the commit.
+
 ## What works, and what does not
 
 | Step | State |
@@ -21,20 +25,22 @@ playable IPA for a game, and it will not pretend to.**
 | Merge an update (BKTR patch RomFS) | not built |
 | Rewrite supported NSO modules into NxNative sidecars | in source, tested on a synthetic fixture; not run on a real dump |
 | Read and write the signed module index (DMMODIDX v3), and load modules from it | the converter writes the v3 index and gate table into the reserved sections; Play accepts v3; the generated index opens through the real C adapter; not yet run on a device |
-| Bind rewritten modules into a signed executable and boot them | producer and loader path in source, compiled and tested on this branch; a device install and boot are the remaining proof |
+| Bind rewritten modules into a signed executable and boot them | source and tests are present; iPhoneOS vendored-host compilation passed in run `47099887767`; simulator tests and IPA build remain in progress |
+| Bind a packaged build to its embedded modules, section hashes and RomFS identity | manifest and Play preflight are in source; validation tests are included in the still-running simulator suite |
+| Run the opt-in King build-specific diagnostic probe and boot gate | in source; no current King probe or device execution is verified |
 | Translate shaders, build and package a converted game IPA | not built |
 
-The next piece of work is on `runtime/embedded-modules`: a signed index that tells
+The next piece of work is on `runtime/king-first-launch`: a signed index that tells
 the vendored NxNative loader where each module's packed pieces live, so the loader's
 existing mapping, gate and relocation code can stay the only implementation. The
-converter now writes that index: `EmbedPlanner` builds the 64-byte header, 144-byte
+converter writes that index: `EmbedPlanner` builds the 64-byte header, 144-byte
 module records and 40-byte piece records from the rewriter's fixups and gate table, and
 `BuildPipeline.linkStage` places them and the `DMMGTAB0` gate records into
 `__TEXT,__dmcode` and `__TEXT,__dmmeta`. The built app's Play preflight accepts a v3
 index and hands the modules to `Host/host/loader.c`, which fills each `module_t`, maps
-the pieces and registers the gates. What is still missing is a device run: no indexed
-build has been installed, so section lookup, mapping and a first frame are unproven.
-The stubs that spill now adjust the stack pointer around every store.
+the pieces and registers the gates. The app/test build and manifest decoder are being
+validated by the in-progress CI run above; even a successful build will not prove
+section lookup, mapping, first frame or King gameplay on an iPhone.
 [handover/ACTIVE.md](handover/ACTIVE.md) has the checkpoint and next actions; the
 architecture is
 [handover/DMMODIDX-v3-revised-design.md](handover/DMMODIDX-v3-revised-design.md).
@@ -55,7 +61,7 @@ what was proven, on what device, and what was not.
 
 ## Requirements
 
-- iOS or iPadOS 16 or newer, on an arm64 device.
+- iOS or iPadOS 26.0 or newer, on a supported arm64 device.
 - Your own game dump (`.nsp`, `.xci`, `.nsz`, `.xcz` or `.nup`) and your own
   `prod.keys`.
 - A sideloading tool to install the app, such as SideStore, AltStore or LiveContainer.
