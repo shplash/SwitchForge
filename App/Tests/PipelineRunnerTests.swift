@@ -128,6 +128,37 @@ final class PipelineRunnerTests: XCTestCase {
         XCTAssertEqual(run.outcomes.compactMap { $0 }.count, 1)
     }
 
+    func testKingReservationOverflowCannotReachIPAPackaging() async {
+        let requiredBytes: UInt64 = 118_177_792
+        let reservedBytes: UInt64 = 32 * 1024 * 1024
+        let list = [
+            BuildStage(id: "link", title: "Link", detail: "Embed the game payload"),
+            BuildStage(id: "package", title: "Package", detail: "Write an IPA")
+        ]
+        var packageRan = false
+
+        let run = await PipelineRunner.run(
+            stages: list,
+            isCancelled: { false },
+            stopsTheRun: stopsTheRun,
+            body: { stage in
+                if stage.id == "link" {
+                    return EmbedPlanner.payloadFitsReservation(
+                        payloadBytes: requiredBytes,
+                        reservationBytes: reservedBytes
+                    ) ? .done : .failed
+                }
+                packageRan = true
+                return .done
+            }
+        )
+
+        XCTAssertFalse(packageRan)
+        XCTAssertEqual(run.outcomes[0], .failed)
+        XCTAssertNil(run.outcomes[1])
+        XCTAssertEqual(run.stoppedAt, 0)
+    }
+
     /// The stages after a stop are reported as skipped rather than left looking pending,
     /// which on screen would read as a build still in progress.
     func testStagesAfterAStopAreReportedAsSkipped() async {

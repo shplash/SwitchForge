@@ -1265,7 +1265,7 @@ struct BuildPipeline {
     ///
     /// **Why this is not just `Bundle.main.executableURL`.** That is the right file on an
     /// ordinary install: it is the app's own `MH_EXECUTE`, and `ExecutableReservation.c` put
-    /// thirty-two megabytes of zeros in its `__TEXT` for exactly this. It is **not** the right
+    /// compile-time capacity in its `__TEXT` for exactly this. It is **not** the right
     /// file on an install that runs the app as a library — LiveContainer and the other
     /// dylib-converting sideloaders rewrite the app's main binary into an `MH_DYLIB` and load
     /// it into their own process. `MachO.parse` refuses a dylib, and it should: a dylib is not
@@ -1556,20 +1556,21 @@ struct BuildPipeline {
             "sections \(plan.sectionList.joined(separator: ", "))"
         ])
 
-        guard UInt64(writable.count) <= reserved.size else {
-            report(LogLine(
-                level: .warn,
-                text: "  The game's code needs \(ByteText.string(Int64(writable.count))) and the template reserves "
-                    + "\(ByteText.string(Int64(reserved.size)))."
-            ))
-            return .skipped(
-                "The rewritten modules need \(ByteText.string(Int64(writable.count))) in __TEXT,__dmcode and the "
-                    + "template reserves \(ByteText.string(Int64(reserved.size))), so the game's code is **not** "
-                    + "in this app. Writing past the section would put it on top of whatever follows, which is "
-                    + "worse than leaving it out. The reservation is one constant in ExecutableReservation.c "
-                    + "(`SwitchForgeCodeReserve`), and raising it costs that many zero bytes in every build. "
-                    + "The build continues so the rest of the pipeline still produces an IPA."
-            )
+        guard EmbedPlanner.payloadFitsReservation(
+            payloadBytes: UInt64(payload.count),
+            reservationBytes: reserved.size
+        ) else {
+            let needed = ByteText.string(Int64(payload.count))
+            let available = ByteText.string(Int64(reserved.size))
+            let message = "The rewritten modules need \(needed) in __TEXT,__dmcode, but the template reserves "
+                + "\(available). The game payload was not embedded; this build has stopped before packaging, "
+                + "so no IPA was produced. Rebuild the host with a larger compile-time reservation."
+            Diagnostics.error(.macho, "The game payload exceeds the executable reservation", [
+                "needed \(payload.count) byte(s)",
+                "reserved \(reserved.size) byte(s)"
+            ])
+            report(LogLine(level: .error, text: "  " + message))
+            return .failed(message)
         }
 
         do {
@@ -1711,10 +1712,11 @@ struct BuildPipeline {
             }
         }
         let executable = linked.appendingPathComponent(template.lastPathComponent)
-        // The link stage can legitimately produce nothing: the game's code may not fit the
-        // template's reservation, or there may be no rewritten module. A package stage that
-        // refused in that case would mean the pipeline never produces an IPA at all, so it
-        // packages the app's own executable instead and says the game's code is not in it.
+        // The link stage can still produce nothing when it has no rewritten module or skips an
+        // unusable template. A package stage that refused in that case would mean the pipeline
+        // never produces an IPA at all, so it packages the app's own executable instead and says
+        // the game's code is not in it. Reservation overflow is a hard link failure and never
+        // reaches this fallback.
         let carriesGameCode = manager.fileExists(atPath: executable.path)
         let packagedExecutable: URL
         if carriesGameCode {

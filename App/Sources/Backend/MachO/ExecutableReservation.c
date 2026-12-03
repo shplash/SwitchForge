@@ -7,16 +7,15 @@
 // inside `__TEXT` at link time, so the game's bytes have somewhere to go that is already
 // part of the one executable segment the executable is allowed.
 //
-// **What it costs.** Thirty-two megabytes of zeros in `__TEXT` of every build. The size is a
-// build-time parameter: a finished host would reserve what the module it carries needs, and
-// `MachOWriter.write` refuses to place more than a section holds rather than running past it.
+// **What it costs.** Capacity is derived from the preserved five-module King geometry: its
+// page-rounded pieces and initial index region total 0x70b4000 bytes. Another 25% is added,
+// then rounded to a 16 KB page. The compiled section is a maximum; each build still measures
+// its actual payload and refuses to exceed the reserved section.
 //
-// **Why thirty-two, and not one.** One megabyte was chosen for the gate experiment, where the
-// marker is seven bytes. A real game's rewritten modules are not: measured on the device at
-// build 130, Balatro's are `main` 5.4 MB, `rtld` 65 KB and `sdk` 14.7 MB — about 20 MB
-// together — and with each module's bss carried as file bytes it was 283 MB instead.
-// `EmbedPlanner` no longer carries the bss, so 32 MB covers that game with room for a larger
-// `main`. A game past it is refused by name, not truncated.
+// **Why a geometry-based section and not one.** One megabyte was chosen for the gate experiment,
+// where the marker is seven bytes. The actual King's packed image is larger: main, rtld, sdk,
+// subsdk0 and subsdk1 together require 0x70b4000 bytes before headroom. BSS is not carried as
+// section bytes, and overflow is a build failure rather than a payload-free IPA.
 //
 // **Why a C file and not Swift.** The section has to exist in the *linked* image with a
 // fixed address and alignment, and `__TEXT` is written before any Swift code runs. An
@@ -35,7 +34,19 @@
 #define SWITCHFORGE_GATE_RESERVE
 #endif
 
-SWITCHFORGE_RESERVE const unsigned char SwitchForgeCodeReserve[32 * 1024 * 1024] = { 0 };
+#define SWITCHFORGE_PAGE_SIZE 0x4000ULL
+#define SWITCHFORGE_KING_PACKED_SIZE ( \
+    SWITCHFORGE_PAGE_SIZE + 3ULL * SWITCHFORGE_PAGE_SIZE + \
+    0x2374000ULL + 0x1088000ULL + SWITCHFORGE_PAGE_SIZE + \
+    0x2058000ULL + 0xB6C000ULL + \
+    0x358000ULL + 0x1FC000ULL + \
+    0x664000ULL + 0x524000ULL + SWITCHFORGE_PAGE_SIZE)
+#define SWITCHFORGE_CODE_HEADROOM_PERCENT 25ULL
+#define SWITCHFORGE_CODE_RESERVE_SIZE ( \
+    (((SWITCHFORGE_KING_PACKED_SIZE * (100ULL + SWITCHFORGE_CODE_HEADROOM_PERCENT) + 99ULL) / 100ULL \
+      + SWITCHFORGE_PAGE_SIZE - 1ULL) & ~(SWITCHFORGE_PAGE_SIZE - 1ULL)))
+
+SWITCHFORGE_RESERVE const unsigned char SwitchForgeCodeReserve[SWITCHFORGE_CODE_RESERVE_SIZE] = { 0 };
 
 // The gate table of the DMMODIDX v3 index: a 64-byte header and up to 8,192 records of 32
 // bytes, `gateRegion` in EmbedPlanner. A valid header is written even when a game has no

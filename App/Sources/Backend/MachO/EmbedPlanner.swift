@@ -329,6 +329,10 @@ enum EmbedPlanner {
         var gateCount: Int = 0
     }
 
+    static func payloadFitsReservation(payloadBytes: UInt64, reservationBytes: UInt64) -> Bool {
+        payloadBytes <= reservationBytes
+    }
+
     /// The payload a section carries: the manifest first, then every module image on a page
     /// boundary, its pieces in the order the planner made them.
     ///
