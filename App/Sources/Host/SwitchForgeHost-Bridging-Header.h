@@ -16,6 +16,7 @@ int dm_host_preload_wait(void);
 int dm_process_is_traced(void);
 int dm_king_indexed_probe(void);
 void dm_king_probe_precall(int diagnostic_mode, KingProbeResult *result);
+void dm_king_probe_precall_rung(int diagnostic_mode, int rung, KingProbeResult *result);
 int dm_king_probe_execute(KingProbeResult *result, const char *report_path);
 void dm_king_probe_finalize(KingProbeResult *result);
 int king_diagnostic_should_block(void);

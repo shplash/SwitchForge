@@ -102,6 +102,20 @@ final class KingProbeRuntimeStateTests: XCTestCase {
         XCTAssertEqual(state.snapshot.message, "saved")
     }
 
+    func testRungIdentitySurvivesReopeningAndRejectsBusyReplacement() {
+        let state = KingProbeRuntimeState()
+        let first = UUID(), second = UUID()
+        XCTAssertEqual(state.snapshot.rung, .leaf)
+        XCTAssertTrue(state.beginProbe(id: first, rung: .ctr))
+        XCTAssertFalse(state.beginProbe(id: second, rung: .leaf))
+        XCTAssertEqual(state.snapshot.rung, .ctr)
+        state.finishProbe(id: first, phase: .ready, message: nil)
+        XCTAssertEqual(state.snapshot.rung, .ctr)
+        XCTAssertTrue(state.beginProbe(id: second))
+        XCTAssertEqual(state.snapshot.rung, .leaf)
+        XCTAssertEqual(state.snapshot.sessionID, second)
+    }
+
     func testOnlyOneConcurrentNormalOrProbeAdmissionWins() {
         let state = KingProbeRuntimeState()
         let admitted = LockedCount()

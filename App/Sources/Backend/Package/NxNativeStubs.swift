@@ -133,6 +133,24 @@ struct NxNativeStubs {
         return branch
     }
 
+    mutating func appendKingCTRProbe(words: [UInt32], at site: UInt64) throws {
+        guard words == [0xD53B_0029, 0x5310_4D29, 0x5280_008A, 0x1AC9_2149] else {
+            throw NSORewriter.Error.unsupportedSystemInstruction(site, words.first ?? 0)
+        }
+        let entry = patchOffset + Int64(bytes.count)
+        let start = entry + 32
+        var thunk: [UInt32] = [0xA9BF_7BFD, try Self.branch(from: entry + 4, to: start)]
+        thunk += Array(words.dropFirst()) + [0x2A09_03E0, 0xA8C1_7BFD, 0xD65F_03C0]
+        thunk += try gateStub(start: start)
+        thunk.append(try Self.branch(from: start + 36, to: entry + 8))
+        guard thunk.count * 4 <= capacity - bytes.count else { throw NSORewriter.Error.patchTooLarge }
+        guard gates.count < 8192 else { throw NSORewriter.Error.tooManyGates }
+        gates.append(Gate(returnOffset: start + 32, kind: "ctr", argument: 9, site: site))
+        for word in thunk {
+            for i in 0..<4 { bytes.append(UInt8(truncatingIfNeeded: word >> (i * 8))) }
+        }
+    }
+
     private func gateStub(start: Int64) throws -> [UInt32] {
         var words: [UInt32] = [0xA9BF_7BFD] // stp x29, x30, [sp, #-16]!
         words += try slotAddress(base: 30, temp: 29, slot: .gate, pc: start + 4)

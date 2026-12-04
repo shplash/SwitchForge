@@ -56,6 +56,7 @@ jobs:
           xcodebuild -version
       - run: bash Scripts/check-module-layout.sh --iphoneos
       - run: bash Scripts/check-module-layout.sh --darwin
+      - run: bash Scripts/check-king-ctr-probe.sh --darwin
 
   indexed-loader-integration:
     name: Production v3 loader integration fixture

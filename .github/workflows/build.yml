@@ -80,6 +80,11 @@ jobs:
       - name: Run the source checks
         run: bash Scripts/check-sources.sh
 
+      - name: Check diagnostic report and CTR probe contracts
+        run: |
+          bash Scripts/check-king-probe-report.sh
+          bash Scripts/check-king-ctr-probe.sh
+
   # The host in `Host/` has never been compiled in this repository. This job asks the
   # compiler what it needs: every vendored source, one at a time, for the iPhone SDK, with
   # the settings upstream's own iOS build uses (`-mcpu=apple-m1`, ARC, gnu11; the deployment

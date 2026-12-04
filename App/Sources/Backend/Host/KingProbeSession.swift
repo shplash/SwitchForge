@@ -1,5 +1,20 @@
 import Foundation
 
+enum KingProbeRung: Int32 {
+    case leaf = 1
+    case ctr = 2
+
+    var moduleName: String { self == .leaf ? "subsdk1" : "sdk" }
+    var buildID: String {
+        self == .leaf ? "ab62fe8edd07a6a293f885d54359e559" : "0023a1b06130cd795f7bc4613772af0a"
+    }
+    var continuationDescription: String {
+        self == .leaf
+            ? "Calls only the checked King function at subsdk1 + 0x336c50, then saves Stage B. It does not start dm_main or the game."
+            : "Calls the signed, isolated SDK +0x13bb64 arithmetic thunk through a generated rewrite stub and CTR gate. Checks result 64 and register, SP and LR canaries; no cache-maintenance instructions or SDK startup run."
+    }
+}
+
 final class KingProbeSession {
     enum Phase: Equatable {
         case idle
@@ -92,6 +107,7 @@ final class KingProbeRuntimeState {
         let booted: Bool
         let busy: Bool
         let sessionID: UUID?
+        let rung: KingProbeRung
         let phase: KingProbeSession.Phase
         let message: String?
     }
@@ -107,11 +123,12 @@ final class KingProbeRuntimeState {
     private var busy = false
     private var diagnostic = false
     private var sessionID: UUID?
+    private var rung = KingProbeRung.leaf
     private var phase = KingProbeSession.Phase.idle
     private var message: String?
 
     var snapshot: Snapshot {
-        locked { Snapshot(booted: booted, busy: busy, sessionID: sessionID, phase: phase, message: message) }
+        locked { Snapshot(booted: booted, busy: busy, sessionID: sessionID, rung: rung, phase: phase, message: message) }
     }
 
     func admitNormal() -> NormalAdmission {
@@ -131,12 +148,13 @@ final class KingProbeRuntimeState {
         }
     }
 
-    func beginProbe(id: UUID) -> Bool {
+    func beginProbe(id: UUID, rung: KingProbeRung = .leaf) -> Bool {
         locked {
             guard !booted && !busy else { return false }
             diagnostic = true
             busy = true
             sessionID = id
+            self.rung = rung
             phase = .preparing
             message = nil
             return true

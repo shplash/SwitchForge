@@ -79,7 +79,8 @@ static int parse_run(const char *line, const char *prefix, uint64_t *run) {
 static int scan_log(FILE *file, const KingProbeResult *result, ProbeLog *log) {
     char line[1024];
     int stage = -1, terminal = 0, timestamp = 0, numbered = 0;
-    uint64_t run = 0;
+    uint64_t run = 0, rung = 1;
+    int rung_seen = 0;
     int status;
     memset(log, 0, sizeof *log);
     errno = 0;
@@ -91,12 +92,18 @@ static int scan_log(FILE *file, const KingProbeResult *result, ProbeLog *log) {
             else goto invalid;
             terminal = timestamp = numbered = 0;
             run = 0;
+            rung = 1;
+            rung_seen = 0;
             continue;
         }
         if (!strncmp(line, "King Execution Probe", 20)) goto invalid;
         if (!strncmp(line, "Run number:", 11)) {
             if (numbered || !parse_run(line, "Run number: ", &run)) goto invalid;
             numbered = 1;
+        }
+        if (!strncmp(line, "Rung:", 5)) {
+            if (rung_seen || !parse_run(line, "Rung: ", &rung) || rung > 2) goto invalid;
+            rung_seen = 1;
         }
         if (!strncmp(line, "Timestamp: ", 11)) {
             char expected[64];
@@ -115,13 +122,13 @@ static int scan_log(FILE *file, const KingProbeResult *result, ProbeLog *log) {
                 if (run <= log->maximum) goto invalid;
                 log->maximum = run;
                 if (run == result->run_number) {
-                    if (!timestamp || log->found_a) goto invalid;
+                    if (!timestamp || rung != dm_king_probe_rung(result) || log->found_a) goto invalid;
                     log->found_a = 1;
                 }
             } else {
                 if (run > log->maximum) goto invalid;
                 if (run == result->run_number) {
-                    if (!timestamp || !log->found_a || log->found_b) goto invalid;
+                    if (!timestamp || rung != dm_king_probe_rung(result) || !log->found_a || log->found_b) goto invalid;
                     log->found_b = 1;
                 }
             }
@@ -148,7 +155,7 @@ static int lock_log(FILE *file, short type) {
 }
 
 int dm_king_probe_validate_stage_a(const KingProbeResult *result, const char *path) {
-    if (!result || !path || !path[0] || !result->run_number || !result->stage_a_persisted) {
+    if (!result || !path || !path[0] || !result->run_number || !result->stage_a_persisted || dm_king_probe_rung(result) > 2) {
         errno = EINVAL;
         return 0;
     }
@@ -168,15 +175,34 @@ int dm_king_probe_validate_stage_a(const KingProbeResult *result, const char *pa
 }
 
 int dm_king_probe_write_report(KingProbeResult *result, const char *path, int stage) {
-    if (!result || !path || !path[0] || (stage != 0 && stage != 1)) {
+    if (!result || !path || !path[0] || dm_king_probe_rung(result) > 2 || (stage != 0 && stage != 1)) {
         errno = EINVAL;
         return 0;
     }
 
     if ((stage == 0 && (result->run_number || result->stage_a_persisted)) ||
-        (stage == 1 && (!result->run_number || !result->stage_a_persisted))) {
+        (stage == 1 && (!result->run_number || !result->stage_a_persisted || dm_king_probe_rung(result) > 2))) {
         errno = EINVAL;
         return 0;
+    }
+    char canaries[3072] = {0};
+    if (stage == 1 && dm_king_probe_rung(result) == 2) {
+        static const char *names[KING_PROBE_CANARY_COUNT] = {
+            "x19", "x20", "x21", "x22", "x23", "x24", "x25", "x26", "x27", "x28", "x29",
+            "d8", "d9", "d10", "d11", "d12", "d13", "d14", "d15", "SP", "LR", "x18"};
+        size_t used = 0;
+        for (unsigned i = 0; i < KING_PROBE_CANARY_COUNT; ++i) {
+            int n = snprintf(canaries + used, sizeof canaries - used,
+                "  ABI %s: before=0x%016llx after=0x%016llx %s\n", names[i],
+                (unsigned long long)result->canaries.before[i],
+                (unsigned long long)result->canaries.after[i],
+                result->canaries.before[i] == result->canaries.after[i] ? "UNCHANGED" : "CHANGED");
+            if (n < 0 || (size_t)n >= sizeof canaries - used) {
+                errno = EOVERFLOW;
+                return 0;
+            }
+            used += (size_t)n;
+        }
     }
     errno = 0;
     FILE *f = fopen(path, "a+");
@@ -205,6 +231,7 @@ int dm_king_probe_write_report(KingProbeResult *result, const char *path, int st
             "King Execution Probe — Stage A (pre-call)\n"
             "==============================================\n"
             "Run number: %llu\n"
+            "Rung: %u\n"
             "Timestamp: %.32s\n"
             "Diagnostic opt-in: %s\n"
             "App version: %.63s, build: %.63s\n"
@@ -214,9 +241,11 @@ int dm_king_probe_write_report(KingProbeResult *result, const char *path, int st
             "Manifest build ID: %.32s\n"
             "Device architecture: %.31s\n"
             "\n"
+            "Probe path: %s\n"
+            "Expected return value: %u\n"
             "Pre-call validation results:\n"
             "  1. Signed module index active: %s\n"
-            "  2. Module subsdk1 loaded: %s\n"
+            "  2. Selected module loaded: %s\n"
             "  3. Module build ID matches: %s\n"
             "  4. Code section size matches: %s\n"
             "  5. Memory protections correct: %s\n"
@@ -243,12 +272,16 @@ int dm_king_probe_write_report(KingProbeResult *result, const char *path, int st
             "PROBE STARTED — ABOUT TO CALL FUNCTION AT module base + 0x%llx\n"
             "End of Stage A run: %llu\n"
             "\n",
-            (unsigned long long)result->run_number, result->timestamp,
+            (unsigned long long)result->run_number, dm_king_probe_rung(result), result->timestamp,
             result->diagnostic_enabled
                 ? "enabled (DM_KING_PROBE=1 or Documents/king-probe.enable)" : "disabled",
             result->app_version, result->app_build, result->device_model, result->os_version,
             result->module_name[0] ? result->module_name : "unknown",
             result->expected_build_id, result->architecture,
+            dm_king_probe_rung(result) == 2 ?
+                "SDK + 0x13bb64 isolated CTR arithmetic through generated stub and host gate; no cache instructions" :
+                "subsdk1 + 0x336c50 one-instruction leaf",
+            result->expected_return_value,
             result->check_index_active ? "PASS" : "FAIL",
             result->check_module_loaded ? "PASS" : "FAIL",
             result->check_build_id ? "PASS" : "FAIL",
@@ -266,8 +299,10 @@ int dm_king_probe_write_report(KingProbeResult *result, const char *path, int st
             result->text_prot_current, result->text_prot_maximum,
             result->data_prot_current, result->data_prot_maximum,
             result->key_prot_current, result->key_prot_maximum,
-            (unsigned long long)KING_PROBE_FUNCTION_OFFSET,
-            (unsigned long long)KING_PROBE_FUNCTION_OFFSET,
+            (unsigned long long)(result->function_offset ? result->function_offset :
+                (dm_king_probe_rung(result) == 1 ? KING_PROBE_FUNCTION_OFFSET : 0)),
+            (unsigned long long)(result->function_offset ? result->function_offset :
+                (dm_king_probe_rung(result) == 1 ? KING_PROBE_FUNCTION_OFFSET : 0)),
             (unsigned long long)result->run_number);
     }
     // Stage B: post-call diagnostic record
@@ -276,15 +311,26 @@ int dm_king_probe_write_report(KingProbeResult *result, const char *path, int st
             "King Execution Probe — Stage B (post-call)\n"
             "==============================================\n"
             "Run number: %llu\n"
+            "Rung: %u\n"
             "Timestamp: %.32s\n"
             "Function return value: %u\n"
             "Expected return value: %u\n"
             "Guest function executed: %s\n"
+            "CTR gate hits: before=%llu after=%llu delta=%llu\n"
+            "Exactly one CTR gate hit: %s\n"
+            "ABI canaries preserved: %s\n"
+            "%s"
             "Overall result: %s\n"
             "End of Stage B run: %llu\n"
             "\n",
-            (unsigned long long)result->run_number, result->timestamp, result->function_return_value, result->expected_return_value,
+            (unsigned long long)result->run_number, dm_king_probe_rung(result), result->timestamp, result->function_return_value, result->expected_return_value,
             result->check_function_executed ? "YES" : "NO",
+            (unsigned long long)result->ctr_gate_hits_before,
+            (unsigned long long)result->ctr_gate_hits_after,
+            (unsigned long long)result->ctr_gate_delta,
+            dm_king_probe_rung(result) == 2 ? (result->check_ctr_gate ? "PASS" : "FAIL") : "NOT MEASURED (leaf rung)",
+            dm_king_probe_rung(result) == 2 ? (result->check_abi_preserved ? "PASS" : "FAIL") : "NOT MEASURED (leaf rung)",
+            canaries,
             result->overall ? "PASS" : "FAIL",
             (unsigned long long)result->run_number);
     }

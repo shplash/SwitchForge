@@ -12,10 +12,11 @@ struct KingProbeControlsView: View {
     @State private var reportRevision = 0
     @State private var reportText = ""
     @State private var confirmGame = false
+    @State private var rung = KingProbeRung.leaf
 
-    private var supportsProbe: Bool {
+    private func supports(_ rung: KingProbeRung) -> Bool {
         manifest?.modules.contains {
-            $0.name == "subsdk1" && $0.buildID.lowercased() == "ab62fe8edd07a6a293f885d54359e559"
+            $0.name == rung.moduleName && $0.buildID.lowercased() == rung.buildID
         } == true
     }
 
@@ -23,20 +24,24 @@ struct KingProbeControlsView: View {
         List {
             Section("King execution diagnostic") {
                 Text("No game data or prod.keys is needed for this probe. This app must already carry the expected indexed King modules and manifest.")
-                if !supportsProbe {
+                if !supports(.leaf) {
                     Text("This is not the expected King-bearing build. A base converter IPA cannot run the probe.")
                         .foregroundStyle(.orange)
                 }
-                Button("Run King probe", action: begin)
-                    .disabled(isRunning || !supportsProbe || phase == .continued)
+                Button("Run King probe") { begin(.leaf) }
+                    .disabled(isRunning || !supports(.leaf) || phase == .continued)
                 Text("Creates the opt-in marker, preloads the modules and saves Stage A. It does not call guest code.")
+                    .font(.footnote).foregroundStyle(.secondary)
+                Button("Run rung 2 probe") { begin(.ctr) }
+                    .disabled(isRunning || !supports(.ctr) || phase == .continued)
+                Text("Saves Stage A for the isolated SDK CTR arithmetic probe. Requires a newly converted and signed build containing the generated probe thunk; older builds are refused.")
                     .font(.footnote).foregroundStyle(.secondary)
             }
 
             Section("Explicit continuation") {
                 Button("Continue probe", action: continueProbe)
                     .disabled(isRunning || phase != .ready)
-                Text("Calls only the checked King function at subsdk1 + 0x336c50, then saves Stage B. It does not start dm_main or the game.")
+                Text(rung.continuationDescription)
                     .font(.footnote).foregroundStyle(.secondary)
                 Button("Continue to game") { confirmGame = true }
                     .disabled(isRunning || phase != .passed)
@@ -92,15 +97,16 @@ struct KingProbeControlsView: View {
         }
     }
 
-    private func begin() {
+    private func begin(_ selectedRung: KingProbeRung) {
         guard !isRunning, let manifest else { return }
+        rung = selectedRung
         let id = UUID()
         sessionID = id
         confirmGame = false
         isRunning = true
         message = "Preloading indexed modules without game data. Normal guest execution is blocked."
         Task { @MainActor in
-            _ = await HostRuntime.beginKingProbe(game: manifest, sessionID: id)
+            _ = await HostRuntime.beginKingProbe(game: manifest, sessionID: id, rung: selectedRung)
             refresh()
         }
     }
@@ -129,6 +135,7 @@ struct KingProbeControlsView: View {
     private func refresh() {
         let snapshot = HostRuntime.kingProbeSnapshot
         if sessionID == snapshot.sessionID {
+            rung = snapshot.rung
             phase = snapshot.phase
             message = snapshot.message ?? (snapshot.busy ? "Startup preparation is still running." : "No diagnostic status was reported.")
         } else {

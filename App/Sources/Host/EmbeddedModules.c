@@ -2,6 +2,7 @@
 #include "../Backend/Modules/ModuleIndex.h"
 #include "../Backend/Modules/ModuleIndexV3.h"
 #include "KingProbeReport.h"
+#include "../Backend/Modules/KingCTRProbe.h"
 
 // Probe diagnostic accessors are declared in Host/host/front.h via the bridging
 // header. Do NOT include Host/host/dm.h here: it pulls in generated
@@ -16,8 +17,13 @@ extern uint64_t dm_probe_module_text_end(int index);
 extern uint64_t dm_probe_module_key_page_off(int index);
 extern uint64_t dm_probe_module_key_page_size(int index);
 extern int dm_module_source_active(void);
+extern uint64_t dm_king_probe_ctr_gate_hits(void);
 
 #include <dlfcn.h>
+#include <errno.h>
+#include <stdatomic.h>
+#include <pthread.h>
+#include <TargetConditionals.h>
 #include <mach-o/getsect.h>
 #include <mach-o/loader.h>
 #include <stdint.h>
@@ -198,6 +204,122 @@ static int king_probe_protection(uintptr_t address, size_t length, uint32_t *cur
     return 1;
 }
 
+static uint64_t probe_u64(const uint8_t *p) {
+    uint64_t value = 0;
+    for (unsigned i = 0; i < 8; ++i) value |= (uint64_t)p[i] << (i * 8);
+    return value;
+}
+
+static int king_ctr_descriptor(KingProbeResult *result, int *loaded_index) {
+    uint64_t section_length = 0, gates_length = 0;
+    const uint8_t *section = sf_loaded_module_code_bytes(&section_length);
+    const uint8_t *gates = sf_loaded_module_gate_bytes(&gates_length);
+    SFModuleIndexV3 index;
+    uint32_t gate_count = 0;
+    if (!section || section_length > SIZE_MAX || !gates || gates_length > SIZE_MAX ||
+        sf_module_index_v3_read(section, (size_t)section_length, &index) ||
+        sf_gate_table_read(gates, (size_t)gates_length, &gate_count) ||
+        gate_count != index.gate_count) return 0;
+    const SFModuleV3 *sdk = NULL;
+    for (uint32_t i = 0; i < index.count; ++i)
+        if (!strcmp(index.modules[i].name, "sdk")) sdk = &index.modules[i];
+    if (!sdk || sdk->patch_delta < 0 || sdk->key_indices[3] != 3) return 0;
+    int module = -1;
+    for (uint32_t i = 0; i < index.count; ++i)
+        if (!strcmp(dm_probe_module_name((int)i), "sdk")) module = (int)i;
+    result->check_module_loaded = module >= 0 && dm_probe_module_loaded(module) &&
+        dm_probe_module_base(module);
+    if (!result->check_module_loaded) return 0;
+    snprintf(result->module_name, sizeof result->module_name, "%s", "sdk");
+    snprintf(result->module_build_id, sizeof result->module_build_id, "%s",
+             dm_probe_module_build_id(module));
+    char signed_id[33];
+    static const char hex[] = "0123456789abcdef";
+    for (unsigned i = 0; i < 16; ++i) {
+        signed_id[i * 2] = hex[sdk->build_id[i] >> 4];
+        signed_id[i * 2 + 1] = hex[sdk->build_id[i] & 15];
+    }
+    signed_id[32] = 0;
+    result->check_build_id = !strcmp(result->module_build_id, result->expected_build_id) &&
+        !strcmp(signed_id, result->expected_build_id);
+    if (!result->check_build_id) return 0;
+    const uint8_t *pieces = section + SF_MODULE_V3_HEADER_BYTES +
+        index.count * SF_MODULE_V3_MODULE_BYTES + sdk->first_piece * SF_MODULE_V3_PIECE_BYTES;
+    uint64_t text_offset = probe_u64(pieces + 16);
+    uint64_t text_length = probe_u64(pieces + 24);
+    uint64_t patch_offset = probe_u64(pieces + 2 * SF_MODULE_V3_PIECE_BYTES + 16);
+    uint64_t patch_length = probe_u64(pieces + 2 * SF_MODULE_V3_PIECE_BYTES + 24);
+    SFGateRecord selected = {0};
+    unsigned matches = 0;
+    for (uint32_t i = 0; i < sdk->gate_count; ++i) {
+        SFGateRecord gate;
+        sf_gate_record_decode(gates, sdk->first_gate + i, &gate);
+        if (gate.kind == SF_GATE_CTR) {
+            selected = gate;
+            ++matches;
+        }
+    }
+    uint64_t entry = 0;
+    if (matches != 1 || sf_king_ctr_probe_validate(section + text_offset, text_length,
+        section + patch_offset, patch_length, sdk->patch_delta, sdk->key_page_off,
+        &selected, &entry)) return 0;
+    uint8_t *base = dm_probe_module_base(module);
+    uint64_t size = dm_probe_module_size(module);
+    uint64_t key_length = dm_probe_module_key_page_size(module);
+    uint64_t delta = (uint64_t)sdk->patch_delta;
+    if (!size || size > UINTPTR_MAX - (uintptr_t)base ||
+        text_length > size || sdk->text_end != dm_probe_module_text_end(module) ||
+        sdk->key_page_off != dm_probe_module_key_page_off(module) || key_length != 0x4000 ||
+        sdk->key_page_off > size || key_length > size - sdk->key_page_off ||
+        delta > size || patch_length > size - delta || entry > size || 72 > size - entry ||
+        sdk->data_offset >= size) return 0;
+    uint32_t patch_current = 0, patch_maximum = 0;
+    int protections = king_probe_protection((uintptr_t)base, (size_t)text_length,
+        &result->text_prot_current, &result->text_prot_maximum) &&
+        king_probe_protection((uintptr_t)base + delta, (size_t)patch_length,
+        &patch_current, &patch_maximum) &&
+        king_probe_protection((uintptr_t)base + sdk->data_offset, 1,
+        &result->data_prot_current, &result->data_prot_maximum) &&
+        king_probe_protection((uintptr_t)base + sdk->key_page_off, (size_t)key_length,
+        &result->key_prot_current, &result->key_prot_maximum);
+    result->check_memory_protections = protections &&
+        result->text_prot_current == (VM_PROT_READ | VM_PROT_EXECUTE) &&
+        result->text_prot_maximum == (VM_PROT_READ | VM_PROT_EXECUTE) &&
+        patch_current == (VM_PROT_READ | VM_PROT_EXECUTE) &&
+        patch_maximum == (VM_PROT_READ | VM_PROT_EXECUTE) &&
+        result->data_prot_current == (VM_PROT_READ | VM_PROT_WRITE) &&
+        result->data_prot_maximum == (VM_PROT_READ | VM_PROT_WRITE) &&
+        result->key_prot_current == VM_PROT_READ && result->key_prot_maximum == VM_PROT_READ;
+    if (!result->check_memory_protections) return 0;
+    uint64_t mapped_entry = 0;
+    result->check_instruction_bytes = !sf_king_ctr_probe_validate(base, text_length,
+        base + delta, patch_length, sdk->patch_delta, sdk->key_page_off, &selected, &mapped_entry) &&
+        entry == mapped_entry;
+    if (!result->check_instruction_bytes) return 0;
+    result->function_offset = entry;
+    result->expected_insn0 = 0xa9bf7bfdu;
+    result->expected_insn1 = 0x14000007u;
+    memcpy(&result->actual_insn0, base + entry, sizeof result->actual_insn0);
+    memcpy(&result->actual_insn1, base + entry + 4, sizeof result->actual_insn1);
+    *loaded_index = module;
+    return 1;
+}
+
+static void king_probe_precall_ctr(KingProbeResult *result) {
+    snprintf(result->expected_build_id, sizeof result->expected_build_id, "%s",
+             "0023a1b06130cd795f7bc4613772af0a");
+    result->expected_return_value = SF_KING_CTR_EXPECTED;
+    result->expected_insn0 = 0xa9bf7bfdu;
+    result->expected_insn1 = 0x14000007u;
+    uint64_t length = 0;
+    const uint8_t *section = sf_loaded_module_code_bytes(&length);
+    result->actual_section_size = length;
+    result->check_section_size = section && length == result->expected_section_size;
+    if (!result->check_section_size) return;
+    int module;
+    king_ctr_descriptor(result, &module);
+}
+
 static void now_iso8601(char *buf, size_t len) {
     time_t t = time(NULL);
     struct tm *tm = gmtime(&t);
@@ -206,8 +328,18 @@ static void now_iso8601(char *buf, size_t len) {
 #endif
 
 void dm_king_probe_precall(int diagnostic_mode, KingProbeResult *result) {
+    dm_king_probe_precall_rung(diagnostic_mode, 1, result);
+}
+
+void dm_king_probe_precall_rung(int diagnostic_mode, int rung, KingProbeResult *result) {
     if (!result) return;
     memset(result, 0, sizeof(*result));
+    result->rung = rung ? (uint32_t)rung : 1;
+    if (result->rung > 2) {
+        errno = EINVAL;
+        return;
+    }
+    result->function_offset = result->rung == 1 ? KING_PROBE_FUNCTION_OFFSET : 0;
 
 #if TARGET_OS_IPHONE
     now_iso8601(result->timestamp, sizeof result->timestamp);
@@ -233,6 +365,10 @@ void dm_king_probe_precall(int diagnostic_mode, KingProbeResult *result) {
     result->index_active = dm_module_source_active() ? 1 : 0;
     result->check_index_active = result->index_active;
     if (!result->preload_completed || !result->index_active) return;
+    if (result->rung == 2) {
+        king_probe_precall_ctr(result);
+        return;
+    }
 
     // 3. Find the subsdk1 module via accessor (avoids including dm.h which needs
     // generated game_profile.h unavailable to the iOS app target).
@@ -281,8 +417,10 @@ void dm_king_probe_precall(int diagnostic_mode, KingProbeResult *result) {
     result->check_memory_protections =
         prot_ok &&
         result->text_prot_current == (VM_PROT_READ | VM_PROT_EXECUTE) &&
+        result->text_prot_maximum == (VM_PROT_READ | VM_PROT_EXECUTE) &&
         result->data_prot_current == (VM_PROT_READ | VM_PROT_WRITE) &&
-        result->key_prot_current == VM_PROT_READ
+        result->data_prot_maximum == (VM_PROT_READ | VM_PROT_WRITE) &&
+        result->key_prot_current == VM_PROT_READ && result->key_prot_maximum == VM_PROT_READ
             ? 1 : 0;
     if (!result->check_memory_protections) return;
 
@@ -309,6 +447,30 @@ void dm_king_probe_call_checked(KingProbeResult *result) {
         return;
     }
 
+    if (dm_king_probe_rung(result) == 2) {
+        static atomic_flag invoking = ATOMIC_FLAG_INIT;
+        if (atomic_flag_test_and_set(&invoking)) return;
+        int module = -1;
+        int valid = king_ctr_descriptor(result, &module) && dm_king_probe_ready(result) &&
+            dm_king_probe_prepare_worker_gate();
+        if (valid) {
+            uint8_t *base = dm_probe_module_base(module);
+            memset(&result->canaries, 0, sizeof result->canaries);
+            result->ctr_gate_hits_before = dm_king_probe_ctr_gate_hits();
+            result->function_return_value = dm_king_probe_invoke(
+                (uint32_t (*)(void))((uintptr_t)base + result->function_offset), &result->canaries);
+            result->ctr_gate_hits_after = dm_king_probe_ctr_gate_hits();
+            if (result->ctr_gate_hits_after >= result->ctr_gate_hits_before)
+                result->ctr_gate_delta = result->ctr_gate_hits_after - result->ctr_gate_hits_before;
+            result->check_ctr_gate = result->ctr_gate_hits_before != UINT64_MAX &&
+                result->ctr_gate_hits_after == result->ctr_gate_hits_before + 1;
+            result->check_abi_preserved = dm_king_probe_canaries_preserved(&result->canaries);
+            result->check_function_executed = 1;
+        }
+        atomic_flag_clear(&invoking);
+        return;
+    }
+
     // Look up subsdk1 via accessor (avoids direct module_t access).
     int subsdk1_idx = dm_probe_subsdk1_index();
     if (subsdk1_idx < 0 || !dm_probe_module_loaded(subsdk1_idx) || dm_probe_module_base(subsdk1_idx) == NULL) {
@@ -328,10 +490,14 @@ void dm_king_probe_call_checked(KingProbeResult *result) {
 
 void dm_king_probe_finalize(KingProbeResult *result) {
     if (!result) return;
-    result->expected_return_value = KING_PROBE_EXPECTED_RETURN;
+    result->expected_return_value = dm_king_probe_rung(result) == 2 ?
+        SF_KING_CTR_EXPECTED : KING_PROBE_EXPECTED_RETURN;
 
     // Overall result: every individual check must pass.
-    int all_pass = result->diagnostic_enabled &&
+    int all_pass = dm_king_probe_rung(result) <= 2 &&
+                   (dm_king_probe_rung(result) != 2 ||
+                    (result->check_ctr_gate && result->check_abi_preserved)) &&
+                   result->diagnostic_enabled &&
                    result->preload_completed &&
                    result->check_index_active &&
                    result->check_module_loaded &&

@@ -5,6 +5,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <pthread.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -22,8 +23,21 @@ static int wrapped;
 static unsigned cases;
 static unsigned refresh_calls;
 static unsigned guest_calls;
+static unsigned refreshed_rung;
 static KingProbeResult initial;
 static KingProbeResult fresh_result;
+pthread_key_t g_keygate;
+const uint8_t dm_gate_stubs[16 * 1024] = {0};
+uint64_t dm_gate_top[1024];
+static unsigned gate_initializations;
+static void require(int condition, const char *message);
+void guest_gate_stack(int own_stack) {
+    require(own_stack == 0, "worker gate uses separate stack");
+    ++gate_initializations;
+    dm_gate_top[0] = 0x10000;
+    require(!pthread_setspecific(g_keygate, dm_gate_stubs), "install worker gate fixture");
+}
+
 
 static void require(int condition, const char *message) {
     if (!condition) {
@@ -38,13 +52,28 @@ void dm_king_probe_precall(int diagnostic_mode, KingProbeResult *probe) {
     *probe = fresh_result;
 }
 
+void dm_king_probe_precall_rung(int diagnostic_mode, int rung, KingProbeResult *probe) {
+    refreshed_rung = (unsigned)rung;
+    dm_king_probe_precall(diagnostic_mode, probe);
+    probe->rung = (uint32_t)rung;
+}
+
 void dm_king_probe_call_checked(KingProbeResult *probe) {
     require(probe->stage_a_persisted && probe->run_number, "guest requires durable run");
     require(!wrapped || (!calls[WRITE] && !calls[FLUSH] && !calls[SYNC]),
             "Continue performs no report append");
     ++guest_calls;
     probe->check_function_executed = 1;
-    probe->function_return_value = 1;
+    probe->function_return_value = dm_king_probe_rung(probe) == 2 ? 64 : 1;
+    if (dm_king_probe_rung(probe) == 2) {
+        probe->ctr_gate_hits_before = 4;
+        probe->ctr_gate_hits_after = 5;
+        probe->ctr_gate_delta = 1;
+        probe->check_ctr_gate = 1;
+        for (unsigned i = 0; i < KING_PROBE_CANARY_COUNT; ++i)
+            probe->canaries.before[i] = probe->canaries.after[i] = (uint64_t)(i + 1) << 4;
+        probe->check_abi_preserved = dm_king_probe_canaries_preserved(&probe->canaries);
+    }
 }
 
 static int failed(int operation) {
@@ -411,7 +440,58 @@ int main(int argc, char **argv) {
             "missing metadata explicit");
     require(!strcmp(metadata.device_model, "phone model"), "metadata cannot inject log lines");
     dm_king_probe_set_metadata(NULL, NULL, NULL, NULL, NULL, NULL);
+    ++cases;
+    require(!pthread_key_create(&g_keygate, NULL), "worker gate fixture key");
+    require(dm_king_probe_prepare_worker_gate() && gate_initializations == 1,
+            "uninitialized Continue worker allocates gate once");
+    require(dm_king_probe_prepare_worker_gate() && gate_initializations == 1,
+            "initialized Continue worker reuses gate stack");
+    require(!pthread_setspecific(g_keygate, dm_gate_stubs + 1), "invalid gate fixture");
+    require(!dm_king_probe_prepare_worker_gate() && gate_initializations == 1,
+            "invalid nonnull gate refused without reinitialization");
+    require(!pthread_setspecific(g_keygate, dm_gate_stubs), "restore gate fixture");
+    dm_gate_top[0] = 1;
+    require(!dm_king_probe_prepare_worker_gate(), "misaligned worker gate stack refused");
+    dm_gate_top[0] = 0x10000;
     check_pairing(argv[1]);
+    require(gate_initializations == 1, "Stage A never initializes worker gate");
+    ++cases;
+    seed(argv[1], "");
+    KingProbeResult ctr = initial;
+    ctr.rung = 2;
+    ctr.function_offset = 0xc60100;
+    ctr.expected_return_value = 64;
+    reset(0);
+    require(dm_king_probe_write_report(&ctr, argv[1], 0), "CTR Stage A persists");
+    KingProbeResult wrong_rung = ctr;
+    wrong_rung.rung = 1;
+    require(!dm_king_probe_validate_stage_a(&wrong_rung, argv[1]), "Stage A bound to rung");
+    require(!dm_king_probe_write_report(&wrong_rung, argv[1], 1), "Stage B cannot switch rung");
+    fresh_result = ctr;
+    reset(0);
+    require(dm_king_probe_execute(&ctr, argv[1]) && refreshed_rung == 2 && guest_calls == 1,
+            "CTR Continue refreshes selected rung");
+    require(ctr.function_return_value == 64 && ctr.check_ctr_gate && ctr.check_abi_preserved,
+            "CTR result retains gate and ABI evidence");
+    reset(0);
+    require(dm_king_probe_write_report(&ctr, argv[1], 1), "CTR Stage B pairs");
+    char *ctr_text = read_report(argv[1]);
+    require(occurrences(ctr_text, "Rung: 2\n") == 2 &&
+            occurrences(ctr_text, "Stage A (pre-call)") == 1 &&
+            strstr(ctr_text, "ABI SP: before=") && strstr(ctr_text, "ABI LR: before=") &&
+            strstr(ctr_text, "Exactly one CTR gate hit: PASS"), "CTR report records rung and canaries");
+    free(ctr_text);
+    for (unsigned i = 0; i < KING_PROBE_CANARY_COUNT; ++i) {
+        ++cases;
+        ctr.canaries.after[i] ^= 1;
+        require(!dm_king_probe_canaries_preserved(&ctr.canaries), "every ABI canary corruption refused");
+        ctr.canaries.after[i] ^= 1;
+    }
+    ++cases;
+    ctr = initial;
+    ctr.rung = 3;
+    require(!dm_king_probe_ready(&ctr) && !dm_king_probe_write_report(&ctr, argv[1], 0),
+            "unsupported rung fails closed");
     check_execution(argv[1]);
     check_faults(argv[1]);
     check_scan(argv[1]);

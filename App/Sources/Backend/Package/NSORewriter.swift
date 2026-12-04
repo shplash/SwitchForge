@@ -201,6 +201,10 @@ enum NSORewriter {
         var scan = try scanText(module.image, end: layout.textEnd, mod0: mod0..<mod0End) { word, offset in
             try stubs.rewrite(word, at: offset)
         }
+        if module.header.buildID == "0023a1b06130cd795f7bc4613772af0a", layout.textEnd >= 0x13bb74 {
+            let words = (0..<4).map { readU32(module.image, 0x13bb64 + $0 * 4) }
+            try stubs.appendKingCTRProbe(words: words, at: 0x13bb64)
+        }
         let paddedPatchSize = try roundUp(UInt64(stubs.bytes.count), pageAlignment)
         guard fileOffset + paddedPatchSize <= NSO.maxLoadedBytes else {
             throw Error.imageLargerThanPatchArea(fileOffset + paddedPatchSize)

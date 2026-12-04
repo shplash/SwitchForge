@@ -966,13 +966,16 @@ static void read_index_layout(module_t *m, const dm_source_module *s) {
 }
 
 static void register_index_gates(module_t *m, const dm_source_module *s) {
-    static const char *kinds[] = {"svc", "cntpct", "cntvct"};
+    static const char *kinds[] = {"svc", "cntpct", "cntvct", "ctr"};
     for (uint32_t i = 0; i < s->gate_count; i++) {
         SFGateRecord gate;
         const char *error = dm_module_source_gate(s, i, &gate);
         if (error) die("%s", error);
         uint64_t ret = (uint64_t)((int64_t)(uintptr_t)m->base + gate.ret_offset);
-        const uint32_t *insn = (const uint32_t *)(m->base + gate.orig_offset);
+        if (gate.kind == SF_GATE_CTR && (gate.argument != 9 || gate.orig_offset != 0x13bb64 ||
+            gate.ret_offset < s->patch_off + 64)) die("invalid King CTR probe gate descriptor");
+        int64_t site = gate.kind == SF_GATE_CTR ? gate.ret_offset - 60 : (int64_t)gate.orig_offset;
+        const uint32_t *insn = (const uint32_t *)(m->base + site);
         int64_t target = (int64_t)(*insn & 0x03ffffff);
         if (target & 0x02000000) target -= 0x04000000;
         if ((*insn >> 26) != 5 || (uint64_t)((uintptr_t)insn + (uint64_t)(target * 4)) != ret - 32)

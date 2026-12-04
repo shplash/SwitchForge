@@ -7,7 +7,7 @@ trap 'rm -rf "$work"' EXIT
 host=App/Sources/Host
 fixture=Scripts/king-probe-report-check
 compiler=${CC:-clang}
-flags=(-std=c11 -Wall -Wextra -Werror -fno-builtin -I "$host")
+flags=(-std=c11 -Wall -Wextra -Werror -fno-builtin -DSF_PROBE_GATE_FIXTURE -pthread -I "$host")
 
 "$compiler" "${flags[@]}" "$host/KingProbeReport.c" "$host/KingProbeExecution.c" "$fixture/main.c" -o "$work/native"
 "$work/native" "$work/report.txt" native

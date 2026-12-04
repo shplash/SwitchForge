@@ -2,6 +2,7 @@
 #define SWITCHFORGE_KING_PROBE_REPORT_H
 
 #include <stdint.h>
+#include "KingProbeCanary.h"
 
 /// Structured result of the King module execution probe.
 /// Every field is populated individually so the diagnostic report shows exactly
@@ -67,6 +68,14 @@ typedef struct {
     char architecture[32];
     uint64_t run_number;
     int stage_a_persisted;
+    uint32_t rung;
+    uint64_t function_offset;
+    uint64_t ctr_gate_hits_before;
+    uint64_t ctr_gate_hits_after;
+    uint64_t ctr_gate_delta;
+    int check_ctr_gate;
+    int check_abi_preserved;
+    KingProbeCanaries canaries;
 } KingProbeResult;
 
 /// The King probe function offset within subsdk1, as determined by prior
@@ -87,10 +96,19 @@ void dm_king_probe_set_metadata(KingProbeResult *result, const char *app_version
     const char *architecture);
 int dm_king_probe_write_report(KingProbeResult *result, const char *path, int stage);
 int dm_king_probe_validate_stage_a(const KingProbeResult *result, const char *path);
+void dm_king_probe_precall(int diagnostic_mode, KingProbeResult *result);
+void dm_king_probe_precall_rung(int diagnostic_mode, int rung, KingProbeResult *result);
+int dm_king_probe_prepare_worker_gate(void);
+void dm_king_probe_finalize(KingProbeResult *result);
 int dm_king_probe_execute(KingProbeResult *result, const char *report_path);
 
+static inline uint32_t dm_king_probe_rung(const KingProbeResult *result) {
+    return result && result->rung ? result->rung : 1;
+}
+
 static inline int dm_king_probe_ready(const KingProbeResult *result) {
-    return result && result->diagnostic_enabled && result->preload_completed &&
+    return result && dm_king_probe_rung(result) <= 2 &&
+        result->diagnostic_enabled && result->preload_completed &&
         result->check_index_active && result->check_module_loaded &&
         result->check_build_id && result->check_section_size &&
         result->check_memory_protections && result->check_instruction_bytes &&

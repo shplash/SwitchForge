@@ -219,8 +219,9 @@ enum HostRuntime {
 
     static var kingProbeSnapshot: KingProbeRuntimeState.Snapshot { runtimeState.snapshot }
 
-    static func beginKingProbe(game manifest: InstalledGameManifest, sessionID: UUID) async -> Bool {
-        guard runtimeState.beginProbe(id: sessionID) else { return false }
+    static func beginKingProbe(game manifest: InstalledGameManifest, sessionID: UUID,
+                               rung: KingProbeRung = .leaf) async -> Bool {
+        guard runtimeState.beginProbe(id: sessionID, rung: rung) else { return false }
         king_diagnostic_set_block(1)
         return await performWork {
             let documents = kingProbeURL.deletingLastPathComponent()
@@ -230,9 +231,9 @@ enum HostRuntime {
                 prepare: {
                     try Data().write(to: documents.appendingPathComponent("king-probe.enable"), options: .atomic)
                     guard manifest.modules.contains(where: {
-                        $0.name == "subsdk1" && $0.buildID.lowercased() == "ab62fe8edd07a6a293f885d54359e559"
+                        $0.name == rung.moduleName && $0.buildID.lowercased() == rung.buildID
                     }) else {
-                        throw ProbeFailure(reason: "This installed build does not contain the expected King subsdk1 build.")
+                        throw ProbeFailure(reason: "This installed build does not contain the expected King \(rung.moduleName) build for rung \(rung.rawValue).")
                     }
                     guard validate(game: manifest, includeGameData: false) else {
                         throw ProbeFailure(reason: indexMessage ?? "The embedded game code could not be verified.")
@@ -249,7 +250,7 @@ enum HostRuntime {
                 },
                 stageA: {
                     // Stage A: validate and persist before any guest call; then wait for Continue.
-                    dm_king_probe_precall(1, &result)
+                    dm_king_probe_precall_rung(1, rung.rawValue, &result)
                     let info = Bundle.main.infoDictionary ?? [:]
                     dm_king_probe_set_metadata(&result,
                         info["CFBundleShortVersionString"] as? String ?? "not provided by bundle",

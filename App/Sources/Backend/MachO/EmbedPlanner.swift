@@ -721,12 +721,19 @@ enum EmbedPlanner {
             case "svc": kind = 1
             case "cntpct": kind = 2
             case "cntvct": kind = 3
+            case "ctr": kind = 4
             default: throw Failure.invalidGate(name, String(line))
             }
             guard let argument = UInt32(parts[2]) else {
                 throw Failure.invalidGate(name, String(line))
             }
             let limit: UInt32 = kind == 1 ? 0xFFFF : 28
+            if kind == 4 {
+                guard name == "sdk", argument == 9, site == 0x13bb64,
+                      ret >= 0, UInt64(ret) >= patchOffset + 64 else {
+                    throw Failure.invalidGate(name, String(line))
+                }
+            }
             guard argument <= limit,
                   ret >= 0, ret % 4 == 0, site >= 0, site % 4 == 0,
                   UInt64(ret) >= patchOffset + 32,
