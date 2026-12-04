@@ -380,6 +380,10 @@ static void install_key_page(module_t *m) {
     for (unsigned i = 0; i < KEY_N; i++) page[m->key_idx[i]] = (uint64_t)key_value(i) * 8;
     for (int k = 0; k < KEY_N; k++) if (!page[m->key_idx[k]]) die("%s: key page entry %d is 0 (host key not created) -- the game would read TSD slot 0", m->name, k);
     if (mprotect(m->base + m->key_page_off, m->key_page_size, PROT_READ)) die("%s key page mprotect", m->name);
+#if TARGET_OS_IPHONE
+    if (vm_protect(mach_task_self(), (vm_address_t)(m->base + m->key_page_off), m->key_page_size, TRUE, VM_PROT_READ) != KERN_SUCCESS)
+        die("%s key page maximum protection", m->name);
+#endif
     if (m->fps_state_off) install_fps_state(m);
 }
 
@@ -781,10 +785,12 @@ static uint8_t *jit_slot(module_t *m, uint64_t size, uint64_t pre) {
 static void remap_at(module_t *m, vm_address_t to, const void *from, unsigned long size, boolean_t copy, vm_prot_t need) {
     vm_address_t a = to; vm_prot_t cur = 0, max = 0;
     kern_return_t kr = vm_remap(mach_task_self(), &a, size, 0, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE, mach_task_self(), (vm_address_t)from, copy, &cur, &max, VM_INHERIT_NONE);
-    if (kr != KERN_SUCCESS || a != to || (cur & need) != need)
-        die("%s vm_remap src=%p dst=%#lx actual=%#lx size=%#lx copy=%d kr=%d current=%#x max=%#x need=%#x missing=%#x",
+    if (kr != KERN_SUCCESS || a != to || cur != need || (max & need) != need)
+        die("%s vm_remap src=%p dst=%#lx actual=%#lx size=%#lx copy=%d kr=%d current=%#x max=%#x need=%#x missing=%#x unexpected=%#x",
             m->name, from, (unsigned long)to, (unsigned long)a, size, copy, kr,
-            cur, max, need, need & ~cur);
+            cur, max, need, need & ~cur, cur & ~need);
+    if (max != need && vm_protect(mach_task_self(), to, size, TRUE, need) != KERN_SUCCESS)
+        die("%s vm_remap maximum protection dst=%#lx size=%#lx max=%#x need=%#x", m->name, (unsigned long)to, size, max, need);
 }
 // The image the module sections are read from (front.h dm_set_game_image_header). getsectiondata takes any loaded image's header and applies its slide
 #include "front.h"
@@ -856,6 +862,8 @@ static void map_image(module_t *m, const char *dir) {
     vm_address_t base = 0; uint8_t *slot = jit_slot(m, m->size, pre);
     if (slot) base = (vm_address_t)slot - pre;   // inside the jit layout's reservation
     else if (vm_allocate(mach_task_self(), &base, pre + m->size, VM_FLAGS_ANYWHERE) != KERN_SUCCESS) die("%s failed to reserve %#llx bytes of address space", m->name, (unsigned long long)(pre + m->size));
+    if (vm_protect(mach_task_self(), base, pre + m->size, TRUE, VM_PROT_READ | VM_PROT_WRITE) != KERN_SUCCESS)
+        die("%s reservation maximum protection", m->name);
     base += pre;
     remap_at(m, base, x0, z0, FALSE, VM_PROT_READ | VM_PROT_EXECUTE);
     remap_at(m, base + z0, w, zw, TRUE, VM_PROT_READ | VM_PROT_WRITE);
@@ -888,6 +896,8 @@ static void map_index_image(module_t *m, const dm_source_module *s) {
     vm_address_t base = 0; uint8_t *slot = jit_slot(m, m->size, pre);
     if (slot) base = (vm_address_t)slot - pre;
     else if (vm_allocate(mach_task_self(), &base, pre + m->size, VM_FLAGS_ANYWHERE) != KERN_SUCCESS) die("%s failed to reserve %#llx bytes of address space", m->name, (unsigned long long)(pre + m->size));
+    if (vm_protect(mach_task_self(), base, pre + m->size, TRUE, VM_PROT_READ | VM_PROT_WRITE) != KERN_SUCCESS)
+        die("%s reservation maximum protection", m->name);
     base += pre;
     remap_at(m, base, x0, z0, FALSE, VM_PROT_READ | VM_PROT_EXECUTE);
     if (zw) memcpy((uint8_t *)base + z0, w, zw);

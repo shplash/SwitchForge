@@ -54,7 +54,7 @@ static void protection(const char *name, const void *at, vm_size_t length, vm_pr
                 name, (void *)start, (void *)end, (void *)(uintptr_t)base,
                 (void *)region_end, info.protection, info.max_protection);
         assert(info.protection == expected);
-        assert((info.max_protection & expected) == expected);
+        assert(info.max_protection == expected);
         assert((info.protection & (VM_PROT_WRITE | VM_PROT_EXECUTE)) != (VM_PROT_WRITE | VM_PROT_EXECUTE));
         cursor = region_end < end ? region_end : end;
     }
@@ -239,6 +239,12 @@ int main(int argc, char **argv) {
             source->pieces[1].bytes, source->pieces[1].bytes + 0x8000,
             m->base + 0x4000, m->base + 0xc000, m->base + 0x8000, m->base + 0x8008,
             (unsigned long long)relative);
+    const vm_prot_t rx = VM_PROT_READ | VM_PROT_EXECUTE, rw = VM_PROT_READ | VM_PROT_WRITE;
+    assert(vm_protect(mach_task_self(), (vm_address_t)m->base, 0x4000, FALSE, rx | VM_PROT_WRITE) == KERN_PROTECTION_FAILURE);
+    assert(vm_protect(mach_task_self(), (vm_address_t)(m->base + m->patch_off), 0x4000, FALSE, rx | VM_PROT_WRITE) == KERN_PROTECTION_FAILURE);
+    assert(vm_protect(mach_task_self(), (vm_address_t)(m->base + 0x8000), 0x4000, FALSE, rw | VM_PROT_EXECUTE) == KERN_PROTECTION_FAILURE);
+    assert(vm_protect(mach_task_self(), (vm_address_t)(m->base + m->key_page_off), 0x4000, FALSE, rw) == KERN_PROTECTION_FAILURE);
+    assert(vm_protect(mach_task_self(), (vm_address_t)(m->base + m->key_page_off), 0x4000, FALSE, rx) == KERN_PROTECTION_FAILURE);
     private_mapping("anonymous RW memcpy rtld/W", empty_m->base + 0x4000, 0x4000);
     private_mapping("anonymous RW memcpy main/W", m->base + 0x4000, 0x8000);
     rx_remap("rtld/text", empty_source->pieces[0].bytes, empty_m->base, empty_source->pieces[0].length);

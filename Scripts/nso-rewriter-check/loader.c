@@ -3,7 +3,7 @@
  * local to this harness; the iOS application and vendored sources are unchanged.
  * All module bytes are synthetic. Only host code is called. */
 #include <TargetConditionals.h>
-#if !TARGET_OS_OSX || !defined(__arm64__)
+#if (!TARGET_OS_OSX || !defined(__arm64__)) && !defined(SWITCHFORGE_MAPPING_COMPILE_CHECK)
 #error This fixture requires arm64 macOS
 #endif
 #include "../../Host/host/dm.h"
@@ -70,7 +70,11 @@ static void protection(uint64_t at, vm_prot_t expect) {
                         (vm_region_info_t)&info, &count, &object) == KERN_SUCCESS);
     if (MACH_PORT_VALID(object)) mach_port_deallocate(mach_task_self(), object);
     assert(base <= at && at - base < size);
-    assert(info.protection == expect);
+    assert(info.protection == expect && info.max_protection == expect);
+    const vm_prot_t extra[] = {VM_PROT_WRITE, VM_PROT_EXECUTE};
+    for (unsigned i = 0; i < sizeof extra / sizeof *extra; i++)
+        if (!(expect & extra[i]))
+            assert(vm_protect(mach_task_self(), (vm_address_t)at, 0x4000, FALSE, expect | extra[i]) == KERN_PROTECTION_FAILURE);
 }
 
 /* The real loader takes file paths. Materialize its inputs from this test

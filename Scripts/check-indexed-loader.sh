@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+python3 Scripts/indexed-loader-check/check-remap.py
 if [[ "$(uname -sm)" != 'Darwin arm64' ]]; then
   printf '%s\n' 'UNSUPPORTED: indexed-loader integration requires native arm64 Darwin, Xcode Swift tools and codesign' >&2
   exit 69
@@ -47,7 +48,7 @@ status=$?
 set -e
 cat "$work/runtime.log"
 if (( status != 0 )); then
-  if python3 -c 'import pathlib,sys; s=pathlib.Path(sys.argv[1]).read_text(); sys.exit(not ("permissions after vm_remap" in s or "vm_remap src=" in s or "failed to reserve" in s or "vm_remap" in s and "failed:" in s or "key page mprotect" in s))' "$work/runtime.log"; then
+  if python3 -c 'import pathlib,sys; s=pathlib.Path(sys.argv[1]).read_text(); sys.exit(not ("permissions after vm_remap" in s or "vm_remap src=" in s or "failed to reserve" in s or "vm_remap" in s and "failed:" in s or "key page mprotect" in s or "maximum protection" in s))' "$work/runtime.log"; then
     printf '%s\n' 'PLATFORM_MAPPING_FAILURE: real Darwin mapping/protection refused; validation was not bypassed' >&2
   else
     printf '%s\n' 'INTEGRATION_FAILURE: inspect runtime.log; no guest execution or validation bypass' >&2
