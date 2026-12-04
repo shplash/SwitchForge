@@ -39,6 +39,7 @@ const char * _Nullable sf_loaded_module_snapshot(SFLoadedModuleSnapshot * _Nonnu
                                                  uint32_t * _Nonnull count,
                                                  uint32_t * _Nonnull gates);
 #import "ModuleIndexV3.h"
+#import "ModuleGateTable.h"
 const char * _Nullable sf_module_index_v3_read(const uint8_t * _Nonnull section,
                                                size_t length,
                                                SFModuleIndexV3 * _Nonnull result);

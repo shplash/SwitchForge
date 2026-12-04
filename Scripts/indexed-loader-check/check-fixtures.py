@@ -63,8 +63,14 @@ def main():
                 assert word(patched, 0x100) == 0x528a34e0
                 continue
             assert 0x20000 < len(patched) <= 0x24000
-            assert gates == ['0x20020\tsvc\t64\t0x8', '0x20048\tcntpct\t20\t0xc', '0x20070\tcntvct\t18\t0x10']
-            assert {int(row.split('\t')[0], 0) for row in sites} == set(SITES + [8, 12, 16])
+            assert gates[:3] == ['0x20020\tsvc\t64\t0x8', '0x20048\tcntpct\t20\t0xc', '0x20070\tcntvct\t18\t0x10']
+            assert len(gates) == 4
+            spin = gates[3].split('\t')
+            assert spin[1:] == ['spin', '0', '0x580']
+            spin_sites = [row.split('\t') for row in sites if row.split('\t')[1] == 'S']
+            assert len(spin_sites) == 1 and spin_sites[0][0] == '0x580'
+            assert 0x584 in {int(value, 0) for value in spin_sites[0][2:]}
+            assert {int(row.split('\t')[0], 0) for row in sites} == set(SITES + [8, 12, 16, 0x580])
             for at in SITES + [8, 12, 16]:
                 instruction = word(patched, at)
                 assert instruction >> 26 == 5
@@ -74,7 +80,7 @@ def main():
                 assert 0x20000 <= at + displacement * 4 < len(patched)
             assert word(patched, 0x4008) == 0x4124 and word(patched, 0x400c) == 0xb124
             assert patched[0x8123] == 0x5a and not any(patched[0x8124:0xc000])
-    print('PASS: original NSO hashes, FDE ranges, native identities/geometry, 36 x18/TLS/CTR rewrites and three production gates; native execution requires signed ARM64 macOS CI')
+    print('PASS: original NSO hashes, FDE ranges, native identities/geometry, 36 x18/TLS/CTR rewrites and four production gates including SPIN; native execution requires signed ARM64 macOS CI')
 
 
 if __name__ == '__main__':

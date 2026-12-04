@@ -10,8 +10,9 @@ host=App/Sources/Host
 check=Scripts/module-layout-check
 common=("$index/ModuleIndex.c" "$index/ModuleLayout.c")
 swift=("$index/ModuleManifest.swift" "$macho/EmbedPlanner.swift" "$macho/MachO.swift" "$macho/MachOWriter.swift")
-swiftc "${swift[@]}" App/Tests/Fixtures/SyntheticMachO.swift \
-  "$check/main.swift" -o "$work/write-module-fixture"
+clang -std=c11 -Wall -Wextra -Werror -c "$index/ModuleGateTable.c" -o "$work/gates.o"
+swiftc -import-objc-header "$index/ModuleGateTable.h" "${swift[@]}" App/Tests/Fixtures/SyntheticMachO.swift \
+  "$check/main.swift" "$work/gates.o" -o "$work/write-module-fixture"
 
 case "${1:-}" in
   --portable)
@@ -29,7 +30,7 @@ XCTMain([testCase([
     ("testNamesMatchTheHostContractIncludingFullWidthSections", EmbedBoundsTests.testNamesMatchTheHostContractIncludingFullWidthSections),
 ])])
 SWIFT
-    swiftc -swift-version 5 "${swift[@]}" App/Tests/EmbedBoundsTests.swift "$work/main.swift" -o "$work/embed-tests"
+    swiftc -swift-version 5 -import-objc-header "$index/ModuleGateTable.h" "${swift[@]}" App/Tests/EmbedBoundsTests.swift "$work/main.swift" "$work/gates.o" -o "$work/embed-tests"
     "$work/embed-tests"
     ;;
   --darwin)

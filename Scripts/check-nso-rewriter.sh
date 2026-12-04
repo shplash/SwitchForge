@@ -14,9 +14,9 @@ cp "$nso/NSO.swift" "$nso/KingX18Safety.swift" "$nso/NSORewriter.swift" "$nso/Nx
   App/Tests/NSORewriterTests.swift App/Tests/X18ProducerTests.swift "$check/Support.swift" "$tests/"
 cp App/Sources/Backend/MachO/{EmbedPlanner,MachO,MachOWriter}.swift App/Sources/Backend/Modules/ModuleManifest.swift "$tests/"
 mkdir -p "$work/CProducer/include"
-cp Producer/include/sf_x18.h App/Sources/Backend/Modules/ModuleIndexV3.h "$work/CProducer/include/"
-cp App/Sources/Backend/Modules/ModuleIndexV3.c "$work/CProducer/"
-printf '%s\n' '#include "sf_x18.h"' '#include "ModuleIndexV3.h"' > "$work/CProducer/include/SFX18Producer.h"
+cp Producer/include/sf_x18.h App/Sources/Backend/Modules/ModuleIndexV3.h App/Sources/Backend/Modules/ModuleGateTable.h "$work/CProducer/include/"
+cp App/Sources/Backend/Modules/ModuleIndexV3.c App/Sources/Backend/Modules/ModuleGateTable.c "$work/CProducer/"
+printf '%s\n' '#include "sf_x18.h"' '#include "ModuleIndexV3.h"' '#include "ModuleGateTable.h"' > "$work/CProducer/include/SFX18Producer.h"
 cp "$check/main.swift" "$tests/LoaderSidecarTests.swift"
 cat > "$work/Package.swift" <<SWIFT
 // swift-tools-version: 5.9

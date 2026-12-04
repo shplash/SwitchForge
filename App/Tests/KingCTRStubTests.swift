@@ -37,8 +37,23 @@ final class KingCTRStubTests: XCTestCase {
         for offset in stride(from: 0, to: textEnd, by: 4) {
             NSORewriter.writeU32(&image, offset, 0xD503_201F)
         }
+        NSORewriter.writeU32(&image, 0, 0x1400_0040)
         NSORewriter.writeU32(&image, 4, UInt32(span))
         NSORewriter.writeU32(&image, span, 0x3044_4F4D)
+        for (index, value) in [0x100, 2 * span, 2 * span, 0x800, 0x814].enumerated() {
+            NSORewriter.writeU32(&image, span + 4 + index * 4, UInt32(value))
+        }
+        image.replaceSubrange((span + 0x800)..<(span + 0x804), with: [1, 0x1B, 3, 0x3B])
+        NSORewriter.writeU32(&image, span + 0x804, 0x1FC)
+        NSORewriter.writeU32(&image, span + 0x808, 1)
+        NSORewriter.writeU32(&image, span + 0x80C, UInt32(truncatingIfNeeded: 0x13BB64 - span - 0x800))
+        NSORewriter.writeU32(&image, span + 0x810, 0x240)
+        NSORewriter.writeU32(&image, span + 0xA00, 16)
+        image.replaceSubrange((span + 0xA08)..<(span + 0xA11), with: [1, 0x7A, 0x52, 0, 4, 0x78, 0x1E, 1, 0x1B])
+        NSORewriter.writeU32(&image, span + 0xA40, 16)
+        NSORewriter.writeU32(&image, span + 0xA44, 0x44)
+        NSORewriter.writeU32(&image, span + 0xA48, UInt32(truncatingIfNeeded: 0x13BB64 - span - 0xA48))
+        NSORewriter.writeU32(&image, span + 0xA4C, 16)
         for (index, instruction) in prefix.enumerated() {
             NSORewriter.writeU32(&image, 0x13bb64 + index * 4, instruction)
         }

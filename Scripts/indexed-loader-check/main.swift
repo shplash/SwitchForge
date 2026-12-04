@@ -25,7 +25,7 @@ require(
 require(MachO.readU32(original, 0x4008) == 0x4124 && original[0x8123] == 0x5a && original[0x8124..<0xc000].allSatisfy { $0 == 0 }, "initialized content or page padding changed")
 let plan = try EmbedPlanner.read(folder: folder, modules: ["rtld", "main"])
 let embedded = try EmbedPlanner.embed(for: plan)
-require(embedded.version == 3 && embedded.gateCount == 3, "real rewrite did not produce indexed gates")
+require(embedded.version == 3 && embedded.gateCount == 4, "real rewrite did not produce indexed gates")
 require(embedded.manifest.modules.count == 2, "expected empty-patch rtld followed by gated main")
 let emptyModule = embedded.manifest.modules[0]
 let module = embedded.manifest.modules[1]
@@ -34,7 +34,7 @@ require(emptyModule.buildID == String(repeating: "22", count: 16), "unexpected e
 require(module.name == "main" && module.patchOffset == 0x20000 && module.imageSize == 0x24000, "unexpected gated module geometry")
 require(module.buildID == String(repeating: "11", count: 16), "unexpected gated module build ID")
 require(embedded.payload.count + embedded.trimmedTail == 0x1c000, "indexed payload is not sparse")
-require(embedded.gates.count == 160, "unexpected gate table size")
+require(embedded.gates.count == 192, "unexpected gate table size")
 let offsets = [0x4000, 0x8000, 0xc000, 0xc000, 0x10000, 0x18000]
 let lengths = [0x4000, 0x4000, 0, 0x4000, 0x8000, 0x4000]
 let guestOffsets = [0, 0x4000, 0x8000, 0, 0x4000, 0x20000]
@@ -47,7 +47,7 @@ func verifyPieces(_ code: [UInt8]) {
     require(MachO.readU32(code, 64 + 36) == 3 && MachO.readU32(code, 64 + 44) == 0, "empty module must carry three pieces and zero gates")
     require(MachO.readU64(code, 64 + 56) == 0x20000 && MachO.readU64(code, 64 + 64) == 0x20000, "empty patch must preserve PATCH_OFF and image size")
     require(MachO.readU64(code, 64 + 72) == 0x8000 && MachO.readU64(code, 64 + 96) == 0x10000 && MachO.readU64(code, 64 + 104) == 0x2540 && MachO.readU64(code, 64 + 112) == 0x3000 && MachO.readU64(code, 64 + 120) == 0x5000, "rounded stored length or true TEXT/RO/DATA offsets changed")
-    require(MachO.readU32(code, 64 + 144 + 32) == 3 && MachO.readU32(code, 64 + 144 + 40) == 0 && MachO.readU32(code, 64 + 144 + 44) == 3, "following module gate references changed")
+    require(MachO.readU32(code, 64 + 144 + 32) == 3 && MachO.readU32(code, 64 + 144 + 40) == 0 && MachO.readU32(code, 64 + 144 + 44) == 4, "following module gate references changed")
     for i in 0..<6 {
         let record = 64 + 2 * 144 + i * 40
         require(MachO.readU32(code, record) == UInt32(i % 3 + 1), "piece kind differs from module layout")
@@ -67,7 +67,7 @@ func verifyPieces(_ code: [UInt8]) {
     let nativeSites = [0x14, 0x100, 0x120, 0x140, 0x144, 0x148, 0x180, 0x184, 0x188,
                        0x1c0, 0x1c4, 0x200, 0x204, 0x240, 0x248, 0x24c, 0x280, 0x284,
                        0x288, 0x304, 0x308, 0x340, 0x344, 0x3c0, 0x3c4, 0x400, 0x404,
-                       0x440, 0x444, 0x480, 0x484, 0x4c0, 0x4c4, 0x4c8, 0x500, 0x504]
+                       0x440, 0x444, 0x480, 0x484, 0x4c0, 0x4c4, 0x4c8, 0x500, 0x504, 0x584]
     for site in nativeSites {
         let instruction = MachO.readU32(code, offsets[3] + site)
         require(instruction >> 26 == 5, "native x18/TLS/CTR site was not rewritten")
@@ -118,4 +118,4 @@ if writing {
 } else {
     require(image.codeSignature != nil, "signed executable has no LC_CODE_SIGNATURE")
 }
-print("Verified real rewrite bytes at encoded offsets, three branches/stubs and both MachOWriter sections")
+print("Verified real rewrite bytes at encoded offsets, three counter/service stubs, the SPIN backedge and both MachOWriter sections")

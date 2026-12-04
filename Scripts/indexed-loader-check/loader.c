@@ -154,12 +154,12 @@ int main(int argc, char **argv) {
     unsigned long code_size = 0, meta_size = 0;
     const uint8_t *code = getsectiondata(&_mh_execute_header, "__TEXT", "__dmcode", &code_size);
     const uint8_t *meta = getsectiondata(&_mh_execute_header, "__TEXT", "__dmmeta", &meta_size);
-    assert(code && meta && code_size >= 0x1c000 && meta_size >= 160);
+    assert(code && meta && code_size >= 0x1c000 && meta_size >= 192);
     assert(!((uintptr_t)code & 0x3fff) && !((uintptr_t)meta & 0x3fff));
     assert(!memcmp(code, "DMMODIDX", 8) && code[8] == 3);
     SFModuleIndexV3 decoded;
     assert(!sf_module_index_v3_read(code, code_size, &decoded));
-    assert(decoded.count == 2 && decoded.piece_count == 6 && decoded.gate_count == 3);
+    assert(decoded.count == 2 && decoded.piece_count == 6 && decoded.gate_count == 4);
     const SFModuleV3 *empty_layout = &decoded.modules[0], *main_layout = &decoded.modules[1];
     assert(!strcmp(empty_layout->name, "rtld") && empty_layout->patch_delta == 0x20000 &&
            empty_layout->image_size == 0x20000 && empty_layout->file_image_len == 0x8000 &&
@@ -183,7 +183,7 @@ int main(int argc, char **argv) {
     assert(offsets[2] == offsets[3] && lengths[2] == 0);
     assert(decoded.modules[0].first_piece == 0 && decoded.modules[0].piece_count == 3 &&
            !decoded.modules[0].gate_count && decoded.modules[1].first_piece == 3 &&
-           decoded.modules[1].first_gate == 0 && decoded.modules[1].gate_count == 3);
+           decoded.modules[1].first_gate == 0 && decoded.modules[1].gate_count == 4);
     unsigned char code_hash[CC_SHA256_DIGEST_LENGTH], meta_hash[CC_SHA256_DIGEST_LENGTH], after[CC_SHA256_DIGEST_LENGTH];
     assert(CC_SHA256(code, (CC_LONG)code_size, code_hash));
     assert(CC_SHA256(meta, (CC_LONG)meta_size, meta_hash));
@@ -192,7 +192,7 @@ int main(int argc, char **argv) {
     load_modules(argv[1], NULL, 0);
     assert(g_index_loaded == 1 && dm_module_source_active() && dm_module_source_count() == 2);
     assert(g_nmod == 2 && g_nloaded == 2 && g_mod_capacity == 2 && seal_calls == 1);
-    assert(g_ngate == 3 && g_nstub == 0 && g_nforce == 0 && !g_hle_mask);
+    assert(g_ngate == 4 && g_nstub == 0 && g_nforce == 0 && !g_hle_mask);
     module_t *empty_m = &g_mod[0], *m = &g_mod[1];
     const dm_source_module *empty_source = dm_module_source_module(0);
     const dm_source_module *source = dm_module_source_module(1);
@@ -288,6 +288,19 @@ int main(int argc, char **argv) {
         assert(g_gate[slot].ret == ret && g_gate[slot].kind == kinds[i]);
         assert(g_gate[slot].arg == arguments[i] && g_gate[slot].orig == row.orig_offset);
     }
+    SFGateRecord spin;
+    assert(!dm_module_source_gate(source, 3, &spin));
+    assert(spin.kind == SF_GATE_SPIN && !spin.argument && spin.orig_offset == 0x580);
+    assert(!sf_gate_copied_validate(&spin, m->base, (size_t)m->text_end,
+                                    m->base + m->patch_off, (size_t)source->pieces[2].length,
+                                    m->patch_off, m->key_page_off, m->key_idx[KEY_KGATE]));
+    uint64_t spin_ret = (uintptr_t)m->base + spin.ret_offset;
+    unsigned spin_slot = gate_h(spin_ret);
+    while (g_gate[spin_slot].ret && g_gate[spin_slot].ret != spin_ret)
+        spin_slot = (spin_slot + 1) & ((1u << GATE_BITS) - 1);
+    assert(g_gate[spin_slot].ret == spin_ret && g_gate[spin_slot].kind == G_SPIN &&
+           !g_gate[spin_slot].arg && g_gate[spin_slot].orig == 0x580);
+    fprintf(stderr, "signed producer SPIN descriptor validated and registered; fixture backoff callback uses deterministic per-thread poll release\n");
     execute_x18(m);
     assert(CC_SHA256(code, (CC_LONG)code_size, after) && !memcmp(after, code_hash, sizeof after));
     assert(CC_SHA256(meta, (CC_LONG)meta_size, after) && !memcmp(after, meta_hash, sizeof after));
@@ -301,6 +314,6 @@ int main(int argc, char **argv) {
     free(g_force_hits);
     free(g_fidx);
     dm_module_source_close();
-    printf("PASS: signed v3 load_modules executed ARM64 leaf return=%#x and actual producer-generated x18/w18, memory/writeback, branch/call, TLS/TLR/CTR and x18 counter paths on two pthreads with GP/SIMD/flags/SP/LR/stack/host-x18 canaries; mapped gates, keys, sparse BSS and indexed RELATIVE relocation; no King guest code executed\n", actual_return);
+    printf("PASS: signed v3 load_modules executed ARM64 leaf return=%#x and actual producer-generated x18/w18, memory/writeback, branch/call, TLS/TLR/CTR, x18 counter and SPIN paths on two pthreads with GP/SIMD/flags/SP/LR/stack/host-x18 canaries; mapped gates, keys, sparse BSS and indexed RELATIVE relocation; no King guest code executed\n", actual_return);
     return 0;
 }

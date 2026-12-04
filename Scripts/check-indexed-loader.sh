@@ -33,9 +33,11 @@ xcrun --sdk macosx swiftc -target arm64-apple-macosx13.0 -parse-as-library \
   "$check/StagingSupport.swift" "$check/Stage.swift" -o "$work/stage-rewrite"
 python3 "$check/fixtures.py" "$work"
 "$work/stage-rewrite" "$work" > "$work/stage.log" 2>&1 || { cat "$work/stage.log"; exit 1; }
+xcrun --sdk macosx clang -mmacosx-version-min=13.0 -std=c11 \
+  -c "$index/ModuleGateTable.c" -o "$work/gates.o"
 xcrun --sdk macosx swiftc -target arm64-apple-macosx13.0 -import-objc-header "$index/ModuleIndex.h" \
   "$index/ModuleManifest.swift" "$macho/EmbedPlanner.swift" "$macho/MachO.swift" \
-  "$macho/MachOWriter.swift" "$check/main.swift" -o "$work/producer"
+  "$macho/MachOWriter.swift" "$check/main.swift" "$work/gates.o" -o "$work/producer"
 python3 Host/games/game.py header 0100CD801CE5E000 "$work/game_profile.h"
 xcrun --sdk macosx clang -mmacosx-version-min=13.0 -std=gnu11 -O2 -Wl,-dead_strip -I "$work" \
   "$check/loader.c" "$check/X18Canary.S" Host/host/entry.S \

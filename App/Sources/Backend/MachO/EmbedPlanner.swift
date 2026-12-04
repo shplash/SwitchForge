@@ -256,7 +256,7 @@ enum EmbedPlanner {
             guard let gates else { throw Failure.missingGates(name) }
             layout = try sourceLayout(fields, gates: gates, name: name, textPieceEnd: textPieceEnd,
                                       patchOffset: patchOffset, patchLength: UInt64(pieces[2].bytes.count),
-                                      guest: guest)
+                                      text: pieces[0].bytes, patch: pieces[2].bytes, guest: guest)
         } else {
             layout = nil
         }
@@ -348,6 +348,9 @@ enum EmbedPlanner {
             Piece(segment: "__DM\(name)W", section: "__img", bytes: Array(patched[Int(textLength)..<Int(fileLength)]), executable: false),
             Piece(segment: "__TEXT", section: "__dm\(name)x1", bytes: patch, executable: true)
         ]
+        try validateCopiedGates(records, name: name, text: pieces[0].bytes, textEnd: textEnd,
+                                patch: pieces[2].bytes, patchOffset: delta, keyPage: keyPage,
+                                gateKeyIndex: indices[3])
         let layout = SourceLayout(patchDelta: delta, imageSize: imageSize, fileImageLength: fileLength,
                                   keyPageOffset: keyPage, readOnlyOffset: readOnly, dataOffset: data,
                                   keyIndices: indices, gates: records)
@@ -550,6 +553,8 @@ enum EmbedPlanner {
         for module in plan.modules {
             guard let layout = module.layout, names.insert(module.name).inserted,
                   validIndexedName(module.name), module.pieces.count == 3,
+                  layout.keyIndices.count == 4,
+                  module.textEnd <= UInt64(module.pieces[0].bytes.count),
                   module.pieces.map(\.section) == ["__dm\(module.name)x0", "__img", "__dm\(module.name)x1"],
                   module.pieces.map(\.executable) == [true, false, true],
                   layout.patchDelta != 0, layout.patchDelta != Int64.min,
@@ -580,6 +585,12 @@ enum EmbedPlanner {
                   initializedLength % 4 == 0 else {
                 throw Failure.invalidEmbedding(module.name)
             }
+            try validateCopiedGates(
+                layout.gates, name: module.name,
+                text: module.pieces[0].bytes, textEnd: module.textEnd,
+                patch: module.pieces[2].bytes, patchOffset: layout.patchDelta,
+                keyPage: layout.keyPageOffset, gateKeyIndex: layout.keyIndices[3]
+            )
             let firstGate = gates.count
             let textOffset = offset + (front ? patchLength : 0)
             let pieces = [
@@ -743,7 +754,8 @@ enum EmbedPlanner {
     /// A module without them is a legacy rewrite and keeps the v1/v2 manifest.
     private static func sourceLayout(
         _ fields: [String: String], gates: String, name: String,
-        textPieceEnd: UInt64, patchOffset: UInt64, patchLength: UInt64, guest: GuestExtent?
+        textPieceEnd: UInt64, patchOffset: UInt64, patchLength: UInt64,
+        text: [UInt8], patch: [UInt8], guest: GuestExtent?
     ) throws -> SourceLayout {
         guard patchOffset > 0, patchOffset <= UInt64(Int64.max) else {
             throw Failure.frontPatchNotIndexed(name, Int64(bitPattern: patchOffset))
@@ -803,6 +815,9 @@ enum EmbedPlanner {
                     "must be a whole number of four-byte words")
         let records = try parseGates(gates, name: name, patchOffset: patchOffset,
                                      patchLength: patchLength, textEnd: textEnd)
+        try validateCopiedGates(records, name: name, text: text, textEnd: textEnd,
+                                patch: patch, patchOffset: Int64(patchOffset), keyPage: keyPage,
+                                gateKeyIndex: indices[3])
         return SourceLayout(patchDelta: Int64(patchOffset),
                             imageSize: imageSize,
                             fileImageLength: fileImageLength,
@@ -811,6 +826,34 @@ enum EmbedPlanner {
                             dataOffset: data,
                             keyIndices: indices,
                             gates: records)
+    }
+
+    private static func validateCopiedGates(
+        _ gates: [Gate], name: String, text: [UInt8], textEnd: UInt64,
+        patch: [UInt8], patchOffset: Int64, keyPage: UInt64, gateKeyIndex: UInt32
+    ) throws {
+        guard textEnd <= UInt64(text.count), gateKeyIndex < 0x800 else {
+            throw Failure.invalidEmbedding(name)
+        }
+        for gate in gates where gate.kind == 5 || gate.kind == 6 {
+            var record = SFGateRecord()
+            record.ret_offset = gate.retOffset
+            record.orig_offset = gate.origOffset
+            record.kind = gate.kind
+            record.argument = gate.argument
+            record.reserved = 0
+            let error = text.withUnsafeBufferPointer { source in
+                patch.withUnsafeBufferPointer { output in
+                    sf_gate_copied_validate(
+                        &record, source.baseAddress, Int(textEnd), output.baseAddress,
+                        output.count, patchOffset, keyPage, gateKeyIndex
+                    )
+                }
+            }
+            if let error {
+                throw Failure.invalidGate(name, String(cString: error))
+            }
+        }
     }
 
     static func signedNumber(_ text: Substring) -> Int64? {
@@ -860,10 +903,8 @@ enum EmbedPlanner {
             case "cntpct": kind = 2
             case "cntvct": kind = 3
             case "ctr": kind = 4
-            case "obs":
-                throw Failure.unsupportedProducerLayout(name, "gate kind obs")
-            case "spin":
-                throw Failure.unsupportedProducerLayout(name, "SPIN gates require bounded copied-loop validation")
+            case "obs": kind = 5
+            case "spin": kind = 6
             default: throw Failure.invalidGate(name, String(line))
             }
             guard let argument = UInt32(parts[2]) else {
@@ -876,7 +917,7 @@ enum EmbedPlanner {
                     throw Failure.invalidGate(name, String(line))
                 }
             }
-            guard argument <= limit, patchLength >= 40,
+            guard (kind == 5 || kind == 6 || argument <= limit), patchLength >= 40,
                   ret != 0, ret % 4 == 0, site > 0, site % 4 == 0,
                   ret >= firstReturn, ret <= patchEnd - 8,
                   UInt64(site) < textEnd,

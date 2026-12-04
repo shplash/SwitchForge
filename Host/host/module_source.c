@@ -106,12 +106,16 @@ const char *dm_module_source_open(const uint8_t *index, size_t index_length,
         for (uint32_t g = 0; g < m->gate_count; g++) {
             SFGateRecord gate;
             sf_gate_record_decode(gates, m->first_gate + g, &gate);
-            if (gate.kind == SF_GATE_SPIN)
-                return "A SPIN gate requires copied-loop validation not supported by this signed module source.";
             if (gate.orig_offset >= m->text_end)
                 return "A gate's original offset lies outside the module text.";
             if (gate.ret_offset < patch_low + 32 || gate.ret_offset > patch_high - 8)
                 return "A gate's return point lies outside the module's patch area.";
+            if (gate.kind == SF_GATE_SPIN || gate.kind == SF_GATE_OBS) {
+                error = sf_gate_copied_validate(&gate, s->pieces[0].bytes, (size_t)m->text_end,
+                                                s->pieces[2].bytes, (size_t)s->pieces[2].length,
+                                                m->patch_delta, m->key_page_off, m->key_indices[3]);
+                if (error) return error;
+            }
         }
     }
 

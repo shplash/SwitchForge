@@ -3,6 +3,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include "ModuleGateTable.h"
 
 #define SF_MODULE_INDEX_CAPACITY 21
 

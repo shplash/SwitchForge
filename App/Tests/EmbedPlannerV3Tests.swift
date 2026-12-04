@@ -59,6 +59,57 @@ final class EmbedPlannerV3Tests: XCTestCase {
         for i in 0..<4 { bytes[at + i] = UInt8(truncatingIfNeeded: value >> (i * 8)) }
     }
 
+    private static func branch(from: Int64, to: Int64) -> UInt32 {
+        0x1400_0000 | (UInt32(truncatingIfNeeded: (to - from) / 4) & 0x03ff_ffff)
+    }
+
+    private static func copiedGateImage(
+        front: Bool = false, kind: UInt32, argument: UInt32 = 0, keyIndex: UInt32 = 15
+    ) -> [UInt8] {
+        var bytes = front ? frontPatched() : patched()
+        let filePatch = front ? 0xc000 : Int(patchOffset)
+        let delta: Int64 = front ? -0x2000000 : Int64(patchOffset)
+        let keyPage: UInt64 = front ? 0x1200c000 : 0x8000
+        let original: Int64 = 0x100
+        let ret = delta + 0x60
+        let stub = filePatch + 0x40
+        let pc = ret - 24
+        let pagePC = pc - ((pc % 0x1000 + 0x1000) % 0x1000)
+        let pages = (Int64(keyPage) - pagePC) / 0x1000
+        let immediate = UInt32(truncatingIfNeeded: pages) & 0x1f_ffff
+        let stubWords: [UInt32] = [
+            0xa9bf_7bfd, 0xd53b_d07e,
+            0x9000_001d | ((immediate & 3) << 29) | ((immediate >> 2) << 5),
+            0xf940_03bd | (keyIndex << 10), 0x8b1d_03de,
+            0xf940_03de, 0xf940_03fd, 0xd63f_03c0, 0xa8c1_7bfd
+        ]
+        for (i, word) in stubWords.enumerated() { store32(&bytes, stub + i * 4, word) }
+        if kind == 6 {
+            store32(&bytes, Int(original), 0xb940_0008)
+            store32(&bytes, Int(original) + 4, branch(from: original + 4, to: delta + 0x68))
+            store32(&bytes, filePatch, 0xb940_0008)
+            store32(&bytes, filePatch + 4, 0x3400_0008 | (0x3c / 4 << 5))
+            store32(&bytes, filePatch + 8, branch(from: delta + 8, to: delta + 0x70))
+            store32(&bytes, filePatch + 0x64, branch(from: delta + 0x64, to: delta))
+            store32(&bytes, filePatch + 0x68, 0x3400_0008 | (UInt32(truncatingIfNeeded: -0x68 / 4) & 0x7ffff) << 5)
+            store32(&bytes, filePatch + 0x6c, branch(from: delta + 0x6c, to: original + 8))
+            store32(&bytes, filePatch + 0x70, branch(from: delta + 0x70, to: original + 8))
+        } else {
+            store32(&bytes, Int(original), branch(from: original, to: delta + 0x40))
+            store32(&bytes, filePatch + 0x64, (argument & 0xff) == 23 ? 0xf900_0295 :
+                    (argument & 0xff) == 25 ? 0x2a1f_03e3 : 0xa9bc_7bfd)
+            store32(&bytes, filePatch + 0x68, branch(from: ret + 8, to: original + 4))
+        }
+        return bytes
+    }
+
+    private static func gateRow(front: Bool = false, kind: String, argument: UInt32 = 0) -> String {
+        let delta: Int64 = front ? -0x2000000 : Int64(patchOffset)
+        let ret = delta + 0x60
+        let returnText = ret < 0 ? "-0x\(String(-ret, radix: 16))" : "0x\(String(ret, radix: 16))"
+        return "\(returnText)\t\(kind)\t\(argument)\t0x100\n"
+    }
+
     private func u32(_ bytes: [UInt8], _ at: Int) -> UInt32 {
         UInt32(bytes[at]) | UInt32(bytes[at + 1]) << 8 | UInt32(bytes[at + 2]) << 16 | UInt32(bytes[at + 3]) << 24
     }
@@ -508,14 +559,83 @@ final class EmbedPlannerV3Tests: XCTestCase {
                 }
             }
         }
-        for kind in ["obs", "spin"] {
-            XCTAssertThrowsError(try EmbedPlanner.plan(fixups: Self.frontFixups(), patched: Self.frontPatched(),
-                                                       name: "main", gates: "-0x1ffffe0\t\(kind)\t1\t0x100\n")) { error in
-                guard case .unsupportedProducerLayout("main", _)? = error as? EmbedPlanner.Failure else {
-                    return XCTFail("Expected explicit unsupported-gate refusal, got \(error)")
+        for (kind, argument) in [("obs", UInt32(21)), ("obs", 22 | (1 << 8)),
+                                 ("obs", 23 | (18 << 8)), ("spin", 1)] {
+            let row = Self.gateRow(front: true, kind: kind, argument: argument)
+            let bytes = Self.copiedGateImage(front: true, kind: kind == "spin" ? 6 : 5,
+                                             argument: argument)
+            XCTAssertThrowsError(try EmbedPlanner.plan(fixups: Self.frontFixups(), patched: bytes,
+                                                       name: "main", gates: row)) { error in
+                guard case .invalidGate("main", _)? = error as? EmbedPlanner.Failure else {
+                    return XCTFail("Expected copied gate validation refusal, got \(error)")
                 }
             }
         }
+    }
+
+    func testCopiedSPINAndSupportedObservationGatesAreValidatedAndSigned() throws {
+        let cases: [(Bool, String, UInt32)] = [
+            (false, "spin", 0), (true, "spin", 0),
+            (false, "obs", 22), (false, "obs", 24), (false, "obs", 25),
+            (true, "obs", 23 | (21 << 8))
+        ]
+        for (front, kind, argument) in cases {
+            let bytes = Self.copiedGateImage(front: front, kind: kind == "spin" ? 6 : 5,
+                                             argument: argument)
+            let fixups = front ? Self.frontFixups() : Self.fixups()
+            let plan = try EmbedPlanner.plan(fixups: fixups, patched: bytes, name: "main",
+                                             gates: Self.gateRow(front: front, kind: kind, argument: argument))
+            let embedded = try EmbedPlanner.embed(for: .init(modules: [plan]))
+            XCTAssertEqual(embedded.version, 3)
+            XCTAssertEqual(embedded.gateCount, 1)
+            XCTAssertEqual(u32(embedded.gates, 80), kind == "spin" ? 6 : 5)
+            XCTAssertEqual(u32(embedded.gates, 84), argument)
+        }
+    }
+
+    func testCopiedGateMalformedStubContinuationAndKeyIndexAreRefused() {
+        let spinRow = Self.gateRow(kind: "spin")
+        let valid = Self.copiedGateImage(kind: 6)
+        var badStub = valid
+        Self.store32(&badStub, Int(Self.patchOffset) + 0x40 + 12, 0xf940_03bd | (14 << 10))
+        var badKeyPage = valid
+        let keyInstruction = Int(Self.patchOffset) + 0x40 + 8
+        Self.store32(&badKeyPage, keyInstruction, u32(badKeyPage, keyInstruction) ^ 0x20)
+        var badContinuation = valid
+        Self.store32(&badContinuation, Int(Self.patchOffset) + 0x64,
+                     Self.branch(from: Int64(Self.patchOffset) + 0x64, to: Int64(Self.patchOffset) + 0x100))
+        for bytes in [badStub, badKeyPage, badContinuation] {
+            XCTAssertThrowsError(try EmbedPlanner.plan(fixups: Self.fixups(), patched: bytes,
+                                                       name: "main", gates: spinRow))
+        }
+        let wrongKeyIndex = Self.fixups().replacingOccurrences(of: "KEY_KGATE_IDX\t15",
+                                                                with: "KEY_KGATE_IDX\t14")
+        XCTAssertThrowsError(try EmbedPlanner.plan(fixups: wrongKeyIndex, patched: valid,
+                                                   name: "main", gates: spinRow))
+        let badObservation = Self.copiedGateImage(kind: 5, argument: 22)
+        var badObsContinuation = badObservation
+        Self.store32(&badObsContinuation, Int(Self.patchOffset) + 0x68,
+                     Self.branch(from: Int64(Self.patchOffset) + 0x68, to: 0x108))
+        XCTAssertThrowsError(try EmbedPlanner.plan(fixups: Self.fixups(), patched: badObsContinuation,
+                                                   name: "main", gates: Self.gateRow(kind: "obs", argument: 22)))
+    }
+
+    func testEmbeddingRevalidatesMutableCopiedGateBytesAndKeyIndex() throws {
+        let bytes = Self.copiedGateImage(kind: 6)
+        let parsed = try EmbedPlanner.plan(fixups: Self.fixups(), patched: bytes, name: "main",
+                                           gates: Self.gateRow(kind: "spin"))
+        var corruptBytes = parsed
+        corruptBytes.pieces[2].bytes[0x40 + 12] ^= 0x04
+        XCTAssertThrowsError(try EmbedPlanner.embed(for: .init(modules: [corruptBytes])))
+        var corruptKey = parsed
+        corruptKey.layout?.keyIndices[3] = 14
+        XCTAssertThrowsError(try EmbedPlanner.embed(for: .init(modules: [corruptKey])))
+        var shortText = parsed
+        shortText.textEnd = UInt64(Int.max)
+        XCTAssertThrowsError(try EmbedPlanner.embed(for: .init(modules: [shortText])))
+        var shortKeys = parsed
+        shortKeys.layout?.keyIndices.removeLast()
+        XCTAssertThrowsError(try EmbedPlanner.embed(for: .init(modules: [shortKeys])))
     }
 
     func testMalformedFrontGeometryAndMissingSidecarAreRefused() {

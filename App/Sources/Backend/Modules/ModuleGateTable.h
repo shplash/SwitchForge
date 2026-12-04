@@ -23,5 +23,10 @@ const char *sf_gate_table_read(const uint8_t *section, size_t length, uint32_t *
 void sf_gate_record_decode(const uint8_t *section, uint32_t index, SFGateRecord *record);
 const char *sf_gate_table_write(uint8_t *section, size_t capacity,
                                 const SFGateRecord *records, uint32_t count);
+const char *sf_gate_copied_validate(const SFGateRecord *gate,
+                                    const uint8_t *text, size_t text_length,
+                                    const uint8_t *patch, size_t patch_length,
+                                    int64_t patch_offset, uint64_t key_page_offset,
+                                    uint32_t gate_key_index);
 
 #endif

@@ -16,7 +16,7 @@ struct IndexedRewriteFixture {
         precondition(!modules[0].frontPatch && modules[0].storedBytes == 0x20000)
         precondition(modules[0].gateCount == 0 && modules[0].outstandingSites == 0)
         precondition(!modules[1].frontPatch && modules[1].storedBytes == 0x24000)
-        precondition(modules[1].gateCount == 3 && modules[1].outstandingSites == 0)
+        precondition(modules[1].gateCount == 4 && modules[1].outstandingSites == 0)
         print("Hash-verified original NSOs with FDE-covered x18 execution functions; synthetic indexed fixture intentionally starts with initializedEnd=0x8124, dataSize=0x124, bssEnd=0xf124; no guest geometry is repaired after rewriting")
     }
 }

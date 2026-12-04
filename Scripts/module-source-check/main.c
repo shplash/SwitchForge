@@ -9,7 +9,7 @@ static int checks;
 
 static void require(int ok, const char *why) {
     if (!ok) {
-        fprintf(stderr, "FAIL: %s\n", why);
+        fprintf(stderr, "FAIL (check %d): %s\n", checks + 1, why);
         exit(1);
     }
     checks++;
@@ -77,6 +77,156 @@ static void build_gates(SFGateRecord gates[3]) {
     gates[2].orig_offset = 0x108;
     gates[2].kind = SF_GATE_CNTVCT;
     gates[2].argument = 18;
+}
+
+static void copied_word(uint8_t *bytes, uint32_t word) {
+    for (unsigned i = 0; i < 4; i++) bytes[i] = (uint8_t)(word >> (i * 8));
+}
+
+static uint32_t copied_branch(int64_t from, int64_t to) {
+    return 0x14000000 | ((uint32_t)((to - from) / 4) & 0x03ffffff);
+}
+
+static void copied_stub(uint8_t *patch, int64_t delta, uint64_t key) {
+    uint32_t words[] = {0xa9bf7bfd, 0xd53bd07e, 0, 0xf9403fbd, 0x8b1d03de,
+                        0xf94003de, 0xf94003fd, 0xd63f03c0, 0xa8c17bfd};
+    int64_t pages = (int64_t)(key / 0x1000) - (delta / 0x1000);
+    uint32_t immediate = (uint32_t)pages & 0x1fffff;
+    words[2] = 0x9000001d | ((immediate & 3) << 29) | ((immediate >> 2) << 5);
+    for (unsigned i = 0; i < 9; i++) copied_word(patch + 0x40 + i * 4, words[i]);
+}
+
+static void copied_spin(uint8_t *text, uint8_t *patch, int64_t delta,
+                         uint64_t key, uint64_t orig) {
+    copied_stub(patch, delta, key);
+    copied_word(text + orig, 0xb9400008);
+    copied_word(text + orig + 4, copied_branch((int64_t)orig + 4, delta + 0x68));
+    copied_word(patch, 0xb9400008);
+    copied_word(patch + 4, 0x34000008 | ((0x3c / 4) << 5));
+    copied_word(patch + 8, copied_branch(delta + 8, delta + 0x70));
+    copied_word(patch + 0x64, copied_branch(delta + 0x64, delta));
+    copied_word(patch + 0x68, 0x34000008 | (((uint32_t)(-0x68 / 4) & 0x7ffff) << 5));
+    copied_word(patch + 0x6c, copied_branch(delta + 0x6c, (int64_t)orig + 8));
+    copied_word(patch + 0x70, copied_branch(delta + 0x70, (int64_t)orig + 8));
+}
+
+static const char *copied_open(uint8_t *code, uint8_t *gate_bytes,
+                                SFModuleV3 *modules, SFModuleV3Piece *pieces,
+                                SFGateRecord *gates) {
+    dm_module_source_close();
+    const char *error = sf_module_index_v3_write(code, 0x20000, modules, 2, pieces, 6);
+    if (error) return error;
+    error = sf_gate_table_write(gate_bytes, SF_GATE_REGION_BYTES, gates, 3);
+    if (error) return error;
+    return dm_module_source_open(code, 0x20000, code, 0x20000, gate_bytes, SF_GATE_REGION_BYTES);
+}
+
+static void check_copied_source(void) {
+    static uint8_t code[0x20000], gate_bytes[SF_GATE_REGION_BYTES];
+    SFModuleV3 modules[2];
+    SFModuleV3Piece pieces[6];
+    SFGateRecord gates[3], decoded;
+    build_index(modules, pieces);
+    build_gates(gates);
+    uint8_t *text = code + pieces[0].offset, *patch = code + pieces[2].offset;
+    gates[0] = (SFGateRecord){0x8060, 0x100, SF_GATE_SPIN, 0, 0};
+    copied_spin(text, patch, 0x8000, 0x10000, 0x100);
+    const char *error = copied_open(code, gate_bytes, modules, pieces, gates);
+    require(!error, error ? error : "a producer-shaped SPIN source did not open");
+    require(!dm_module_source_gate(dm_module_source_module(0), 0, &decoded) &&
+            decoded.kind == SF_GATE_SPIN && decoded.orig_offset == 0x100,
+            "a validated SPIN descriptor did not reach the production consumer");
+    modules[0].key_indices[3] = 16;
+    require(copied_open(code, gate_bytes, modules, pieces, gates) != NULL,
+            "a SPIN stub bound to the wrong KGATE index was accepted");
+    modules[0].key_indices[3] = 15;
+    copied_word(patch + 0x4c, 0xf9400fbd);
+    require(copied_open(code, gate_bytes, modules, pieces, gates) != NULL,
+            "a hardcoded default KGATE slot bypassed the declared key index");
+    copied_word(patch + 0x4c, 0xf9403fbd);
+    copied_word(text + 0x108, 0xb9400009);
+    copied_word(text + 0x10c, copied_branch(0x10c, 0x8078));
+    copied_word(patch + 8, 0xb9400009);
+    copied_word(patch + 12, 0x34000009 | ((0x34 / 4) << 5));
+    copied_word(patch + 16, copied_branch(0x8010, 0x8070));
+    copied_word(patch + 0x70, copied_branch(0x8070, 0x110));
+    copied_word(patch + 0x78, 0x34000009 | (((uint32_t)(-0x78 / 4) & 0x7ffff) << 5));
+    copied_word(patch + 0x7c, copied_branch(0x807c, 0x110));
+    error = copied_open(code, gate_bytes, modules, pieces, gates);
+    require(!error, error ? error : "a two-backedge SPIN loop was refused");
+    copied_word(text + 0x10c, copied_branch(0x10c, 0x100));
+    require(copied_open(code, gate_bytes, modules, pieces, gates) != NULL,
+            "one valid original backedge concealed an uninstrumented second edge");
+    copied_word(text + 0x10c, copied_branch(0x10c, 0x8078));
+    copied_word(patch + 0x78, 0x3400000a | (((uint32_t)(-0x78 / 4) & 0x7ffff) << 5));
+    require(copied_open(code, gate_bytes, modules, pieces, gates) != NULL,
+            "a mismatched original/copied backedge condition was accepted");
+    copied_word(patch + 0x78, 0x34000009 | (((uint32_t)(-0x78 / 4) & 0x7ffff) << 5));
+    copied_word(patch + 8, 0x35000008 | (((uint32_t)(-8 / 4) & 0x7ffff) << 5));
+    error = copied_open(code, gate_bytes, modules, pieces, gates);
+    require(error && strstr(error, "copied-loop validation"),
+            "an internal bypass cycle survived while both gate backedges remained valid");
+    memset(text, 0, 0x4000);
+    memset(patch, 0, 0x4000);
+    copied_spin(text, patch, 0x8000, 0x10000, 0x100);
+    gates[0].orig_offset += 4;
+    require(copied_open(code, gate_bytes, modules, pieces, gates) != NULL,
+            "a SPIN descriptor associated with the wrong head was accepted");
+    gates[0].orig_offset -= 4;
+    for (unsigned i = 0; i < 9; i++) {
+        uint8_t saved = patch[0x40 + i * 4];
+        patch[0x40 + i * 4] ^= 1;
+        require(copied_open(code, gate_bytes, modules, pieces, gates) != NULL,
+                "a corrupted gate ABI or key reference was authorized");
+        require(!dm_module_source_active(), "a failed copied source remained active");
+        patch[0x40 + i * 4] = saved;
+    }
+    copied_word(patch + 0x64, copied_branch(0x8064, 0x100));
+    require(copied_open(code, gate_bytes, modules, pieces, gates) != NULL,
+            "a SPIN continuation into original text was accepted");
+    copied_spin(text, patch, 0x8000, 0x10000, 0x100);
+    copied_word(patch + 4, copied_branch(0x8004, 0x108));
+    require(copied_open(code, gate_bytes, modules, pieces, gates) != NULL,
+            "a copied loop that never reaches its gate was accepted");
+    copied_spin(text, patch, 0x8000, 0x10000, 0x100);
+    copied_word(patch + 0x6c, copied_branch(0x806c, 0x10c));
+    require(copied_open(code, gate_bytes, modules, pieces, gates) != NULL,
+            "a spin entry trampoline with the wrong fallthrough was accepted");
+    copied_spin(text, patch, 0x8000, 0x10000, 0x100);
+    copied_word(patch + 8, 0xd61f0000);
+    require(copied_open(code, gate_bytes, modules, pieces, gates) != NULL,
+            "an indirect branch in a copied loop was accepted");
+    copied_spin(text, patch, 0x8000, 0x10000, 0x100);
+    gates[2] = (SFGateRecord){-0xffffa0, 0x108, SF_GATE_SPIN, 0, 0};
+    copied_spin(code + pieces[3].offset, code + pieces[5].offset,
+                -0x1000000, 0x1200c000, 0x108);
+    error = copied_open(code, gate_bytes, modules, pieces, gates);
+    require(!error, error ? error : "a front-patch SPIN source was refused");
+    gates[0].kind = SF_GATE_OBS;
+    gates[0].argument = 22;
+    copied_word(text + 0x100, copied_branch(0x100, 0x8040));
+    copied_word(patch + 0x64, 0xa9bc7bfd);
+    copied_word(patch + 0x68, copied_branch(0x8068, 0x104));
+    for (unsigned kind = 22; kind <= 25; kind++) {
+        gates[0].argument = kind == 23 ? 23 | (21 << 8) : kind;
+        copied_word(patch + 0x64, kind == 23 ? 0xf9000295 :
+                    kind == 25 ? 0x2a1f03e3 : 0xa9bc7bfd);
+        error = copied_open(code, gate_bytes, modules, pieces, gates);
+        require(!error, error ? error : "a supported SDK observation was refused");
+    }
+    copied_word(patch + 0x64, 0x14000000);
+    require(copied_open(code, gate_bytes, modules, pieces, gates) != NULL,
+            "a PC-relative displaced observation instruction was accepted");
+    gates[0].argument = 21;
+    require(copied_open(code, gate_bytes, modules, pieces, gates) != NULL,
+            "an unsupported operational observation was accepted");
+    gates[0].argument = 23 | (18 << 8);
+    require(copied_open(code, gate_bytes, modules, pieces, gates) != NULL,
+            "an observation of physical x18 was accepted");
+    gates[0].argument = 22 | (1 << 8);
+    require(copied_open(code, gate_bytes, modules, pieces, gates) != NULL,
+            "an unused observation parameter was accepted");
+    dm_module_source_close();
 }
 
 static uint8_t *slurp(const char *path, size_t *length) {
@@ -329,7 +479,7 @@ int main(int argc, char **argv) {
             "a SPIN descriptor did not round-trip");
     dm_module_source_close();
     error = dm_module_source_open(code, sizeof code, code, sizeof code, gate_bytes, sizeof gate_bytes);
-    require(error && strstr(error, "copied-loop validation"), "an unvalidated SPIN gate was authorized");
+    require(error != NULL, "an unvalidated SPIN gate was authorized");
     wrong[0].argument = 1;
     require(sf_gate_table_write(gate_bytes, sizeof gate_bytes, wrong, 3) != NULL,
             "a nonzero-argument SPIN descriptor was accepted");
@@ -340,6 +490,7 @@ int main(int argc, char **argv) {
     wrong[0].kind = 7;
     require(sf_gate_table_write(gate_bytes, sizeof gate_bytes, wrong, 3) != NULL,
             "an unknown gate kind was accepted");
+    check_copied_source();
     printf("embedded module source: %d checks passed\n", checks);
     return 0;
 }

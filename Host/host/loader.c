@@ -976,7 +976,7 @@ static void read_index_layout(module_t *m, const dm_source_module *s) {
 }
 
 static void register_index_gates(module_t *m, const dm_source_module *s) {
-    static const char *kinds[] = {"svc", "cntpct", "cntvct", "ctr"};
+    static const char *kinds[] = {"svc", "cntpct", "cntvct", "ctr", "obs", "spin"};
     for (uint32_t i = 0; i < s->gate_count; i++) {
         SFGateRecord gate;
         const char *error = dm_module_source_gate(s, i, &gate);
@@ -984,6 +984,14 @@ static void register_index_gates(module_t *m, const dm_source_module *s) {
         uint64_t ret = (uint64_t)((int64_t)(uintptr_t)m->base + gate.ret_offset);
         if (gate.kind == SF_GATE_CTR && (gate.argument != 9 || gate.orig_offset != 0x13bb64 ||
             gate.ret_offset < s->patch_off + 64)) die("invalid King CTR probe gate descriptor");
+        if (gate.kind == SF_GATE_SPIN || gate.kind == SF_GATE_OBS) {
+            error = sf_gate_copied_validate(&gate, m->base, (size_t)s->text_end,
+                                            m->base + s->patch_off, (size_t)s->pieces[2].length,
+                                            s->patch_off, s->key_page_off, s->key_idx[KEY_KGATE]);
+            if (error) die("%s: %s", m->name, error);
+            gate_register(ret, kinds[gate.kind - 1], (int)gate.argument, gate.orig_offset);
+            continue;
+        }
         int64_t site = gate.kind == SF_GATE_CTR ? gate.ret_offset - 60 : (int64_t)gate.orig_offset;
         const uint32_t *insn = (const uint32_t *)(m->base + site);
         int64_t target = (int64_t)(*insn & 0x03ffffff);

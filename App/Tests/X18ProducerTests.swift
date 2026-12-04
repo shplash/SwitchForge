@@ -85,6 +85,17 @@ final class X18ProducerTests: XCTestCase {
         XCTAssertFalse(try XCTUnwrap(result.sidecars["sites.tsv"]).isEmpty)
     }
 
+    func testActualProducerSPINGateIsAcceptedBySignedPlanner() throws {
+        let input = Self.module([0xB940_0008, 0x35FF_FFE8])
+        let result = try NSORewriter.rewriteForNxNative(module: input)
+        XCTAssertTrue(result.gates.split(separator: "\n").contains { $0.contains("\tspin\t0\t") })
+        let plan = try EmbedPlanner.plan(fixups: result.fixups, patched: result.patched,
+                                         name: "main", gates: result.gates)
+        let embedded = try EmbedPlanner.embed(for: .init(modules: [plan]))
+        XCTAssertEqual(embedded.version, 3)
+        XCTAssertGreaterThan(embedded.gateCount, 0)
+    }
+
     func testProducedGatesAndImageAreAcceptedByProductionV3Reader() throws {
         let result = try NSORewriter.rewriteForNxNative(module: Self.module([0xAA00_03F2, 0xD400_0801, 0xD53B_E034]))
         let plan = try EmbedPlanner.plan(fixups: result.fixups, patched: result.patched, name: "main", gates: result.gates)
