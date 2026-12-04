@@ -250,6 +250,12 @@ enum HostRuntime {
                 stageA: {
                     // Stage A: validate and persist before any guest call; then wait for Continue.
                     dm_king_probe_precall(1, &result)
+                    let info = Bundle.main.infoDictionary ?? [:]
+                    dm_king_probe_set_metadata(&result,
+                        info["CFBundleShortVersionString"] as? String ?? "not provided by bundle",
+                        info["CFBundleVersion"] as? String ?? "not provided by bundle",
+                        Diagnostics.deviceModel(), ProcessInfo.processInfo.operatingSystemVersionString,
+                        "arm64")
                     guard dm_king_probe_write_report(&result, kingProbeURL.path, 0) == 1 else {
                         throw ProbeFailure(reason: "Stage A could not be written and synced. The guest function was not called.")
                     }
@@ -258,7 +264,7 @@ enum HostRuntime {
                     // Execute the mapped guest function only after explicit Continue and pre-call checks.
                     let persisted = kingProbeURL.path.withCString { dm_king_probe_execute(&result, $0) }
                     guard persisted == 1 else {
-                        throw ProbeFailure(reason: "Execution-time Stage A could not be written and synced. The guest function was not called.")
+                        throw ProbeFailure(reason: "The saved Stage A or refreshed pre-call checks are invalid. The guest function was not called.")
                     }
                     dm_king_probe_finalize(&result)
                     return result.overall == 1

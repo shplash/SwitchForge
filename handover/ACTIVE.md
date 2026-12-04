@@ -1,5 +1,16 @@
 # Embedded module loading
 
+## Current task — 2026-12-04 probe ladder
+Branch `runtime/king-first-launch`, starting revision `703f61a`. User authorises a separate commit/push per numbered item: report metadata/run pairing, isolated CTR rewrite-stub/gate rung 2, real-module ordinary-x18 audit and fail-closed handling, exact/max remap protection checks, then an ordered real-init gap list. Wait for final revision app CI and record its SHA/run ID. Preserve unrelated mode-only script changes and prior handover history; no README edits, game/key uploads, paid assessors or device control. New rungs are unverified until their own CI/device evidence exists.
+
+### Device evidence supplied by user — 2026-12-04
+Two device runs of the **one-instruction King leaf** (`subsdk1 + 0x336c50`, returns 1; the return instruction is not counted as useful work), installed via Feather using the user's Apple signing on an iPhone 15 Pro with no JIT tools:
+- `01:25:24Z`: Stage B PASS, returned 1.
+- `01:40:05Z`: Stage B PASS, returned 1, after force-quit and cold relaunch between the two runs.
+- Reported protections in both: text current/max RX/RX, data RW/0x7, key R/0x7.
+- `01:30:39Z`: lone Stage A was Run without Continue, **not** a third execution or failure.
+Evidence authority is the user's device-log report in this conversation; raw device logs, exact app version/build, and iOS version were not supplied here. These passes establish only that leaf on this device/signing path, **not King startup**, generated-stub/gate execution, SDK bootstrap, imports, SVC coverage or gameplay. Older statements below that no King instruction/device run exists are historical and superseded only for this tightly bounded leaf.
+
 ## Status
 Published baseline: `runtime/embedded-modules` at `199a27bc3adb313751aff2cc48ed1690b28a954d`. `runtime/king-first-launch` is published through `29fb97097daf98bd7493777dd590367549757915` and tracks origin. The current worktree contains the uncommitted manifest/probe hardening and project-target fixes listed below, plus two preserved mode-only script changes. The last IPA workflow (`47084470691`) passed source checks and vendored-host compilation but failed before tests on the former Swift slice-pointer error and simulator ARM64 assembly pull-in. No actual King module or iPhone run has succeeded.
 

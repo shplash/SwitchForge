@@ -60,6 +60,13 @@ typedef struct {
     int check_function_executed;
     /// Overall result: 1 = PASS, 0 = FAIL.
     int overall;
+    char app_version[64];
+    char app_build[64];
+    char device_model[128];
+    char os_version[128];
+    char architecture[32];
+    uint64_t run_number;
+    int stage_a_persisted;
 } KingProbeResult;
 
 /// The King probe function offset within subsdk1, as determined by prior
@@ -75,7 +82,11 @@ typedef struct {
 ///
 /// Stage A (pre-call) appends when `stage` is 0. Stage B (post-call) is
 /// appended when `stage` is 1; all other stage values fail with EINVAL.
-int dm_king_probe_write_report(const KingProbeResult *result, const char *path, int stage);
+void dm_king_probe_set_metadata(KingProbeResult *result, const char *app_version,
+    const char *app_build, const char *device_model, const char *os_version,
+    const char *architecture);
+int dm_king_probe_write_report(KingProbeResult *result, const char *path, int stage);
+int dm_king_probe_validate_stage_a(const KingProbeResult *result, const char *path);
 int dm_king_probe_execute(KingProbeResult *result, const char *report_path);
 
 static inline int dm_king_probe_ready(const KingProbeResult *result) {
