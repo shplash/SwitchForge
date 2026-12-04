@@ -30,7 +30,7 @@ xcrun --sdk macosx swiftc -target arm64-apple-macosx13.0 -parse-as-library \
   -import-objc-header Producer/include/sf_x18.h -L "$library" -lswitchforge_x18 -liconv \
   -framework Security -framework CoreFoundation -framework SystemConfiguration \
   "$nso/NSO.swift" "$nso/KingX18Safety.swift" "$nso/NSORewriter.swift" "$nso/NxNativeStubs.swift" "$nso/NSORewriteArtifacts.swift" "$nso/X18Producer.swift" \
-  Scripts/nso-rewriter-check/Support.swift "$check/Stage.swift" -o "$work/stage-rewrite"
+  "$check/StagingSupport.swift" "$check/Stage.swift" -o "$work/stage-rewrite"
 python3 "$check/fixtures.py" "$work"
 "$work/stage-rewrite" "$work" > "$work/stage.log" 2>&1 || { cat "$work/stage.log"; exit 1; }
 xcrun --sdk macosx swiftc -target arm64-apple-macosx13.0 -import-objc-header "$index/ModuleIndex.h" \
