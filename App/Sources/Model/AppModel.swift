@@ -665,7 +665,7 @@ final class AppModel: ObservableObject {
     /// Only ever called with values that came from a header or a module. Each is saved
     /// immediately, so the library shows it after a relaunch rather than only until the
     /// app is closed.
-    private func record(_ facts: BuildPipeline.GameFacts, forGameID gameID: UUID) {
+    private func record(_ facts: GameFacts, forGameID gameID: UUID) {
         guard let index = games.firstIndex(where: { $0.id == gameID }) else { return }
         var changed = false
         if let titleID = facts.titleID, !titleID.isEmpty, games[index].titleID != titleID {
