@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(SFX18Producer)
+import SFX18Producer
+#endif
 
 enum EmbedPlanner {
 
