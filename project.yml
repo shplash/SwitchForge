@@ -80,7 +80,7 @@ targets:
           set -eu
           cd "${SRCROOT}"
           game="${DM_HOST_GAME:-0100CD801CE5E000}"
-          python3 Host/games/game.py header "$game" "Host/host/gen/$game/game_profile.h"
+          python3 Host/games/game.py header "$game" "Host/host/gen/switchforge-app/game_profile.h"
           python3 Host/gfx/tools/host_msl.py --sdk iphoneos --min 26.0 \
             Host/host/gen/msl-iphoneos/host_msl_gen.h Host/gfx/msl/*.metal
     info:
@@ -127,7 +127,7 @@ targets:
         SWIFT_OBJC_BRIDGING_HEADER: App/Sources/Host/SwitchForgeHost-Bridging-Header.h
         HEADER_SEARCH_PATHS:
           - $(SRCROOT)/Host/host
-          - $(SRCROOT)/Host/host/gen/0100CD801CE5E000
+          - $(SRCROOT)/Host/host/gen/switchforge-app
           - $(SRCROOT)/Host/host/gen/msl-iphoneos
           - $(SRCROOT)/Host/gfx
           - $(SRCROOT)/Host/gfx/gl

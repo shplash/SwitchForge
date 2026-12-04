@@ -1,6 +1,28 @@
 # Embedded module loading
 
-## Current task — 2026-12-04 probe ladder
+## Current task — 2026-12-04 upstream reuse and bounded fixes
+
+Branch `feature/nxnative-x18-integration`, starting HEAD `4b78167ab1d727d5ae538f975671ca63b9ab8c6c`. The user authorised both completing the read-only nxnative/NusaNX/iBuilder audit and finishing scoped fixes with tests, commit/push and CI. Preserve main, PR #7, the ordinary King quarantine, the existing two script-mode changes and this historical record. No README edits, game/key uploads, paid assessors or device control.
+
+### Recovered findings and decisions
+- Ordinary x18 virtualization already exists in the pinned nxnative Python producer; SwitchForge's Swift rewriter has only a subset. Reuse the proven producer/analyses and oracle tests rather than inventing the ABI. The newer attachment's ordinary-x18 census function is unchanged; it does not resolve the recorded allocation failure.
+- The preserved King main traceback fails in detail-free, already-16-KiB-chunked `x18_words()` through Capstone 5.0.3's native bulk allocation. Its serial traceback does not demonstrate worker multiplication. The earlier process's memory baseline/ceiling remains unknown. The mitigation retries only allocation failures at progressively smaller aligned chunks, never skips a failed word, and reports a terminal chunk address with its original exception.
+- `Vendor/NxNative/` is ignored. The earlier local-only adaptive edit and its tests were therefore not distributable. The tracked patch helper, bootstrap hook and tracked tests make the exact-pin adaptation reproducible without committing the vendor tree. CI checks the complete pinned upstream source, not only a mock or an absent test directory.
+- Unknown imported-function calls, unsupported SVC dispatch and unknown GetInfo types must refuse rather than manufacture success. Resolver order, weak-undefined zero binding, named-stub reuse, implemented zero-valued GetInfo responses and thread-first dispatch remain intact. No particular missing import or unhandled SVC has been proven reachable from King initialization.
+- Generate and include the selected host-profile header at the same title-independent `Host/host/gen/switchforge-app/` location. Default remains Balatro. This corrects a build configuration defect, not Balatro enablement: King's unconditional preflight and indexed module/profile selection still need a separate identity-bound design.
+- iBuilder has MIT-licensed on-device producer libraries and useful tests but a different framework/metadata contract, external build inputs and incomplete input/shader coverage; no verified King/Balatro drop-in completion was found. NusaNX's inspected public tree provides documentation/releases, not auditable licensed implementation source. Balatro's checked-in profile targets update 1.1.3/v851968, main `294d920907e888814f9040550861fdf5`, sdk `f118ae1c2e7728471aaf1a0d58484968`; its runtime-generated LÖVE GLSL capture is a separate requirement.
+
+### Verification at the pre-commit checkpoint
+- PASS: exact-pin scanner/memory/materialisation regressions (21, complete upstream source SHA checked, no skips); profile generation/inclusion/compile-check-path regressions (4); quarantine regressions (3, including 17 production guard cases); production remap matrix (514); native report (54); fault-wrapped report (95); CTR byte/descriptor checks (28); source checks and whitespace.
+- PASS: production import/SVC files and both C test harnesses cross-typechecked for ARM64/iOS with local iPhoneOS16.5 headers. This is not Darwin execution or an Xcode26 app build.
+- Workflow lint passes with only the installed linter's obsolete `macos-15-intel` label diagnostic suppressed; successful baseline CI already used that label. Do not change the working runner merely to satisfy the old local label catalog.
+- Native executable import/SVC regressions are wired to the existing ARM64 mapping job, not the Intel app runner: the production loader contains an ARM64 TSD instruction. Exact post-commit CI evidence is pending and must be recorded centrally.
+- Earlier full modified King main rewrite timed out after 900 seconds without a completed artifact. Neither a full-census/full-rewrite success nor a new game IPA, device run, startup or gameplay is established by the mitigation tests.
+
+### Next action
+Finish exact-pin scanner verification, inspect/stage only the scoped files, commit/push on this feature branch, and obtain exact-revision app and module-index CI results. Keep the two pre-existing script-mode changes unstaged. Record SHA/run IDs, failures and resulting artifact scope in the central SwitchForge Progress/Overview. No normal King launch and no blind vendor upgrade.
+
+## Historical task — 2026-12-04 probe ladder
 Branch `runtime/king-first-launch`, original starting revision `703f61a`. The user authorises one commit/push per numbered item, final-revision app CI, and an ordered real-init gap list. Preserve the two unrelated mode-only script changes and prior handover history. No README edits, game/key uploads, paid assessors or device control.
 
 ### Implementation and verification

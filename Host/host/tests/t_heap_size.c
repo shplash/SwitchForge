@@ -26,7 +26,13 @@ module_t *g_mod;
 int g_nmod;
 struct dm_flags g_flag;
 void hlecount_svc(int num) { (void)num; }
-int svc_thread(int num, uint64_t *regs) { (void)num; (void)regs; return 0; }
+static int thread_dispatch_calls;
+int svc_thread(int num, uint64_t *regs) {
+    thread_dispatch_calls++;
+    if (num != 0x45) return 0;
+    regs[0] = 0x3456; regs[1] = 0x789a;
+    return 1;
+}
 module_t *module_of(const void *p) { (void)p; return NULL; }
 void dm_backtrace(uint64_t fp) { (void)fp; }
 void guest_clock_read_wait(void) {}
@@ -42,6 +48,7 @@ void gate_obs_set(int id, void (*fn)(uint64_t *, int)) { (void)id; (void)fn; }
 static size_t page, old_size, requested;
 static int calls, map_calls, injected_error, injected_map_error, last_prot;
 static volatile sig_atomic_t abort_validated;
+static int fatal_dispatch_expected;
 static void *last_addr;
 static size_t last_size;
 static uint64_t regs[31];
@@ -72,6 +79,7 @@ static int correct_call(void) {
 }
 static void aborted(int sig) { _exit(sig == SIGABRT && abort_validated ? 77 : 78); }
 static _Noreturn void heap_abort(void) {
+    if (fatal_dispatch_expected) _exit(77);
     // Observe the exact state at die(), before letting the real abort run.
     if (!injected_error || errno != injected_error || !correct_call() ||
         g_heap_cur != old_size || regs[0] != sentinel || regs[1] != requested ||
@@ -109,6 +117,27 @@ static void failure(size_t size, int error) {
         exit(1);
     }
 }
+static void refuses_dispatch(int num, uint64_t arg, const char *expected) {
+    FILE *diagnostic = tmpfile(); assert(diagnostic);
+    fflush(NULL);
+    pid_t p = fork(); assert(p >= 0);
+    if (!p) {
+        assert(dup2(fileno(diagnostic), STDERR_FILENO) >= 0);
+        alarm(5);
+        fatal_dispatch_expected = 1;
+        uint64_t r[31] = {0xfeed};
+        if (num == 0x29) r[1] = arg;
+        svc_dispatch(num, r, 0x1234);
+        _exit(79);
+    }
+    int status; assert(waitpid(p, &status, 0) == p);
+    assert(WIFEXITED(status) && WEXITSTATUS(status) == 77);
+    rewind(diagnostic);
+    char text[512] = {0};
+    assert(fread(text, 1, sizeof text - 1, diagnostic) > 0);
+    assert(strstr(text, expected) && strstr(text, "at 0x1234"));
+    fclose(diagnostic);
+}
 static void used_memory(size_t heap_size) {
     uint64_t r[31] = {0, I_UsedMem};
     assert(svc_dispatch(0x29, r, 0) == 0);
@@ -116,6 +145,16 @@ static void used_memory(size_t heap_size) {
 }
 int main(void) {
     mem_init();
+    refuses_dispatch(0x07, 0, "unsupported SVC 0x7 x0=0xfeed");
+    refuses_dispatch(0x29, UINT64_C(0xffff), "unknown svc GetInfo type 65535");
+    uint64_t thread_regs[31] = {0};
+    int before = thread_dispatch_calls;
+    assert(svc_dispatch(0x45, thread_regs, 0) == 0x3456);
+    assert(thread_dispatch_calls == before + 1 && thread_regs[1] == 0x789a);
+    uint64_t tick[31] = {0};
+    assert(svc_dispatch(0x1e, tick, 0) == 0 && tick[0] == 0 && tick[1] == 0);
+    uint64_t debug[31] = {0, I_DebuggerAttached};
+    assert(svc_dispatch(0x29, debug, 0) == 0 && debug[0] == 0 && debug[1] == 0);
     page = (size_t)getpagesize(); g_heap_cap = 4 * page;
     assert(g_heap_cap < APP_POOL);
     // The reservation stays lazy; only four host pages of its heap are used.

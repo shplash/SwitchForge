@@ -61,6 +61,44 @@ static void expect_abort(int duplicate) {
     assert(WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT);
 }
 
+static void expect_unimplemented_abort(void) {
+    FILE *diagnostic = tmpfile(); assert(diagnostic);
+    fflush(NULL);
+    pid_t pid = fork(); assert(pid >= 0);
+    if (!pid) {
+        struct rlimit lim = {0, 0}; setrlimit(RLIMIT_CORE, &lim);
+        assert(dup2(fileno(diagnostic), STDERR_FILENO) >= 0);
+        alarm(5);
+        uint64_t regs[31] = {0xcafe, 0xbabe, 0x1234};
+        unimpl_c(0, regs);
+        _exit(0);
+    }
+    int status; assert(waitpid(pid, &status, 0) == pid);
+    assert(WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT);
+    rewind(diagnostic);
+    char text[512] = {0};
+    assert(fread(text, 1, sizeof text - 1, diagnostic) > 0);
+    assert(strstr(text, "UNIMPL missing_0 (x0=0xcafe x1=0xbabe x2=0x1234)"));
+    fclose(diagnostic);
+}
+
+static void expect_loaded_and_weak_resolution(const char *name) {
+    uint8_t image[16] = {0};
+    Elf64_Sym symbols[2] = {{0}, {.st_shndx = 1, .st_value = 8}};
+    module_t module = {.base = image, .strtab = name, .symtab = symbols, .nsym = 2};
+    module_t *loaded = &module;
+    assert(!g_nloaded && !g_loaded);
+    g_loaded = &loaded; g_nloaded = 1;
+    unsigned before = wraps;
+    assert(resolve_sym(&module, name) == (uint64_t)(image + 8) && wraps == before);
+    g_loaded = NULL; g_nloaded = 0;
+    module.strtab = "weak_missing_symbol";
+    Elf64_Sym weak = {.st_info = STB_WEAK << 4};
+    int other, weak0;
+    assert(bind_sym(&module, &weak, &other, &weak0) == 0 && !other && weak0);
+    assert(!g_nstub && wraps == before);
+}
+
 int main(void) {
     // Empty/missing sections must still give misses after lazy initialization.
     assert(!hle_implements("absent")); assert(!hle_implements("absent"));
@@ -90,6 +128,7 @@ int main(void) {
         assert(g_force_hits[i] == 1);
     }
     assert(!hle_implements("absent") && !force_lookup("absent") && !g_nstub);
+    expect_loaded_and_weak_resolution(names[0]);
     assert(force_lookup(names[0]) == &values[0] && g_force_hits[0] == 2);
     expect_abort(1);
 
@@ -105,6 +144,7 @@ int main(void) {
         assert(resolve_import(NULL, copy) == (uint64_t)&unimpl_stubs[i]);
     }
     assert(g_nstub == MAX_STUB); expect_abort(0);
+    expect_unimplemented_abort();
     reset_sections();
     puts("Symbol indexes: collisions, duplicate precedence/rejection, misses, wrappers and 4096 reusable stubs: OK");
     return 0;

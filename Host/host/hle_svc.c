@@ -369,8 +369,6 @@ enum { I_CoreMask=0, I_PriorityMask=1, I_AliasAddr=2, I_AliasSize=3, I_HeapAddr=
        I_ThreadTickCount=25, I_IsSvcPermitted=26, I_IoRegionHint=27, I_AliasExtraSize=28,
        I_RemoteAddr=29, I_RemoteSize=30, I_RemoteUsage0=31, I_RemoteUsage1=32, I_PageSize=33 };
 
-static uint8_t g_seen[256];
-
 // Stack destinations and their borrowed sources. Physical alias commits live in
 // g_alias_bits. One lock covers memory validation, protections, copying, budgets
 // and publication; QueryMemory and used-memory queries take the same snapshot.
@@ -1066,12 +1064,13 @@ uint64_t svc_dispatch(int num, uint64_t *regs, uint64_t orig_addr) {
         // nn::os::GetRemoteMemoryUsage returns types 31 and 32. The SDK's only user is the GPU driver's boot (nv::InitializeGraphics → nn::gs::sdk::BootGraphicsSystem →
         // BootWithRemoteMemory), which the host's own nv::InitializeGraphics replaces (dm/gfx/hle_nv.c), so the process has no remote region and no remote memory (Donkey Kong Bananza)
         case I_RemoteAddr: case I_RemoteSize: case I_RemoteUsage0: case I_RemoteUsage1: v = 0; break;
-        default: { static uint8_t seen[64]; if (id < 64 && !seen[id]) { seen[id] = 1; LOG("[RED] svc GetInfo: unknown info type %llu (answered 0)", (unsigned long long)id); } v = 0; break; }
+        default: die("unknown svc GetInfo type %llu at %#llx", (unsigned long long)id, (unsigned long long)orig_addr);
         }
         regs[0] = 0; regs[1] = v; return 0;
     }
     default:
-        if (!g_seen[num & 0xff]) { g_seen[num & 0xff] = 1; LOG("SVC %#x x0=%#llx x1=%#llx x2=%#llx (placeholder returns success)", num, regs[0], regs[1], regs[2]); }
-        regs[0] = 0; return 0;
+        die("unsupported SVC %#x x0=%#llx x1=%#llx x2=%#llx at %#llx", num,
+            (unsigned long long)regs[0], (unsigned long long)regs[1], (unsigned long long)regs[2],
+            (unsigned long long)orig_addr);
     }
 }

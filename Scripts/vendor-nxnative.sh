@@ -34,4 +34,5 @@ else
 fi
 
 echo "$rev" > "$dest/REVISION"
+python3 Scripts/patch-nxnative-x18.py "$dest/dm/tools/patch_nso.py" --revision "$rev"
 echo "vendor-nxnative: $rev, $files files, into $dest"

@@ -23,6 +23,7 @@ on:
       - main
       - runtime/embedded-modules
       - runtime/king-first-launch
+      - feature/nxnative-x18-integration
     paths-ignore:
       - '**.md'
       - 'LICENSE'
@@ -86,6 +87,13 @@ jobs:
           bash Scripts/check-king-ctr-probe.sh
           python3 -m unittest discover -s Scripts/tests -p test_king_x18_quarantine.py -v
           python3 Scripts/indexed-loader-check/check-remap.py
+          python3 -m unittest discover -s Scripts/tests -p test_host_profile.py -v
+          python3 -m venv /tmp/switchforge-ci
+          /tmp/switchforge-ci/bin/python -m pip install capstone==5.0.3
+          curl --fail --location --output "$RUNNER_TEMP/nxnative-patch_nso.py" \
+            https://raw.githubusercontent.com/seedds/nxnative/a2b819fd787a7370776edce5936e6a9577961150/dm/tools/patch_nso.py
+          NXNATIVE_X18_SOURCE="$RUNNER_TEMP/nxnative-patch_nso.py" \
+            /tmp/switchforge-ci/bin/python Scripts/tests/test_nxnative_x18_memory.py
 
   # The host in `Host/` has never been compiled in this repository. This job asks the
   # compiler what it needs: every vendored source, one at a time, for the iPhone SDK, with

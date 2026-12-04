@@ -104,7 +104,7 @@ def arguments():
 
 
 def profile_header(game_id):
-    out = os.path.join(HOST, 'host', 'gen', game_id, 'game_profile.h')
+    out = os.path.join(HOST, 'host', 'gen', 'switchforge-app', 'game_profile.h')
     p = run([sys.executable, os.path.join(HOST, 'games', 'game.py'), 'header', game_id, out])
     if p.returncode != 0:
         print(p.stdout, p.stderr, sep='')
@@ -170,7 +170,7 @@ def decoder_sources():
 def includes(game_id, msl):
     dirs = [
         os.path.join(HOST, 'host'),
-        os.path.join(HOST, 'host', 'gen', game_id),
+        os.path.join(HOST, 'host', 'gen', 'switchforge-app'),
         os.path.dirname(msl),
         os.path.join(HOST, 'gfx'),
         os.path.join(HOST, 'gfx', 'gl'),

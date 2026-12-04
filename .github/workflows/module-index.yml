@@ -54,6 +54,8 @@ jobs:
         run: |
           sudo xcode-select -s "$(ls -d /Applications/Xcode*.app | sort -V | tail -1)"
           xcodebuild -version
+      - name: Test host import and SVC refusal paths
+        run: bash Scripts/check-host-refusals.sh
       - run: bash Scripts/check-module-layout.sh --iphoneos
       - run: bash Scripts/check-module-layout.sh --darwin
       - run: bash Scripts/check-king-ctr-probe.sh --darwin
