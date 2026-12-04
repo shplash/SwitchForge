@@ -27,8 +27,12 @@ static const char *check_record(const uint8_t *record) {
     uint32_t kind = (uint32_t)read_le(record + 16, 4);
     uint32_t argument = (uint32_t)read_le(record + 20, 4);
     if (read_le(record + 24, 8)) return "A gate record has nonzero reserved bytes.";
-    if (kind < SF_GATE_SVC || kind > SF_GATE_CTR) return "A gate record has an unknown kind.";
-    if (kind == SF_GATE_SVC ? argument > 0xFFFF : argument > 28)
+    if (kind != SF_GATE_SVC && kind != SF_GATE_CNTPCT && kind != SF_GATE_CNTVCT &&
+        kind != SF_GATE_CTR && kind != SF_GATE_SPIN)
+        return "A gate record has an unknown kind.";
+    if (kind == SF_GATE_SPIN && argument)
+        return "A SPIN gate has a nonzero argument.";
+    if (kind != SF_GATE_SPIN && (kind == SF_GATE_SVC ? argument > 0xFFFF : argument > 28))
         return "A gate record has an out-of-range argument.";
     if (!ret || ret == INT64_MIN || ret % 4) return "A gate record has an invalid return offset.";
     if (!orig || orig % 4) return "A gate record has an invalid original offset.";

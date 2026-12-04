@@ -321,6 +321,25 @@ int main(int argc, char **argv) {
     require(sf_gate_table_read(gate_bytes, sizeof gate_bytes, NULL) != NULL, "a missing gate count pointer accepted");
 
     check_empty_source();
+    memcpy(wrong, gates, sizeof wrong);
+    wrong[0].kind = SF_GATE_SPIN;
+    wrong[0].argument = 0;
+    require(!sf_gate_table_write(gate_bytes, sizeof gate_bytes, wrong, 3), "a zero-argument SPIN descriptor was refused");
+    require(!sf_gate_table_read(gate_bytes, sizeof gate_bytes, &count) && count == 3,
+            "a SPIN descriptor did not round-trip");
+    dm_module_source_close();
+    error = dm_module_source_open(code, sizeof code, code, sizeof code, gate_bytes, sizeof gate_bytes);
+    require(error && strstr(error, "copied-loop validation"), "an unvalidated SPIN gate was authorized");
+    wrong[0].argument = 1;
+    require(sf_gate_table_write(gate_bytes, sizeof gate_bytes, wrong, 3) != NULL,
+            "a nonzero-argument SPIN descriptor was accepted");
+    wrong[0].kind = SF_GATE_OBS;
+    wrong[0].argument = 0;
+    require(sf_gate_table_write(gate_bytes, sizeof gate_bytes, wrong, 3) != NULL,
+            "the reserved OBS kind was accepted");
+    wrong[0].kind = 7;
+    require(sf_gate_table_write(gate_bytes, sizeof gate_bytes, wrong, 3) != NULL,
+            "an unknown gate kind was accepted");
     printf("embedded module source: %d checks passed\n", checks);
     return 0;
 }

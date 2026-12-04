@@ -1,8 +1,9 @@
 use std::ffi::CString;
 use std::fs;
+use std::io::Read;
 use std::path::PathBuf;
 use std::slice;
-use switchforge_x18::{SFX18Result, UPSTREAM_REVISION, sf_x18_free, sf_x18_rewrite};
+use switchforge_x18::{MAX_MODULE_BYTES, SFX18Result, UPSTREAM_REVISION, sf_x18_free, sf_x18_rewrite};
 
 unsafe fn bytes<'a>(pointer: *const u8, length: usize) -> &'a [u8] {
     if length == 0 { &[] } else { unsafe { slice::from_raw_parts(pointer, length) } }
@@ -21,7 +22,20 @@ fn run() -> Result<(), String> {
     let destination = PathBuf::from(&arguments[1]);
     let module = arguments[2].to_str().ok_or("The module name is not UTF-8.")?;
     let module_c = CString::new(module).map_err(|_| "The module name contains a null byte.")?;
-    let input = fs::read(&source).map_err(|e| format!("{}: {e}", source.display()))?;
+    if destination.exists() {
+        return Err(format!("The output directory already exists: {}", destination.display()));
+    }
+    let file = fs::File::open(&source).map_err(|e| format!("{}: {e}", source.display()))?;
+    let metadata = file.metadata().map_err(|e| e.to_string())?;
+    if !metadata.is_file() || metadata.len() > MAX_MODULE_BYTES as u64 {
+        return Err("The input must be a regular NSO file no larger than 512 MiB.".into());
+    }
+    let mut input = Vec::new();
+    input.try_reserve_exact(metadata.len() as usize).map_err(|e| format!("The input buffer could not be reserved: {e}"))?;
+    file.take(MAX_MODULE_BYTES as u64 + 1).read_to_end(&mut input).map_err(|e| e.to_string())?;
+    if input.len() > MAX_MODULE_BYTES {
+        return Err("The input grew beyond the 512 MiB limit while being read.".into());
+    }
     let mut result = SFX18Result::default();
     let status = unsafe { sf_x18_rewrite(input.as_ptr(), input.len(), module_c.as_ptr(), &mut result) };
     let outcome = (|| {

@@ -262,6 +262,16 @@ class NativeProducerTests(unittest.TestCase):
         self.assertEqual(list(self.native.iterdir()), [sentinel])
         self.assertFalse(list(self.root.glob('.sf-x18-*')))
 
+    def test_native_cli_rejects_oversized_sparse_input_without_reading_it(self):
+        with self.source.open('wb') as stream:
+            stream.write(b'NSO0')
+            stream.truncate(512 * 1024 * 1024 + 1)
+        result = self.native_run()
+        self.assertGreater(result.returncode, 0)
+        self.assertIn('512 MiB', result.stderr)
+        self.assertFalse(self.native.exists())
+        self.assertEqual(sorted(path.name for path in self.root.iterdir()), ['main.nso'])
+
     def test_native_cli_rejects_module_paths_without_output(self):
         self.source.write_bytes(synthetic({0x100: [RET]}))
         result = self.native_run('../escape')

@@ -9,7 +9,7 @@
 #define SF_GATE_RECORD_BYTES 32
 #define SF_GATE_REGION_BYTES 0x44000
 
-enum { SF_GATE_SVC = 1, SF_GATE_CNTPCT = 2, SF_GATE_CNTVCT = 3, SF_GATE_CTR = 4 };
+enum { SF_GATE_SVC = 1, SF_GATE_CNTPCT = 2, SF_GATE_CNTVCT = 3, SF_GATE_CTR = 4, SF_GATE_OBS = 5, SF_GATE_SPIN = 6 };
 
 typedef struct {
     int64_t ret_offset;

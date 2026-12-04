@@ -74,6 +74,7 @@ enum NSORewriter {
         let patchOffset: Int64
         let patchFileOffset: UInt64
         let outstanding: [Outstanding]
+        var sidecars: [String: String] = [:]
     }
 
     enum Error: LocalizedError, Equatable {

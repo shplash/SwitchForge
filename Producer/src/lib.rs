@@ -5,7 +5,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
 use std::slice;
 
-const MAX_MODULE_BYTES: usize = 512 * 1024 * 1024;
+pub const MAX_MODULE_BYTES: usize = 512 * 1024 * 1024;
 pub const UPSTREAM_REVISION: &str = "5b8d815c0b4accc63c4591e141caa2b667b31421";
 
 macro_rules! result_type {

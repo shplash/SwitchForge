@@ -860,8 +860,10 @@ enum EmbedPlanner {
             case "cntpct": kind = 2
             case "cntvct": kind = 3
             case "ctr": kind = 4
-            case "obs", "spin":
-                throw Failure.unsupportedProducerLayout(name, "gate kind \(parts[1])")
+            case "obs":
+                throw Failure.unsupportedProducerLayout(name, "gate kind obs")
+            case "spin":
+                throw Failure.unsupportedProducerLayout(name, "SPIN gates require bounded copied-loop validation")
             default: throw Failure.invalidGate(name, String(line))
             }
             guard let argument = UInt32(parts[2]) else {
