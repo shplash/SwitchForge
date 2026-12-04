@@ -34,7 +34,7 @@ final class NSORewriterTests: XCTestCase {
     }
 
     static func gateFixture(bss: UInt32) throws -> NSORewriter.NxNativeResult {
-        try NSORewriter.rewriteForNxNative(module: module(
+        try NSORewriter.rewriteDiagnosticForNxNative(module: module(
             text: [svc64, mrsCNTPCT | 20, mrsCNTVCT | 18, nop], bss: bss, fixtureHeader: true
         ))
     }
@@ -72,10 +72,10 @@ final class NSORewriterTests: XCTestCase {
             input.header.moduleID = try stride(from: 0, to: buildID.count, by: 2).map {
                 try XCTUnwrap(UInt8(String(buildID.dropFirst($0).prefix(2)), radix: 16))
             } + Array(repeating: 0, count: 16)
-            XCTAssertThrowsError(try NSORewriter.rewriteForNxNative(module: input)) {
+            XCTAssertThrowsError(try NSORewriter.rewriteDiagnosticForNxNative(module: input)) {
                 XCTAssertEqual($0 as? NSORewriter.Error, .ordinaryX18Instruction(8, 0xAA00_03F2))
             }
-            let result = try NSORewriter.rewriteForNxNative(module: input, isolatedKingProbe: true)
+            let result = try NSORewriter.rewriteDiagnosticForNxNative(module: input, isolatedKingProbe: true)
             XCTAssertEqual(NSORewriter.readU32(result.patched, 8), 0xAA00_03F2)
             XCTAssertTrue(NSORewriteArtifacts.diagnosticLines(for: result).contains {
                 $0.contains("diagnostic-only export") && $0.contains(KingX18Safety.refusal)
@@ -83,13 +83,13 @@ final class NSORewriterTests: XCTestCase {
         }
         let unknown = Self.module(text: [0xAA00_03F2], fixtureHeader: true)
         XCTAssertFalse(KingX18Safety.requiresQuarantine(buildID: unknown.header.buildID))
-        XCTAssertThrowsError(try NSORewriter.rewriteForNxNative(module: unknown, isolatedKingProbe: true))
+        XCTAssertThrowsError(try NSORewriter.rewriteDiagnosticForNxNative(module: unknown, isolatedKingProbe: true))
     }
 
     func testNativeRewriteRefusesOrdinaryX18BeforePublishing() throws {
         for word in [UInt32(0xAA00_03F2), 0x8B12_0000, 0xF940_0240, 0xA940_4800, 0xD61F_0240, 0x8800_7C52] {
             let input = Self.module(text: [word], fixtureHeader: true)
-            XCTAssertThrowsError(try NSORewriter.rewriteForNxNative(module: input)) {
+            XCTAssertThrowsError(try NSORewriter.rewriteDiagnosticForNxNative(module: input)) {
                 XCTAssertEqual($0 as? NSORewriter.Error, .ordinaryX18Instruction(8, word))
                 XCTAssertTrue($0.localizedDescription.contains("virtualization is not implemented"))
             }
@@ -99,7 +99,7 @@ final class NSORewriterTests: XCTestCase {
     func testNativeRewriteFailsClosedForUnmodeledInstructions() throws {
         for word in [UInt32(0), 0xFFFF_FFFF] {
             let input = Self.module(text: [word], fixtureHeader: true)
-            XCTAssertThrowsError(try NSORewriter.rewriteForNxNative(module: input)) {
+            XCTAssertThrowsError(try NSORewriter.rewriteDiagnosticForNxNative(module: input)) {
                 XCTAssertEqual($0 as? NSORewriter.Error, .unvalidatedX18Instruction(8, word))
             }
         }
@@ -114,7 +114,7 @@ final class NSORewriterTests: XCTestCase {
         var input = Self.module(text: [Self.nop], fixtureHeader: true)
         NSORewriter.writeU32(&input.image, 0x4004, 0xAA00_03F2)
         NSORewriter.writeU32(&input.image, 0x8000, 0xAA00_03F2)
-        XCTAssertNoThrow(try NSORewriter.rewriteForNxNative(module: input))
+        XCTAssertNoThrow(try NSORewriter.rewriteDiagnosticForNxNative(module: input))
     }
 
     func testNativeX18ValidationSkipsOnlyKnownTextMetadata() throws {
@@ -122,9 +122,9 @@ final class NSORewriterTests: XCTestCase {
         NSORewriter.writeU32(&input.image, 4, 12)
         NSORewriter.writeU32(&input.image, 12, 0x3044_4F4D)
         NSORewriter.writeU32(&input.image, 16, 0xAA00_03F2)
-        XCTAssertNoThrow(try NSORewriter.rewriteForNxNative(module: input))
+        XCTAssertNoThrow(try NSORewriter.rewriteDiagnosticForNxNative(module: input))
         NSORewriter.writeU32(&input.image, 8, 0xAA00_03F2)
-        XCTAssertThrowsError(try NSORewriter.rewriteForNxNative(module: input)) {
+        XCTAssertThrowsError(try NSORewriter.rewriteDiagnosticForNxNative(module: input)) {
             XCTAssertEqual($0 as? NSORewriter.Error, .ordinaryX18Instruction(8, 0xAA00_03F2))
         }
     }
@@ -161,7 +161,7 @@ final class NSORewriterTests: XCTestCase {
 
     func testNxNativeCTRUsesCortexA57ProfileAndVirtualizesX18() throws {
         for register in UInt32(0)...UInt32(30) where register != 18 {
-            let result = try NSORewriter.rewriteForNxNative(module: Self.module(
+            let result = try NSORewriter.rewriteDiagnosticForNxNative(module: Self.module(
                 text: [Self.mrsCTR | register], fixtureHeader: true
             ))
             XCTAssertEqual(branchTarget(NSORewriter.readU32(result.patched, 8), pc: 8), result.patchOffset)
@@ -174,13 +174,13 @@ final class NSORewriterTests: XCTestCase {
             XCTAssertTrue(result.gates.isEmpty)
         }
 
-        let zero = try NSORewriter.rewriteForNxNative(module: Self.module(
+        let zero = try NSORewriter.rewriteDiagnosticForNxNative(module: Self.module(
             text: [Self.mrsCTR | 31], fixtureHeader: true
         ))
         XCTAssertEqual(NSORewriter.readU32(zero.patched, 8), Self.nop)
         XCTAssertEqual(zero.patched.count, Int(zero.patchFileOffset))
 
-        let x18 = try NSORewriter.rewriteForNxNative(module: Self.module(
+        let x18 = try NSORewriter.rewriteDiagnosticForNxNative(module: Self.module(
             text: [Self.mrsCTR | 18], fixtureHeader: true
         ))
         XCTAssertEqual(branchTarget(NSORewriter.readU32(x18.patched, 8), pc: 8), x18.patchOffset)
@@ -207,7 +207,7 @@ final class NSORewriterTests: XCTestCase {
             Self.mrsCTR | 9, 0x5310_4D29, 0x5280_008A, 0x1AC9_2149, 0xD65F_03C0,
             Self.mrsCTR | 9, 0x1200_0D29, 0x5280_008A, 0x1AC9_2149, 0xD65F_03C0
         ], fixtureHeader: true)
-        let result = try NSORewriter.rewriteForNxNative(module: input)
+        let result = try NSORewriter.rewriteDiagnosticForNxNative(module: input)
         XCTAssertEqual(branchTarget(NSORewriter.readU32(result.patched, 8), pc: 8), result.patchOffset)
         XCTAssertEqual(branchTarget(NSORewriter.readU32(result.patched, 28), pc: 28), result.patchOffset + 12)
         XCTAssertEqual(words(result.patched, at: 12, count: 4), [0x5310_4D29, 0x5280_008A, 0x1AC9_2149, 0xD65F_03C0])
@@ -227,7 +227,7 @@ final class NSORewriterTests: XCTestCase {
 
     func testNxNativeCTRSlotAddressAcrossADRPPageBoundary() throws {
         let text = Array(repeating: Self.mrsCTR | 9, count: 340) + [Self.mrsCTR | 18]
-        let result = try NSORewriter.rewriteForNxNative(module: Self.module(text: text, fixtureHeader: true))
+        let result = try NSORewriter.rewriteDiagnosticForNxNative(module: Self.module(text: text, fixtureHeader: true))
         let site = Int64(8 + 340 * 4)
         let stubOffset = Int(result.patchFileOffset) + 340 * 12
         XCTAssertEqual(result.patchOffset, 0x10000)
@@ -241,7 +241,7 @@ final class NSORewriterTests: XCTestCase {
     }
 
     func testNxNativeCTRBranchesBackFromFrontPatch() throws {
-        let result = try NSORewriter.rewriteForNxNative(module: Self.module(
+        let result = try NSORewriter.rewriteDiagnosticForNxNative(module: Self.module(
             text: [Self.mrsCTR | 9, Self.mrsCTR | 18], bss: 0x1200_0000, fixtureHeader: true
         ))
         XCTAssertEqual(result.patchOffset, -0x0100_0000)
@@ -257,7 +257,7 @@ final class NSORewriterTests: XCTestCase {
     func testNxNativeDiagnosticsPreserveGeometryAndBoundUnhandledSamples() throws {
         let input = Self.module(text: Array(repeating: Self.mrsCNTFRQ, count: 10)
                                 + [Self.mrsCTR, 0xD100_0BFF], fixtureHeader: true)
-        let result = try NSORewriter.rewriteForNxNative(module: input)
+        let result = try NSORewriter.rewriteDiagnosticForNxNative(module: input)
         let lines = NSORewriteArtifacts.diagnosticLines(for: result)
         XCTAssertEqual(lines.count, 3)
         XCTAssertTrue(lines[0].contains("DATA_OFF=0x8000"))
@@ -336,7 +336,7 @@ final class NSORewriterTests: XCTestCase {
         NSORewriter.writeU32(&input.image, 4, 0x30)
         NSORewriter.writeU32(&input.image, 0x30, 0x3044_4F4D)
         NSORewriter.writeU32(&input.image, 0x38, Self.svc64)
-        let result = try NSORewriter.rewriteForNxNative(module: input)
+        let result = try NSORewriter.rewriteDiagnosticForNxNative(module: input)
         XCTAssertEqual(result.gates, "")
         XCTAssertEqual(result.outstanding.map(\.kind), ["mrs cntfrq_el0"])
         XCTAssertEqual(words(result.patched, at: 0x30, count: 7), words(input.image, at: 0x30, count: 7))
@@ -382,25 +382,25 @@ final class NSORewriterTests: XCTestCase {
     func testRejectsUnsupportedGateRegistersAndMalformedLayouts() throws {
         for word in [Self.mrsCNTPCT | 29, Self.mrsCNTVCT | 30, 0xD51B_D060] {
             let input = Self.module(text: [word], fixtureHeader: true)
-            XCTAssertThrowsError(try NSORewriter.rewriteForNxNative(module: input)) {
+            XCTAssertThrowsError(try NSORewriter.rewriteDiagnosticForNxNative(module: input)) {
                 XCTAssertEqual($0 as? NSORewriter.Error, .unsupportedSystemInstruction(8, word))
             }
         }
         var input = Self.module(text: [Self.svc64], fixtureHeader: true)
         input.header.segments.removeLast()
-        XCTAssertThrowsError(try NSORewriter.rewriteForNxNative(module: input)) {
+        XCTAssertThrowsError(try NSORewriter.rewriteDiagnosticForNxNative(module: input)) {
             XCTAssertEqual($0 as? NSORewriter.Error, .invalidLayout)
         }
         input = Self.module(text: [Self.svc64], fixtureHeader: true)
         NSORewriter.writeU32(&input.image, 4, UInt32.max)
-        XCTAssertThrowsError(try NSORewriter.rewriteForNxNative(module: input)) {
+        XCTAssertThrowsError(try NSORewriter.rewriteDiagnosticForNxNative(module: input)) {
             XCTAssertEqual($0 as? NSORewriter.Error, .invalidModuleHeader)
         }
         input = Self.module(text: [Self.svc64], bss: UInt32.max, fixtureHeader: true)
-        XCTAssertThrowsError(try NSORewriter.rewriteForNxNative(module: input)) {
+        XCTAssertThrowsError(try NSORewriter.rewriteDiagnosticForNxNative(module: input)) {
             XCTAssertEqual($0 as? NSORewriter.Error, .keyPageOutOfRange)
         }
-        XCTAssertThrowsError(try NSORewriter.rewriteForNxNative(module: Self.module(text: [Self.svc64]))) {
+        XCTAssertThrowsError(try NSORewriter.rewriteDiagnosticForNxNative(module: Self.module(text: [Self.svc64]))) {
             XCTAssertEqual($0 as? NSORewriter.Error, .textSharesWritablePage)
         }
     }

@@ -428,6 +428,155 @@ final class EmbedPlannerV3Tests: XCTestCase {
         )
     }
 
+    private static func frontFixups() -> String {
+        fixups(patch: "-0x2000000", keyPage: 0x1200c000, textEnd: 0x2800,
+               readOnly: 0x3000, data: 0x5000)
+            + "# IMAGE_SIZE\t0x12010000\n# FILE_IMAGE_LEN\t0xc000\n"
+    }
+
+    private static func frontPatched() -> [UInt8] {
+        var bytes = [UInt8](repeating: 0, count: 0xc080)
+        store32(&bytes, 4, 0x1000)
+        for (index, byte) in Array("MOD0".utf8).enumerated() { bytes[0x1000 + index] = byte }
+        store32(&bytes, 0x1008, 0x8124)
+        store32(&bytes, 0x100c, 0x1200a000)
+        for offset in 0x3000..<0x9124 { bytes[offset] = UInt8(truncatingIfNeeded: offset >> 8) }
+        for offset in 0xc000..<bytes.count { bytes[offset] = UInt8(truncatingIfNeeded: offset + 1) }
+        bytes[0x9123] = 0x7d
+        return bytes
+    }
+
+    func testSingleFrontPatchPreservesSignedGatesSparseBssAndEveryStoredByte() throws {
+        let original = Self.frontPatched()
+        let plan = try EmbedPlanner.plan(fixups: Self.frontFixups(), patched: original, name: "main",
+                                         gates: "-0x1ffffe0\tsvc\t64\t0x100\n-0x1ffffb8\tcntvct\t18\t0x104\n")
+        XCTAssertEqual(plan.layout?.patchDelta, -0x2000000)
+        XCTAssertEqual(plan.layout?.fileImageLength, 0xc000)
+        XCTAssertEqual(plan.pieces.map { $0.bytes.count }, [0x4000, 0x8000, 0x4000])
+        XCTAssertEqual(plan.guest?.initializedSize, 0x5124)
+        XCTAssertEqual(plan.guest?.bssSize, 0x1200b000 - 0x9124)
+        let embedded = try EmbedPlanner.embed(for: .init(modules: [plan]))
+        var code = embedded.payload
+        code.append(contentsOf: repeatElement(0, count: embedded.trimmedTail))
+        XCTAssertEqual(code.count, 0x14000)
+        XCTAssertEqual(embedded.version, 3)
+        XCTAssertEqual(embedded.gateCount, 2)
+        XCTAssertEqual(Int64(bitPattern: u64(code, 64 + 56)), -0x2000000)
+        XCTAssertEqual(u64(code, 64 + 64), 0x12010000)
+        XCTAssertEqual(u64(code, 64 + 72), 0xc000)
+        XCTAssertEqual(u64(code, 64 + 80), 0)
+        XCTAssertEqual(u64(code, 64 + 88), 0)
+        XCTAssertEqual(u64(code, 64 + 96), 0x1200c000)
+        let table = 64 + 144
+        XCTAssertEqual((0..<3).map { u64(code, table + $0 * 40 + 16) }, [0x8000, 0xc000, 0x4000])
+        XCTAssertEqual((0..<3).map { u64(code, table + $0 * 40 + 24) }, [0x4000, 0x8000, 0x4000])
+        XCTAssertEqual(Array(code[0x8000..<0x14000]), Array(original[..<0xc000]))
+        XCTAssertEqual(Array(code[0x4000..<0x4080]), Array(original[0xc000...]))
+        XCTAssertTrue(code[0x4080..<0x8000].allSatisfy { $0 == 0 })
+        XCTAssertEqual(Int64(bitPattern: u64(embedded.gates, 64)), -0x1ffffe0)
+        XCTAssertEqual(Int64(bitPattern: u64(embedded.gates, 96)), -0x1ffffb8)
+        XCTAssertEqual(u32(embedded.gates, 112), 3)
+        XCTAssertEqual(u32(embedded.gates, 116), 18)
+    }
+
+    func testFrontPatchFollowingTrailingModuleKeepsCanonicalPieceAndGateReferences() throws {
+        let near = try EmbedPlanner.plan(fixups: Self.fixups(), patched: Self.patched(), name: "rtld",
+                                        gates: "0x10020\tsvc\t64\t0x100\n")
+        let front = try EmbedPlanner.plan(fixups: Self.frontFixups(), patched: Self.frontPatched(), name: "main",
+                                         gates: "-0x1ffffe0\tcntpct\t20\t0x104\n")
+        let embedded = try EmbedPlanner.embed(for: .init(modules: [near, front]))
+        let second = 64 + 144
+        XCTAssertEqual(u32(embedded.payload, 20), 6)
+        XCTAssertEqual(u32(embedded.payload, second + 32), 3)
+        XCTAssertEqual(u32(embedded.payload, second + 40), 1)
+        XCTAssertEqual(u32(embedded.payload, second + 44), 1)
+        let table = 64 + 2 * 144 + 3 * 40
+        XCTAssertEqual((0..<3).map { u64(embedded.payload, table + $0 * 40 + 16) }, [0x14000, 0x18000, 0x10000])
+        XCTAssertEqual(Int64(bitPattern: u64(embedded.gates, 96)), -0x1ffffe0)
+    }
+
+    func testUnsupportedProducerSemanticsAreRefusedRatherThanDropped() throws {
+        for field in ["BACK_OFF\t0x12010000", "BACK_LEN\t0x4000", "FPS_STATE_OFF\t0x12010000",
+                      "UE_MALLOC_VT\t0x6000", "UE_MALLOC_SLOT\t1", "FPS_TARGET_PTR\t0x6000",
+                      "MONOLITH_INTERVAL\t0x6000", "NATIVE_FPS_BLOCKED\t0x1", "STEP_MAX\t1",
+                      "RENDER_SCALE\t1", "UE_FIXED_RATE_PTR\t0x6000", "UNITY_TARGET_FPS\t0x6000",
+                      "UNITY_QS_PTR\t0x6000", "UE_CVAR:t.MaxFPS\t0x6000", "DYNAMIC_RESOLUTION\t1"] {
+            XCTAssertThrowsError(try EmbedPlanner.plan(fixups: Self.frontFixups() + "# \(field)\n",
+                                                       patched: Self.frontPatched(), name: "main", gates: "")) { error in
+                guard case .unsupportedProducerLayout("main", _)? = error as? EmbedPlanner.Failure else {
+                    return XCTFail("Expected explicit unsupported-field refusal, got \(error)")
+                }
+            }
+        }
+        for kind in ["obs", "spin"] {
+            XCTAssertThrowsError(try EmbedPlanner.plan(fixups: Self.frontFixups(), patched: Self.frontPatched(),
+                                                       name: "main", gates: "-0x1ffffe0\t\(kind)\t1\t0x100\n")) { error in
+                guard case .unsupportedProducerLayout("main", _)? = error as? EmbedPlanner.Failure else {
+                    return XCTFail("Expected explicit unsupported-gate refusal, got \(error)")
+                }
+            }
+        }
+    }
+
+    func testMalformedFrontGeometryAndMissingSidecarAreRefused() {
+        let source = Self.frontFixups()
+        for (old, new) in [("PATCH_OFF\t-0x2000000", "PATCH_OFF\t-0x2000001"),
+                           ("PATCH_OFF\t-0x2000000", "PATCH_OFF\t-0x8000000000000000"),
+                           ("FILE_IMAGE_LEN\t0xc000", "FILE_IMAGE_LEN\t0xc001"),
+                           ("FILE_IMAGE_LEN\t0xc000", "FILE_IMAGE_LEN\t0x10000"),
+                           ("IMAGE_SIZE\t0x12010000", "IMAGE_SIZE\t0x1200c000"),
+                           ("KEY_PAGE_OFF\t0x1200c000", "KEY_PAGE_OFF\t0x8000"),
+                           ("DATA_OFF\t0x5000", "DATA_OFF\t0x3000"),
+                           ("KEY_KTLS_IDX\t7", "KEY_KTLS_IDX\t4")] {
+            XCTAssertThrowsError(try EmbedPlanner.plan(fixups: source.replacingOccurrences(of: old, with: new),
+                                                       patched: Self.frontPatched(), name: "main", gates: ""))
+        }
+        XCTAssertThrowsError(try EmbedPlanner.plan(fixups: source, patched: Self.frontPatched(), name: "main"))
+        for row in ["-0x1fffff0\tsvc\t64\t0x100", "-0x1ffc004\tsvc\t64\t0x100",
+                    "-0x1ffffe0\tcntpct\t29\t0x100", "-0x1ffffe0\tsvc\t64\t0x2800",
+                    "-0x1ffffe0\tsvc\t64\t0x0", "-0x1ffffe0\tsvc\t64\t0x100\textra"] {
+            XCTAssertThrowsError(try EmbedPlanner.plan(fixups: source, patched: Self.frontPatched(),
+                                                       name: "main", gates: row + "\n"))
+        }
+    }
+
+    func testFrontPatchCannotLoseInitializedBytesOrMapBssFromTheFile() {
+        var badMagic = Self.frontPatched()
+        Self.store32(&badMagic, 0x1000, 0)
+        var unaligned = Self.frontPatched()
+        Self.store32(&unaligned, 0x1008, 0x8125)
+        var nonzeroPadding = Self.frontPatched()
+        nonzeroPadding[0x9124] = 1
+        var bssOverlap = Self.frontPatched()
+        Self.store32(&bssOverlap, 0x100c, 0x1200c000)
+        for bytes in [badMagic, unaligned, nonzeroPadding, bssOverlap, Array(Self.frontPatched().prefix(0xc000))] {
+            XCTAssertThrowsError(try EmbedPlanner.plan(fixups: Self.frontFixups(), patched: bytes,
+                                                       name: "main", gates: ""))
+        }
+        let smallReservation = Self.frontFixups().replacingOccurrences(of: "PATCH_OFF\t-0x2000000",
+                                                                       with: "PATCH_OFF\t-0x4000")
+        let oversized = Self.frontPatched() + [UInt8](repeating: 0, count: 0x4000)
+        XCTAssertThrowsError(try EmbedPlanner.plan(fixups: smallReservation, patched: oversized,
+                                                   name: "main", gates: ""))
+    }
+
+    func testIncompleteDuplicateAndMixedIndexedMetadataCannotDiscardGates() throws {
+        for suffix in ["# PATCH_OFF\t0x10000\n", "# unknown\t0x1\n", "relocation\t0x1234\n"] {
+            XCTAssertThrowsError(try EmbedPlanner.plan(fixups: Self.fixups() + suffix, patched: Self.patched(),
+                                                       name: "main", gates: ""))
+        }
+        let row = "0x10020\tsvc\t64\t0x100\n"
+        XCTAssertThrowsError(try EmbedPlanner.plan(fixups: Self.fixups(), patched: Self.patched(),
+                                                   name: "main", gates: row + row))
+        let missing = Self.fixups().replacingOccurrences(of: "# KEY_K18_IDX\t4\n", with: "")
+        XCTAssertThrowsError(try EmbedPlanner.plan(fixups: missing, patched: Self.patched(), name: "main", gates: ""))
+        XCTAssertThrowsError(try EmbedPlanner.plan(fixups: Self.fixups(indexed: false), patched: Self.patched(),
+                                                   name: "main", gates: row))
+        let indexed = try EmbedPlanner.plan(fixups: Self.fixups(), patched: Self.patched(), name: "main", gates: row)
+        let legacy = try EmbedPlanner.plan(fixups: Self.fixups(indexed: false), patched: Self.patched(), name: "sdk")
+        XCTAssertThrowsError(try EmbedPlanner.embed(for: .init(modules: [indexed, legacy])))
+    }
+
     func testAPatchAreaInsideTheInitializedImageIsNotProduced() {
         XCTAssertThrowsError(
             try EmbedPlanner.plan(

@@ -15,9 +15,9 @@
 #define TARGET_OS_IPHONE 1
 #include "../../Host/host/loader.c"
 #include "../../Host/host/hle.c"
+#include "../../Host/host/thread.c"
 
 struct dm_flags g_flag;
-uint64_t unimpl_stubs[MAX_STUB];
 static unsigned seal_calls;
 void *hlecount_wrap(const char *kind, const char *name, void *fn) { (void)kind; (void)name; (void)fn; abort(); }
 int svc_nro_deactivate(module_t *m) { (void)m; abort(); }
@@ -126,6 +126,8 @@ static void empty_directory(const char *path) {
     assert(closedir(dir) == 0);
 }
 
+#include "execution.c"
+
 int main(int argc, char **argv) {
     assert(argc == 3);
     assert(sysconf(_SC_PAGESIZE) == 0x4000);
@@ -211,7 +213,7 @@ int main(int argc, char **argv) {
     assert(dm_module_source_gate(empty_source, 0, &empty_gate) != NULL);
     assert(m->size == sizeof expected && m->image_size == sizeof expected && m->file_image_len == 0xc000);
     assert(m->patch_off == 0x20000 && m->key_page_off == 0x10000 && m->key_page_size == 0x4000);
-    assert(m->text_end == 0x18 && m->ro_off == 0x4000 && m->data_off == 0x8000);
+    assert(m->text_end == 0x1000 && m->ro_off == 0x4000 && m->data_off == 0x8000);
     assert((const uint8_t *)empty_m->dyn == empty_m->base + 0x3100 && empty_m->nsym == 1);
     assert((const uint8_t *)m->dyn == m->base + 0x4100 && m->nsym == 1);
     for (unsigned k = 0; k < KEY_N; k++) {
@@ -286,6 +288,7 @@ int main(int argc, char **argv) {
         assert(g_gate[slot].ret == ret && g_gate[slot].kind == kinds[i]);
         assert(g_gate[slot].arg == arguments[i] && g_gate[slot].orig == row.orig_offset);
     }
+    execute_x18(m);
     assert(CC_SHA256(code, (CC_LONG)code_size, after) && !memcmp(after, code_hash, sizeof after));
     assert(CC_SHA256(meta, (CC_LONG)meta_size, after) && !memcmp(after, meta_hash, sizeof after));
     assert(vm_deallocate(mach_task_self(), (vm_address_t)empty_m->base, empty_m->size) == KERN_SUCCESS);
@@ -298,6 +301,6 @@ int main(int argc, char **argv) {
     free(g_force_hits);
     free(g_fidx);
     dm_module_source_close();
-    printf("PASS: signed v3 load_modules executed ARM64 leaf return=%#x; mapped gates, keys, sparse BSS and indexed RELATIVE relocation; no King guest code executed\n", actual_return);
+    printf("PASS: signed v3 load_modules executed ARM64 leaf return=%#x and actual producer-generated x18/w18, memory/writeback, branch/call, TLS/TLR/CTR and x18 counter paths on two pthreads with GP/SIMD/flags/SP/LR/stack/host-x18 canaries; mapped gates, keys, sparse BSS and indexed RELATIVE relocation; no King guest code executed\n", actual_return);
     return 0;
 }

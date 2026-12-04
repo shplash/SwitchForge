@@ -103,7 +103,7 @@ enum NSORewriteArtifacts {
             let result: NSORewriter.NxNativeResult
             do {
                 let module = try load(exefs.appendingPathComponent(name))
-                result = try NSORewriter.rewriteForNxNative(module: module, isolatedKingProbe: true)
+                result = try NSORewriter.rewriteForNxNative(module: module, name: name)
             } catch {
                 throw Failure.module(name, error.localizedDescription)
             }
@@ -114,6 +114,9 @@ enum NSORewriteArtifacts {
             try Data(result.patched).write(to: staging.appendingPathComponent("\(name).patched.bin"))
             try Data(result.fixups.utf8).write(to: staging.appendingPathComponent("\(name).fixups.tsv"))
             try Data(result.gates.utf8).write(to: staging.appendingPathComponent("\(name).gates.tsv"))
+            for (suffix, contents) in result.sidecars {
+                try Data(contents.utf8).write(to: staging.appendingPathComponent("\(name).\(suffix)"))
+            }
             summaries.append(Summary(name: name, frontPatch: result.patchOffset < 0,
                                      storedBytes: result.patched.count, gateCount: gates,
                                      outstandingSites: result.outstanding.reduce(0) { $0 + $1.count },

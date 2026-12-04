@@ -139,7 +139,7 @@ int main(int argc, char **argv) {
     unsetenv("DM_EMBED_TAG");
     create_keys();
     check(argv[1], "main", 0x20000, 0x10000);
-    check(argv[1], "sdk", -0x1000000, 0x1200c000);
+    check(argv[1], "sdk", -0x2000000, 0x1200c000);
     for (unsigned k = 0; k < KEY_N; ++k) assert(pthread_key_delete(key_value(k)) == 0);
     puts("Vendored NxNative mapped signed trailing and front patches; six gate returns, sparse BSS, and two relative relocations checked");
     return 0;

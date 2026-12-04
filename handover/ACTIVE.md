@@ -1,6 +1,22 @@
 # Embedded module loading
 
-## Current task — 2026-12-04 upstream reuse and bounded fixes
+## Current task — 2026-12-04 native x18 producer integration
+
+User authorised completing the x18/w18 producer integration, tests, scoped commit/push and CI on `feature/nxnative-x18-integration`, starting `af465cd9a374e08171f5ea67627224ff2e0c43c9`. Preserve main, PR #7, README, the two existing mode-only Host scripts, all game/key material and King normal-launch quarantine. No paid assessors or device control.
+
+### Implementation and current evidence
+- Production Swift staging now calls the statically linked Rust C ABI around iBuilder's callable NxNative rewriter, pinned `5b8d815c0b4accc63c4591e141caa2b667b31421`. Exact archive/file digests, Cargo lock and bundled dependency licences are tracked. Python is an offline oracle only, not an app runtime dependency. One Rayon worker; bounded input; explicit owned buffers and panic/error reporting.
+- Local native debug build completed; CLI ABI/version and all 62 materialized-source hashes were verified. Seven focused ABI/ownership/panic regressions and the final 13-fixture native/Python byte-parity suite passed. One earlier oracle run hit its 60-second subprocess timeout under concurrent load; the isolated case and the full suite passed afterward without weakening the timeout or assertions. This is code-generation evidence, not generated ARM64 execution.
+- Swift preserves producer code and audit sidecars, adds only final zero mapping-page padding, and retains the build-specific King CTR diagnostic source/stub contract. Single-front v3 packing preserves the signed delta and sparse BSS. Dual patches, OBS/SPIN gates and operational metadata not transported by v3 fail explicitly; no metadata is silently discarded.
+- Converter link failures for indexed metadata, missing template/reservations or non-v3 output now stop packaging instead of presenting a payload-free IPA as game integration. Legacy behavior is preserved.
+- Real native processing exposed invalid old synthetic unwind metadata; fixtures were corrected rather than weakening the producer. Both corrected trailing/front raw fixtures rewrite successfully. Profile tests (4), quarantine tests (3, including 17 native guard cases), source checks and whitespace passed. The attempted full local portable layout script cannot run because `swiftc` is absent; no new Swift/XCTest or Darwin pass is claimed.
+- Signed-index execution fixture now stages original hash-valid NSOs and includes actual ordinary-x18/K18 paths, production counter gates, TLS/TLR, thread-safe ABI canaries, a deliberately corrupting negative control and 64 synchronized iterations on each of two pthreads. Fixture/code-generation checks passed; new ARM64 canary cross-assembly passed. Swift staging, signing/mapping and all native execution remain CI-only.
+- Fresh real King native CLI processing completed only rtld (4.524 seconds, 66,328 bytes, six SVC plus three unsupported SPIN gates). Main/subsdk0/subsdk1 reached 180-second limits; SDK was interrupted by the task budget after 92.450 seconds. Input hashes remained unchanged; no full-set packing or runtime result is established. Evidence is under `/var/minis/shared/switchforge-native-x18-20261204/151516Z-2c2d263d/` and `152814Z-sdk-a3f77d/`. The CLI was rebuilt concurrently between attempts; their exact binary hashes are recorded separately, not represented as one uniform test. SPIN support is a necessary scoped follow-up, never a reason to strip rows. An opt-in CI dispatch can build a pinned static ARM64 Linux audit tool to avoid repeating expensive unoptimized builds under iSH; no game files are uploaded.
+
+### Immediate next action
+Finish bounded native ABI and signed-fixture work; run exact-revision app, native/oracle and signed-index CI after scoped commit/push. Fix actual failures without bypasses. Record exact SHA/run IDs and King processing outcomes in central Progress/Overview. Keep unknown operational semantics refused and ordinary King initialization quarantined.
+
+## Historical task — 2026-12-04 upstream reuse and bounded fixes
 
 Branch `feature/nxnative-x18-integration`, starting HEAD `4b78167ab1d727d5ae538f975671ca63b9ab8c6c`. The user authorised both completing the read-only nxnative/NusaNX/iBuilder audit and finishing scoped fixes with tests, commit/push and CI. Preserve main, PR #7, the ordinary King quarantine, the existing two script-mode changes and this historical record. No README edits, game/key uploads, paid assessors or device control.
 

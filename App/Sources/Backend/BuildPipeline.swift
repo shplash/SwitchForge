@@ -1461,10 +1461,10 @@ struct BuildPipeline {
 
     /// The converter's link stage: same stage, with the NxNative artifacts as its input.
     static func linkConverterStage(context: Context, report: Reporter) async -> StageOutcome {
-        await linkStage(context: context, report: report)
+        await linkStage(context: context, report: report, requireIndexedPayload: true)
     }
 
-    private static func linkStage(context: Context, report: Reporter) async -> StageOutcome {
+    private static func linkStage(context: Context, report: Reporter, requireIndexedPayload: Bool = false) async -> StageOutcome {
         let buildFolder = context.layout.builds
             .appendingPathComponent(context.jobID.uuidString, isDirectory: true)
         let output = buildFolder.appendingPathComponent("linked", isDirectory: true)
@@ -1475,6 +1475,9 @@ struct BuildPipeline {
         // `rewrite/`. The v3 index is built from the former's fields, so it is read first
         // when it is there, and a build with only the legacy output keeps the v1/v2 payload.
         let indexed = buildFolder.appendingPathComponent(NSORewriteArtifacts.directoryName, isDirectory: true)
+        if requireIndexedPayload && !manager.fileExists(atPath: indexed.appendingPathComponent("main.fixups.tsv").path) {
+            return .failed("The native producer did not publish an indexed main module. No game IPA was produced.")
+        }
         let legacy = buildFolder.appendingPathComponent("rewrite", isDirectory: true)
         let rewrite = manager.fileExists(atPath: indexed.appendingPathComponent("main.fixups.tsv").path)
             ? indexed : legacy
@@ -1509,6 +1512,9 @@ struct BuildPipeline {
         case .none:
             Diagnostics.warn(.macho, "No MH_EXECUTE in the bundle to use as a template")
             report(LogLine(level: .warn, text: "  " + noTemplateNote(templateChoice)))
+            if requireIndexedPayload {
+                return .failed("The converter has no usable executable template. No game IPA was produced.")
+            }
             return .skipped(noTemplateNote(templateChoice))
         }
 
@@ -1522,6 +1528,9 @@ struct BuildPipeline {
             // then records.
             Diagnostics.error(.macho, "The rewritten modules do not describe a placeable layout", error)
             report(LogLine(level: .warn, text: "  " + error.localizedDescription))
+            if requireIndexedPayload {
+                return .failed("The native producer output cannot be indexed: \(error.localizedDescription) No game IPA was produced.")
+            }
             return .skipped(
                 "The rewritten modules do not describe a placeable layout, so the game's code is **not** in "
                     + "this build: \(error.localizedDescription) The build continues so the rest of the "
@@ -1533,7 +1542,7 @@ struct BuildPipeline {
             Diagnostics.info(.macho, "\(module.name) planned", [
                 "build \(module.buildID)",
                 "text ends at 0x\(String(module.textEnd, radix: 16))",
-                "patch area at 0x\(String(module.patchOffset, radix: 16))",
+                "patch area at \(module.layout?.patchDelta.description ?? String(module.patchOffset))",
                 "sections \(module.sectionList.joined(separator: ", "))",
                 "reserves \(module.reservedBytes) byte(s)"
             ])
@@ -1556,6 +1565,9 @@ struct BuildPipeline {
             // the file, and stopping the run for it would deny every later stage its chance.
             Diagnostics.error(.macho, "The template executable could not be read", error)
             report(LogLine(level: .warn, text: "  \(template.lastPathComponent) could not be parsed."))
+            if requireIndexedPayload {
+                return .failed("The converter template is invalid: \(error.localizedDescription) No game IPA was produced.")
+            }
             return .skipped(
                 "The template executable \(template.lastPathComponent) could not be parsed: "
                     + "\(error.localizedDescription) The game's code is **not** in this build, and the "
@@ -1564,6 +1576,9 @@ struct BuildPipeline {
         }
 
         guard let reserved = templateImage.section("__TEXT", "__dmcode") else {
+            if requireIndexedPayload {
+                return .failed("The converter template has no signed __TEXT,__dmcode reservation. No game IPA was produced.")
+            }
             return .skipped(
                 "The template executable has no __TEXT,__dmcode section, so there is nowhere to write the "
                     + "game's code. That section is reserved at link time by ExecutableReservation.c, so this "
@@ -1582,9 +1597,15 @@ struct BuildPipeline {
                     + "\(error.localizedDescription) Nothing was written."
             )
         }
+        if requireIndexedPayload && embedded.version != 3 {
+            return .failed("The native producer output did not preserve the v3 indexed layout. No game IPA was produced.")
+        }
         let payload = embedded.payload
         let gateSection = templateImage.section("__TEXT", "__dmmeta")
         if embedded.version == 3 && gateSection == nil {
+            if requireIndexedPayload {
+                return .failed("The converter template has no signed __TEXT,__dmmeta gate reservation. No game IPA was produced.")
+            }
             return .skipped(
                 "The template executable has no __TEXT,__dmmeta section, so the gate table a v3 index needs has "
                     + "nowhere to go. That section is reserved at link time by ExecutableReservation.c. The game's "

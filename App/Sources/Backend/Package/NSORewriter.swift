@@ -178,10 +178,14 @@ enum NSORewriter {
         )
     }
 
-    /// An opt-in producer for the vendored loader ABI, not the DMMODIDX launch path.
+    /// Production producer for the vendored loader ABI and signed DMMODIDX launch path.
     /// Stubs and sidecars must stay together. Callers must validate the complete code
     /// layout, counted-but-unhandled sites, and process-wide gate budget before use.
-    static func rewriteForNxNative(module: NSO.Module, isolatedKingProbe: Bool = false) throws -> NxNativeResult {
+    static func rewriteForNxNative(module: NSO.Module, name: String = "main") throws -> NxNativeResult {
+        try X18Producer.rewrite(module: module, name: name)
+    }
+
+    static func rewriteDiagnosticForNxNative(module: NSO.Module, isolatedKingProbe: Bool = false) throws -> NxNativeResult {
         let layout = try Geometry(module)
         guard try roundUp(layout.textEnd, pageAlignment) <= layout.data else {
             throw Error.textSharesWritablePage

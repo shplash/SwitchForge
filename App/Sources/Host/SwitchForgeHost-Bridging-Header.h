@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 #include "KingProbeReport.h"
+#include "../../../Producer/include/sf_x18.h"
 
 typedef struct {
     char name[16];

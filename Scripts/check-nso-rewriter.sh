@@ -8,14 +8,22 @@ nso=App/Sources/Backend/Package
 check=Scripts/nso-rewriter-check
 tests="$work/Tests/RewriteTests"
 mkdir -p "$tests" "$work/signed-sidecars"
-cp "$nso/NSO.swift" "$nso/KingX18Safety.swift" "$nso/NSORewriter.swift" "$nso/NxNativeStubs.swift" "$nso/NSORewriteArtifacts.swift" \
-  App/Tests/NSORewriterTests.swift "$check/Support.swift" "$tests/"
+bash Scripts/build-x18-producer.sh macosx
+library="$PWD/Producer/lib/macosx/$(uname -m)"
+cp "$nso/NSO.swift" "$nso/KingX18Safety.swift" "$nso/NSORewriter.swift" "$nso/NxNativeStubs.swift" "$nso/NSORewriteArtifacts.swift" "$nso/X18Producer.swift" \
+  App/Tests/NSORewriterTests.swift App/Tests/X18ProducerTests.swift "$check/Support.swift" "$tests/"
+cp App/Sources/Backend/MachO/{EmbedPlanner,MachO,MachOWriter}.swift App/Sources/Backend/Modules/ModuleManifest.swift "$tests/"
+mkdir -p "$work/CProducer/include"
+cp Producer/include/sf_x18.h App/Sources/Backend/Modules/ModuleIndexV3.h "$work/CProducer/include/"
+cp App/Sources/Backend/Modules/ModuleIndexV3.c "$work/CProducer/"
+printf '%s\n' '#include "sf_x18.h"' '#include "ModuleIndexV3.h"' > "$work/CProducer/include/SFX18Producer.h"
 cp "$check/main.swift" "$tests/LoaderSidecarTests.swift"
-cat > "$work/Package.swift" <<'SWIFT'
+cat > "$work/Package.swift" <<SWIFT
 // swift-tools-version: 5.9
 import PackageDescription
 let package = Package(name: "RewriteCheck", platforms: [.macOS(.v13)], targets: [
-    .testTarget(name: "RewriteTests")
+    .target(name: "SFX18Producer", path: "CProducer", linkerSettings: [.unsafeFlags(["-L$library", "-lswitchforge_x18", "-liconv", "-framework", "Security", "-framework", "CoreFoundation", "-framework", "SystemConfiguration"])]),
+    .testTarget(name: "RewriteTests", dependencies: ["SFX18Producer"])
 ])
 SWIFT
 SWITCHFORGE_SYNTHETIC_REWRITE_DIR="$work" xcrun swift test --package-path "$work"

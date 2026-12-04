@@ -1,0 +1,42 @@
+[package]
+name = "switchforge-x18-producer"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT"
+publish = false
+
+[lib]
+name = "switchforge_x18"
+crate-type = ["staticlib", "rlib"]
+
+[[bin]]
+name = "sf-x18-producer"
+path = "src/main.rs"
+
+[dependencies]
+ibuilder-rewrite = { path = ".vendor/ibuilder/crates/ibuilder-rewrite" }
+rayon = "=1.12.0"
+
+[workspace]
+resolver = "3"
+members = ["."]
+exclude = [".vendor/ibuilder"]
+
+[workspace.package]
+edition = "2024"
+version = "0.1.0"
+license = "MIT"
+
+[workspace.dependencies]
+rayon = "=1.12.0"
+memmap2 = "0.9"
+sha2 = "0.11"
+lz4_flex = "0.14"
+libc = "0.2"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "unwind"

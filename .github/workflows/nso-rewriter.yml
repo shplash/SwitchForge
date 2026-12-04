@@ -1,9 +1,17 @@
 name: Check NSO rewrite ABI
 
 on:
+  workflow_dispatch:
   push:
-    branches: [runtime/embedded-modules, runtime/king-first-launch]
+    branches: [runtime/embedded-modules, runtime/king-first-launch, feature/nxnative-x18-integration]
     paths:
+      - 'Producer/**'
+      - 'Scripts/build-x18-producer.sh'
+      - 'Scripts/vendor-x18-producer.py'
+      - 'Scripts/check-x18-oracle.sh'
+      - 'Scripts/tests/test_x18_native.py'
+      - 'App/Sources/Backend/Package/X18Producer.swift'
+      - 'App/Tests/X18ProducerTests.swift'
       - 'App/Sources/Backend/ConverterPipeline.swift'
       - 'App/Sources/Model/AppModel.swift'
       - 'App/Sources/Backend/Package/NSO*.swift'
@@ -28,9 +36,60 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  native-arm64-tool:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build the pinned static ARM64 Linux audit tool
+        env:
+          CC_aarch64_unknown_linux_musl: musl-gcc
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y musl-tools
+          python3 -B Scripts/vendor-x18-producer.py
+          rustup toolchain install 1.100.1 --profile minimal --no-self-update
+          rustup target add --toolchain 1.100.1 aarch64-unknown-linux-musl
+          cargo +1.100.1 build --manifest-path Producer/Cargo.toml --locked --release --target aarch64-unknown-linux-musl --bin sf-x18-producer
+          mkdir -p native-arm64-tool
+          cp Producer/target/aarch64-unknown-linux-musl/release/sf-x18-producer native-arm64-tool/
+          cp Producer/THIRD_PARTY_LICENSES.txt Producer/LICENSE-iBuilder.txt native-arm64-tool/
+          printf '%s\n' "$GITHUB_SHA" > native-arm64-tool/revision
+          native-arm64-tool/sf-x18-producer --version
+          file native-arm64-tool/sf-x18-producer
+          (cd native-arm64-tool && sha256sum sf-x18-producer > sha256)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-arm64-tool-${{ github.sha }}
+          path: native-arm64-tool/
+          retention-days: 7
+  native-producer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Test the pinned native ABI and Python oracle parity
+        run: |
+          set -euo pipefail
+          python3 -B Scripts/vendor-x18-producer.py
+          python3 -B Scripts/vendor-x18-producer.py --verify
+          rustup toolchain install 1.100.1 --profile minimal --no-self-update
+          cargo +1.100.1 test --manifest-path Producer/Cargo.toml --locked
+          cargo +1.100.1 build --manifest-path Producer/Cargo.toml --locked --bin sf-x18-producer
+          python3 -m venv "$RUNNER_TEMP/x18-oracle"
+          "$RUNNER_TEMP/x18-oracle/bin/python" -m pip install capstone==5.0.3
+          export PATH="$RUNNER_TEMP/x18-oracle/bin:$PATH"
+          SF_X18_CLI="$PWD/Producer/target/debug/sf-x18-producer" bash Scripts/check-x18-oracle.sh
   rewriter:
     runs-on: macos-15
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
         with:

@@ -13,6 +13,8 @@ settings:
     SWIFT_VERSION: "5.0"
     IPHONEOS_DEPLOYMENT_TARGET: "26.0"
     TARGETED_DEVICE_FAMILY: "1,2"
+    LIBRARY_SEARCH_PATHS: "$(SRCROOT)/Producer/lib/$(PLATFORM_NAME)/$(CURRENT_ARCH)"
+    OTHER_LDFLAGS: "$(inherited) -lswitchforge_x18 -liconv -framework Security -framework CoreFoundation -framework SystemConfiguration"
 
 targets:
   SwitchForge:
@@ -22,6 +24,8 @@ targets:
       - path: App/Sources
       - path: THIRD_PARTY_NOTICES.md
       - path: LICENSE
+      - path: Producer/THIRD_PARTY_LICENSES.txt
+      - path: Producer/LICENSE-iBuilder.txt
       # The host, in the app's own target rather than behind a static library: the NVN
       # entry points (`nvn_thunks.S`) and the HLE tables are reached by the loader through
       # this executable, so nothing of them may be left out by the linker as unused.
@@ -74,6 +78,9 @@ targets:
       # every one of its functions twice.
       - path: Host/third_party/vulkan-headers/include
     preBuildScripts:
+      - name: Build the native x18 producer
+        basedOnDependencyAnalysis: false
+        script: bash "${SRCROOT}/Scripts/build-x18-producer.sh"
       - name: Generate the host's game profile and shader libraries
         basedOnDependencyAnalysis: false
         script: |
@@ -154,6 +161,7 @@ targets:
         # The frameworks are the ones the host's own link uses, plus CoreText for the
         # gamepad's labels.
         OTHER_LDFLAGS: >-
+          $(inherited)
           -Wl,-headerpad,0x8000
           -framework Metal -framework MetalFX -framework QuartzCore -framework UIKit
           -framework WebKit -framework UserNotifications -framework GameController
@@ -231,12 +239,16 @@ targets:
       - path: App/Sources/Backend/IPA
       - path: App/Sources/Model/Models.swift
       - path: App/Sources/Model/Storage.swift
+    preBuildScripts:
+      - name: Build the native x18 producer
+        basedOnDependencyAnalysis: false
+        script: bash "${SRCROOT}/Scripts/build-x18-producer.sh"
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.shplash.switchforge.tests
         GENERATE_INFOPLIST_FILE: YES
         CODE_SIGNING_ALLOWED: NO
-        SWIFT_OBJC_BRIDGING_HEADER: App/Sources/Backend/Modules/ModuleIndexV3.h
+        SWIFT_OBJC_BRIDGING_HEADER: App/Sources/Host/SwitchForgeTests-Bridging-Header.h
         HEADER_SEARCH_PATHS:
           - $(SRCROOT)/App/Tests/Fixtures/ProbeBootProfile
           - $(SRCROOT)/Host/host

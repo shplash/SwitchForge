@@ -63,6 +63,19 @@ func verifyPieces(_ code: [UInt8]) {
     }
     require(MachO.readU32(code, offsets[3] + 4) == 0x4000, "main MOD0 pointer moved")
     require(Array(code[offsets[4]..<(offsets[4] + 4)]) == Array("MOD0".utf8), "main MOD0 not at indexed W offset")
+    require(MachO.readU64(code, 64 + 144 + 104) == 0x1000, "main must retain the original expanded TEXT extent")
+    let nativeSites = [0x14, 0x100, 0x120, 0x140, 0x144, 0x148, 0x180, 0x184, 0x188,
+                       0x1c0, 0x1c4, 0x200, 0x204, 0x240, 0x248, 0x24c, 0x280, 0x284,
+                       0x288, 0x304, 0x308, 0x340, 0x344, 0x3c0, 0x3c4, 0x400, 0x404,
+                       0x440, 0x444, 0x480, 0x484, 0x4c0, 0x4c4, 0x4c8, 0x500, 0x504]
+    for site in nativeSites {
+        let instruction = MachO.readU32(code, offsets[3] + site)
+        require(instruction >> 26 == 5, "native x18/TLS/CTR site was not rewritten")
+        var words = Int64(instruction & 0x03ff_ffff)
+        if words & 0x0200_0000 != 0 { words -= 0x0400_0000 }
+        let target = Int64(site) + words * 4
+        require(target >= 0x20000 && target < 0x24000, "native x18 branch misses signed patch")
+    }
     for i in 0..<3 {
         let site = 8 + i * 4
         let instruction = MachO.readU32(code, offsets[3] + site)

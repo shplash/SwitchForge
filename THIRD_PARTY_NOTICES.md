@@ -8,8 +8,9 @@ SwitchForge is licensed under MIT. This file records third-party components and 
 pre-sign Swift stub emitter in `App/Sources/Backend/Package/NxNativeStubs.swift`
 adapts the gate and thread-slot ABI from `dm/tools/patch_nso.py` and `nso_asm.py`
 at `a2b819fd787a7370776edce5936e6a9577961150`. The Swift port narrows the scope to
-fixed system-register/SVC encodings and adds checked ranges. No Python or
-Capstone dependency is included by this change.
+fixed system-register/SVC encodings and adds checked ranges. The diagnostic Swift
+emitter does not depend on Python or Capstone; the complete native producer below
+statically links Capstone.
 
 MIT License
 
@@ -32,6 +33,20 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+## Native x18 producer
+
+The statically linked `Producer` library calls the MIT-licensed `ibuilder-rewrite`,
+`ibuilder-a64` and `ibuilder-nso` crates from
+[Absenti/iBuilder](https://github.com/Absenti/iBuilder) at
+`5b8d815c0b4accc63c4591e141caa2b667b31421`. These are the callable Rust port of
+NxNative's producer, not iBuilder's application, signing or runtime framework.
+`LICENSE-iBuilder.txt` preserves its MIT licence and copyright. The upstream
+NxNative attribution and all linked dependency licence texts, including Capstone's
+BSD and LLVM notices, are bundled in `THIRD_PARTY_LICENSES.txt`. Dependency versions
+and checksums are fixed in `Producer/Cargo.lock`. Swift serializes already-validated
+NSO images; the wrapper chooses one worker, disables external game profiles, catches
+producer failures and preserves all output sidecars.
 
 ## Researched but not incorporated
 
