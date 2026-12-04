@@ -86,9 +86,9 @@ final class EmbedPlannerV3Tests: XCTestCase {
         for (i, word) in stubWords.enumerated() { store32(&bytes, stub + i * 4, word) }
         if kind == 6 {
             store32(&bytes, Int(original), 0xb940_0008)
-            store32(&bytes, Int(original) + 4, branch(from: original + 4, to: delta + 0x68))
+            store32(&bytes, Int(original) + 4, branch(from: original + 4, to: delta))
             store32(&bytes, filePatch, 0xb940_0008)
-            store32(&bytes, filePatch + 4, 0x3400_0008 | (0x3c / 4 << 5))
+            store32(&bytes, filePatch + 4, branch(from: delta + 4, to: delta + 0x40))
             store32(&bytes, filePatch + 8, branch(from: delta + 8, to: delta + 0x70))
             store32(&bytes, filePatch + 0x64, branch(from: delta + 0x64, to: delta))
             store32(&bytes, filePatch + 0x68, 0x3400_0008 | (UInt32(truncatingIfNeeded: -0x68 / 4) & 0x7ffff) << 5)
