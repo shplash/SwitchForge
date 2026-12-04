@@ -97,9 +97,11 @@ final class NSORewriterTests: XCTestCase {
     }
 
     func testNativeRewriteFailsClosedForUnmodeledInstructions() throws {
-        let input = Self.module(text: [0xFFFF_FFFF], fixtureHeader: true)
-        XCTAssertThrowsError(try NSORewriter.rewriteForNxNative(module: input)) {
-            XCTAssertEqual($0 as? NSORewriter.Error, .unvalidatedX18Instruction(8, 0xFFFF_FFFF))
+        for word in [UInt32(0), 0xFFFF_FFFF] {
+            let input = Self.module(text: [word], fixtureHeader: true)
+            XCTAssertThrowsError(try NSORewriter.rewriteForNxNative(module: input)) {
+                XCTAssertEqual($0 as? NSORewriter.Error, .unvalidatedX18Instruction(8, word))
+            }
         }
     }
 
@@ -328,6 +330,9 @@ final class NSORewriterTests: XCTestCase {
                                 fixtureHeader: true)
         // Looks like code but is inside the in-text MOD0 record; preserve every word.
         input.header.segments[0].size = 0x50
+        for offset in [0x24, 0x28, 0x2C, 0x4C] {
+            NSORewriter.writeU32(&input.image, offset, Self.nop)
+        }
         NSORewriter.writeU32(&input.image, 4, 0x30)
         NSORewriter.writeU32(&input.image, 0x30, 0x3044_4F4D)
         NSORewriter.writeU32(&input.image, 0x38, Self.svc64)

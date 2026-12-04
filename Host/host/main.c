@@ -5,6 +5,7 @@
 #include "../gfx/nvn/dmsh_chain.h"
 #include <CoreFoundation/CoreFoundation.h>
 #include <stdatomic.h>
+#include <strings.h>
 #include <sys/resource.h>
 #include <sys/sysctl.h>
 #include <sys/proc.h>
@@ -27,7 +28,7 @@ static void guest_main(void) {
     };
     for (int i = 0; i < g_nmod; i++) {
         for (size_t k = 0; k < sizeof king_x18_builds / sizeof *king_x18_builds; k++) {
-            if (!strcmp(g_mod[i].build_id, king_x18_builds[k]))
+            if (!strcasecmp(g_mod[i].build_id, king_x18_builds[k]))
                 die("King init refused: %s contains ordinary x18/w18 uses; only checked diagnostic probes are permitted", g_mod[i].name);
         }
     }

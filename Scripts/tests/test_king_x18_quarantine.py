@@ -27,13 +27,28 @@ class KingX18QuarantineTests(unittest.TestCase):
         self.assertEqual(set(re.findall(r'"([0-9a-f]{32})"', swift)), EXPECTED)
         self.assertEqual(set(re.findall(r'"([0-9a-f]{32})"', native_guard())), EXPECTED)
 
+    def test_manifestless_source_checks_embedded_quarantine_before_boot(self):
+        source = (ROOT / 'App/Sources/Host/HostRuntime.swift').read_text()
+        prepare = source.split('static func prepare() async -> Bool {', 1)[1].split('\n    ///', 1)[0]
+        snapshot = prepare.index('sf_loaded_module_snapshot(')
+        quarantine = prepare.index('KingX18Safety.requiresQuarantine(buildID: buildID)')
+        refusal = prepare.index('indexMessage = KingX18Safety.refusal', quarantine)
+        rejected = prepare.index('return false', refusal)
+        boot = prepare.index('return dm_ios_main() != 0')
+        self.assertLess(snapshot, quarantine)
+        self.assertLess(quarantine, refusal)
+        self.assertLess(rejected, boot)
+        self.assertIn('withUnsafeBytes(of: &row.buildID)', prepare[snapshot:quarantine])
+
     def test_production_guard_refuses_before_guest_initialization(self):
         prefix = r'''
 #include <assert.h>
+#include <ctype.h>
 #include <setjmp.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 struct module { const char *name; const char *build_id; };
 static struct module g_mod[6];
 static int g_nmod, initialized, refused, cases;
@@ -66,6 +81,11 @@ int main(void) {
         g_nmod = 2;
         g_mod[0] = (struct module){"other", unknown};
         g_mod[1] = (struct module){"audited", ids[i]};
+        check(1);
+        char upper[33];
+        for (unsigned j = 0; j < sizeof upper; j++)
+            upper[j] = (char)toupper((unsigned char)ids[i][j]);
+        g_mod[1] = (struct module){"audited-uppercase", upper};
         check(1);
         g_nmod = 1;
     }

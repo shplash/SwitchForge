@@ -45,6 +45,23 @@ enum HostRuntime {
                     + "\(version), which this build cannot map for play."
                 return false
             }
+            if version == 3 {
+                var rows = [SFLoadedModuleSnapshot](repeating: SFLoadedModuleSnapshot(), count: 64)
+                if let error = sf_loaded_module_snapshot(&rows, UInt32(rows.count), &moduleCount, &gateCount) {
+                    indexMessage = String(cString: error)
+                    return false
+                }
+                for var row in rows.prefix(Int(moduleCount)) {
+                    let buildID = withUnsafeBytes(of: &row.buildID) { buffer -> String in
+                        guard let base = buffer.baseAddress else { return "" }
+                        return String(cString: base.assumingMemoryBound(to: CChar.self))
+                    }
+                    if KingX18Safety.requiresQuarantine(buildID: buildID) {
+                        indexMessage = KingX18Safety.refusal
+                        return false
+                    }
+                }
+            }
             indexMessage = nil
             return dm_ios_main() != 0
         }
