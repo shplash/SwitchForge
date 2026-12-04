@@ -25,7 +25,7 @@ xcrun swiftc --version > "$work/tool-versions"
 xcrun clang --version >> "$work/tool-versions"
 uname -a >> "$work/tool-versions"
 xcrun --sdk macosx swiftc -target arm64-apple-macosx13.0 -parse-as-library \
-  "$nso/NSO.swift" "$nso/NSORewriter.swift" "$nso/NxNativeStubs.swift" "$nso/NSORewriteArtifacts.swift" \
+  "$nso/NSO.swift" "$nso/KingX18Safety.swift" "$nso/NSORewriter.swift" "$nso/NxNativeStubs.swift" "$nso/NSORewriteArtifacts.swift" \
   Scripts/nso-rewriter-check/Support.swift "$check/Stage.swift" -o "$work/stage-rewrite"
 "$work/stage-rewrite" "$work" > "$work/stage.log" 2>&1 || { cat "$work/stage.log"; exit 1; }
 xcrun --sdk macosx swiftc -target arm64-apple-macosx13.0 -import-objc-header "$index/ModuleIndex.h" \

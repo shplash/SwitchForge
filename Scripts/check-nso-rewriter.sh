@@ -8,7 +8,7 @@ nso=App/Sources/Backend/Package
 check=Scripts/nso-rewriter-check
 tests="$work/Tests/RewriteTests"
 mkdir -p "$tests" "$work/signed-sidecars"
-cp "$nso/NSO.swift" "$nso/NSORewriter.swift" "$nso/NxNativeStubs.swift" "$nso/NSORewriteArtifacts.swift" \
+cp "$nso/NSO.swift" "$nso/KingX18Safety.swift" "$nso/NSORewriter.swift" "$nso/NxNativeStubs.swift" "$nso/NSORewriteArtifacts.swift" \
   App/Tests/NSORewriterTests.swift "$check/Support.swift" "$tests/"
 cp "$check/main.swift" "$tests/LoaderSidecarTests.swift"
 cat > "$work/Package.swift" <<'SWIFT'

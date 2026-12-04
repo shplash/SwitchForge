@@ -8,6 +8,7 @@ on:
       - 'App/Sources/Model/AppModel.swift'
       - 'App/Sources/Backend/Package/NSO*.swift'
       - 'App/Sources/Backend/Package/NxNativeStubs.swift'
+      - 'App/Sources/Backend/Package/KingX18Safety.swift'
       - 'App/Tests/NSORewriterTests.swift'
       - 'Host/host/loader.c'
       - 'Host/host/module_source.*'
