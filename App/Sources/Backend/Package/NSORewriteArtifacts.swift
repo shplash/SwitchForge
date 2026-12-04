@@ -42,6 +42,9 @@ enum NSORewriteArtifacts {
             }
         }
         var lines = ["geometry: " + geometry]
+        if let buildID = fields["BUILD_ID"], KingX18Safety.requiresQuarantine(buildID: buildID) {
+            lines.insert("diagnostic-only export: " + KingX18Safety.refusal, at: 0)
+        }
         for site in result.outstanding {
             let samples = site.firstOffsets.prefix(8).map { offset -> String in
                 var sample = "0x" + String(offset, radix: 16)
@@ -100,7 +103,7 @@ enum NSORewriteArtifacts {
             let result: NSORewriter.NxNativeResult
             do {
                 let module = try load(exefs.appendingPathComponent(name))
-                result = try NSORewriter.rewriteForNxNative(module: module)
+                result = try NSORewriter.rewriteForNxNative(module: module, isolatedKingProbe: true)
             } catch {
                 throw Failure.module(name, error.localizedDescription)
             }

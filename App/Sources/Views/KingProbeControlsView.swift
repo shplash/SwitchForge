@@ -44,8 +44,12 @@ struct KingProbeControlsView: View {
                 Text(rung.continuationDescription)
                     .font(.footnote).foregroundStyle(.secondary)
                 Button("Continue to game") { confirmGame = true }
-                    .disabled(isRunning || phase != .passed)
-                Text("Requires a passing probe and a matching Documents/romfs.img. A marker file alone never authorizes game startup.")
+                    .disabled(isRunning || phase != .passed || manifest?.modules.contains(where: {
+                        KingX18Safety.requiresQuarantine(buildID: $0.buildID)
+                    }) == true)
+                Text(KingX18Safety.refusal)
+                    .font(.footnote).foregroundStyle(.orange)
+                Text("Other supported builds require a passing probe and matching Documents/romfs.img. A marker file alone never authorizes game startup.")
                     .font(.footnote).foregroundStyle(.secondary)
             }
 

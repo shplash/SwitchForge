@@ -18,6 +18,19 @@ static void *req(const char *n){ void *p=guest_sym(n); if(!p) die("missing symbo
 static char *g_argv[64] = {"game"}; static int g_argc = 1;
 
 static void guest_main(void) {
+    static const char *king_x18_builds[] = {
+        "387e9a52a10ac682bd84858284d2eff7",
+        "ee65f65be0d5598bbaaf526bb3b73d37",
+        "2f5694318530ec9fd5cd249c555061d6",
+        "ab62fe8edd07a6a293f885d54359e559",
+        "0023a1b06130cd795f7bc4613772af0a"
+    };
+    for (int i = 0; i < g_nmod; i++) {
+        for (size_t k = 0; k < sizeof king_x18_builds / sizeof *king_x18_builds; k++) {
+            if (!strcmp(g_mod[i].build_id, king_x18_builds[k]))
+                die("King init refused: %s contains ordinary x18/w18 uses; only checked diagnostic probes are permitted", g_mod[i].name);
+        }
+    }
     guest_thread_init();
     guest_gate_stack(0);   // the guest code runs on this thread's own stack: its SVCs get a stack of their own
     { void dm_oodle_serve_maybe(int); dm_oodle_serve_maybe(0); }   // DM_OODLE_SERVE tool mode: the game's own Oodle decoder over stdin / stdout (hle_oodle.c, exits when the input ends)

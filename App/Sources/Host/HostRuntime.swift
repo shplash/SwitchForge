@@ -62,6 +62,11 @@ enum HostRuntime {
     private static func validationError(game manifest: InstalledGameManifest, includeGameData: Bool) -> String? {
         do { try manifest.validate() }
         catch { return error.localizedDescription }
+        if includeGameData && manifest.modules.contains(where: {
+            KingX18Safety.requiresQuarantine(buildID: $0.buildID)
+        }) {
+            return KingX18Safety.refusal
+        }
         var version: UInt32 = 0
         var moduleCount: UInt32 = 0
         var gateCount: UInt32 = 0

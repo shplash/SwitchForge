@@ -62,6 +62,71 @@ final class NSORewriterTests: XCTestCase {
         return try XCTUnwrap(Int64(line.dropFirst(prefix.count), radix: 16))
     }
 
+    func testOnlyAuditedKingBuildsAllowQuarantinedDiagnosticRewriting() throws {
+        XCTAssertEqual(KingX18Safety.moduleBuildIDs.count, 5)
+        for buildID in KingX18Safety.moduleBuildIDs {
+            XCTAssertEqual(buildID.count, 32)
+            XCTAssertTrue(KingX18Safety.requiresQuarantine(buildID: buildID.uppercased()))
+            XCTAssertFalse(KingX18Safety.requiresQuarantine(buildID: buildID + "0"))
+            var input = Self.module(text: [0xAA00_03F2], fixtureHeader: true)
+            input.header.moduleID = try stride(from: 0, to: buildID.count, by: 2).map {
+                try XCTUnwrap(UInt8(String(buildID.dropFirst($0).prefix(2)), radix: 16))
+            } + Array(repeating: 0, count: 16)
+            XCTAssertThrowsError(try NSORewriter.rewriteForNxNative(module: input)) {
+                XCTAssertEqual($0 as? NSORewriter.Error, .ordinaryX18Instruction(8, 0xAA00_03F2))
+            }
+            let result = try NSORewriter.rewriteForNxNative(module: input, isolatedKingProbe: true)
+            XCTAssertEqual(NSORewriter.readU32(result.patched, 8), 0xAA00_03F2)
+            XCTAssertTrue(NSORewriteArtifacts.diagnosticLines(for: result).contains {
+                $0.contains("diagnostic-only export") && $0.contains(KingX18Safety.refusal)
+            })
+        }
+        let unknown = Self.module(text: [0xAA00_03F2], fixtureHeader: true)
+        XCTAssertFalse(KingX18Safety.requiresQuarantine(buildID: unknown.header.buildID))
+        XCTAssertThrowsError(try NSORewriter.rewriteForNxNative(module: unknown, isolatedKingProbe: true))
+    }
+
+    func testNativeRewriteRefusesOrdinaryX18BeforePublishing() throws {
+        for word in [UInt32(0xAA00_03F2), 0x8B12_0000, 0xF940_0240, 0xA940_4800, 0xD61F_0240, 0x8800_7C52] {
+            let input = Self.module(text: [word], fixtureHeader: true)
+            XCTAssertThrowsError(try NSORewriter.rewriteForNxNative(module: input)) {
+                XCTAssertEqual($0 as? NSORewriter.Error, .ordinaryX18Instruction(8, word))
+                XCTAssertTrue($0.localizedDescription.contains("virtualization is not implemented"))
+            }
+        }
+    }
+
+    func testNativeRewriteFailsClosedForUnmodeledInstructions() throws {
+        let input = Self.module(text: [0xFFFF_FFFF], fixtureHeader: true)
+        XCTAssertThrowsError(try NSORewriter.rewriteForNxNative(module: input)) {
+            XCTAssertEqual($0 as? NSORewriter.Error, .unvalidatedX18Instruction(8, 0xFFFF_FFFF))
+        }
+    }
+
+    func testX18ValidationDistinguishesOperandsFromImmediatesAndVectorRegisters() throws {
+        for word in [UInt32(0x1400_0012), 0x5280_0250, 0x3DC0_0012, 0xAD40_4800, 0xF980_0012] {
+            XCTAssertEqual(NSORewriter.ordinaryX18Use(word), false)
+        }
+        XCTAssertEqual(NSORewriter.ordinaryX18Use(0x3DC0_0240), true)
+        XCTAssertNil(NSORewriter.ordinaryX18Use(0xFFFF_FFFF))
+        var input = Self.module(text: [Self.nop], fixtureHeader: true)
+        NSORewriter.writeU32(&input.image, 0x4004, 0xAA00_03F2)
+        NSORewriter.writeU32(&input.image, 0x8000, 0xAA00_03F2)
+        XCTAssertNoThrow(try NSORewriter.rewriteForNxNative(module: input))
+    }
+
+    func testNativeX18ValidationSkipsOnlyKnownTextMetadata() throws {
+        var input = Self.module(text: [Self.nop] + Array(repeating: Self.nop, count: 8), fixtureHeader: true)
+        NSORewriter.writeU32(&input.image, 4, 12)
+        NSORewriter.writeU32(&input.image, 12, 0x3044_4F4D)
+        NSORewriter.writeU32(&input.image, 16, 0xAA00_03F2)
+        XCTAssertNoThrow(try NSORewriter.rewriteForNxNative(module: input))
+        NSORewriter.writeU32(&input.image, 8, 0xAA00_03F2)
+        XCTAssertThrowsError(try NSORewriter.rewriteForNxNative(module: input)) {
+            XCTAssertEqual($0 as? NSORewriter.Error, .ordinaryX18Instruction(8, 0xAA00_03F2))
+        }
+    }
+
     func testDiagnosticOrderingAndDataIsolation() throws {
         let text = [Self.ldxrW, Self.ldxrX, Self.stxrW, Self.ldaxrW, Self.nop]
         var input = Self.module(text: text)

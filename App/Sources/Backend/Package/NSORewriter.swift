@@ -86,6 +86,8 @@ enum NSORewriter {
         case branchOutOfRange(from: Int64, to: Int64)
         case keyPageOutOfRange
         case unsupportedSystemInstruction(UInt64, UInt32)
+        case ordinaryX18Instruction(UInt64, UInt32)
+        case unvalidatedX18Instruction(UInt64, UInt32)
         case tooManyGates
         case patchTooLarge
 
@@ -101,6 +103,10 @@ enum NSORewriter {
             case .keyPageOutOfRange: return "The NSO key page is outside ADRP reach of the patch area."
             case .unsupportedSystemInstruction(let offset, let word):
                 return "Unsupported system instruction 0x\(String(word, radix: 16)) at 0x\(String(offset, radix: 16))."
+            case .ordinaryX18Instruction(let offset, let word):
+                return "Native rewrite refused: ordinary x18/w18 instruction 0x\(String(word, radix: 16)) at 0x\(String(offset, radix: 16)). General x18 virtualization is not implemented."
+            case .unvalidatedX18Instruction(let offset, let word):
+                return "Native rewrite refused: x18 safety cannot be established for instruction 0x\(String(word, radix: 16)) at 0x\(String(offset, radix: 16)). A complete instruction audit is required; no general x18 virtualization is implemented."
             case .tooManyGates: return "This module exceeds the NxNative gate table limit."
             case .patchTooLarge: return "The NSO patch exceeds its reserved span."
             }
@@ -175,7 +181,7 @@ enum NSORewriter {
     /// An opt-in producer for the vendored loader ABI, not the DMMODIDX launch path.
     /// Stubs and sidecars must stay together. Callers must validate the complete code
     /// layout, counted-but-unhandled sites, and process-wide gate budget before use.
-    static func rewriteForNxNative(module: NSO.Module) throws -> NxNativeResult {
+    static func rewriteForNxNative(module: NSO.Module, isolatedKingProbe: Bool = false) throws -> NxNativeResult {
         let layout = try Geometry(module)
         guard try roundUp(layout.textEnd, pageAlignment) <= layout.data else {
             throw Error.textSharesWritablePage
@@ -186,6 +192,10 @@ enum NSORewriter {
         guard layout.textEnd >= 8, mod0 >= 8, mod0 % 4 == 0,
               mod0End <= UInt64(module.image.count), mod0 >= layout.textEnd || mod0End <= layout.textEnd,
               readU32(module.image, Int(mod0)) == 0x3044_4F4D else { throw Error.invalidModuleHeader }
+        let quarantined = isolatedKingProbe && KingX18Safety.requiresQuarantine(buildID: module.header.buildID)
+        if !quarantined {
+            try validateOrdinaryX18(module.image, end: layout.textEnd, mod0: mod0..<mod0End)
+        }
 
         let front = layout.trailingPatch > trailingLimit
         let patchOffset = front ? -frontReservation : Int64(layout.trailingPatch)
@@ -293,6 +303,53 @@ enum NSORewriter {
         }
         result.outstanding = Site.allCases.compactMap { reports[$0] }
         return result
+    }
+
+    static func ordinaryX18Use(_ word: UInt32) -> Bool? {
+        let rd = word & 31
+        let rn = (word >> 5) & 31
+        let rm = (word >> 16) & 31
+        let rt2 = (word >> 10) & 31
+        let vector = word & 0x0400_0000 != 0
+        let prefetch = !vector && word >> 30 == 3 && (word >> 22) & 3 == 2
+        if Site.classify(word) != nil { return false }
+        if [UInt32(0xD503_201F), 0xD503_3BBF, 0xD503_3ABF, 0xD503_3FDF].contains(word) { return false }
+        if word & 0x7C00_0000 == 0x1400_0000 || word & 0xFF00_0010 == 0x5400_0000 { return false }
+        if [UInt32(0xD61F_0000), 0xD63F_0000, 0xD65F_0000].contains(word & 0xFFFF_FC1F) { return rn == 18 }
+        if word & 0x7E00_0000 == 0x3400_0000 || word & 0x7E00_0000 == 0x3600_0000 { return rd == 18 }
+        if word & 0x1F00_0000 == 0x1000_0000 { return rd == 18 }
+        if [UInt32(0x1280_0000), 0x5280_0000, 0x7280_0000].contains(word & 0x7F80_0000) { return rd == 18 }
+        if [UInt32(0x1100_0000), 0x1200_0000, 0x1300_0000].contains(word & 0x1F80_0000) { return rd == 18 || rn == 18 }
+        if word & 0x1F00_0000 == 0x0A00_0000 || word & 0x1F00_0000 == 0x0B00_0000 {
+            return rd == 18 || rn == 18 || rm == 18
+        }
+        if word & 0x7FE0_FC00 == 0x1AC0_2000 { return rd == 18 || rn == 18 || rm == 18 }
+        if word & 0x1F00_0000 == 0x1B00_0000 { return rd == 18 || rn == 18 || rm == 18 || rt2 == 18 }
+        if word & loadExclusiveMask == loadExclusiveValue { return rd == 18 || rn == 18 }
+        if word & storeExclusiveMask == storeExclusiveValue { return rd == 18 || rn == 18 || rm == 18 }
+        if word & 0x3A00_0000 == 0x2800_0000 { return rn == 18 || (!vector && (rd == 18 || rt2 == 18)) }
+        if word & 0x3B00_0000 == 0x3900_0000 || word & 0x3B20_0000 == 0x3800_0000 {
+            return rn == 18 || (!vector && !prefetch && rd == 18)
+        }
+        if word & 0x3B20_0C00 == 0x3820_0800 { return rn == 18 || rm == 18 || (!vector && !prefetch && rd == 18) }
+        if word & 0x3B00_0000 == 0x1800_0000 { return !vector && word >> 30 != 3 && rd == 18 }
+        return nil
+    }
+
+    static func validateOrdinaryX18(_ image: [UInt8], end: UInt64, mod0: Range<UInt64>) throws {
+        guard end <= UInt64(image.count), end % 4 == 0 else { throw Error.invalidLayout }
+        var unknown: (UInt64, UInt32)?
+        for offset in stride(from: 0, to: Int(end), by: 4) {
+            let address = UInt64(offset)
+            if offset == 4 || mod0.contains(address) { continue }
+            let word = readU32(image, offset)
+            switch ordinaryX18Use(word) {
+            case true?: throw Error.ordinaryX18Instruction(address, word)
+            case false?: break
+            case nil: if unknown == nil { unknown = (address, word) }
+            }
+        }
+        if let (address, word) = unknown { throw Error.unvalidatedX18Instruction(address, word) }
     }
 
     static func roundUp(_ value: UInt64, _ alignment: UInt64) throws -> UInt64 {

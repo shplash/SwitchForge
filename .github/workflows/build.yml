@@ -84,6 +84,7 @@ jobs:
         run: |
           bash Scripts/check-king-probe-report.sh
           bash Scripts/check-king-ctr-probe.sh
+          python3 -m unittest discover -s Scripts/tests -p test_king_x18_quarantine.py -v
 
   # The host in `Host/` has never been compiled in this repository. This job asks the
   # compiler what it needs: every vendored source, one at a time, for the iPhone SDK, with
