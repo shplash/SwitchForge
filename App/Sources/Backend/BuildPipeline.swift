@@ -36,18 +36,15 @@ struct BuildPipeline {
         /// knowing about `AppModel`.
         ///
         /// Nil means "nobody is listening", which is what a test passes.
+        var resolvedFacts = GameFactsState()
         var onGameFacts: ((GameFacts) -> Void)?
-    }
 
-    /// The facts about a game that only its own bytes can establish.
-    ///
-    /// Each is optional because each is established by a different stage: the title ID
-    /// by the keys stage, from an NCA header, and the build ID by the extract stage,
-    /// from the ExeFS's `main`. A build that reaches neither leaves both as they were,
-    /// rather than filling them with a guess.
-    struct GameFacts {
-        var titleID: String? = nil
-        var moduleBuildID: String? = nil
+        var resolvedGame: GameRecord { resolvedFacts.applying(to: game) }
+
+        func recordGameFacts(_ facts: GameFacts) {
+            resolvedFacts.merge(facts)
+            onGameFacts?(facts)
+        }
     }
 
     enum StageOutcome {
@@ -333,7 +330,7 @@ struct BuildPipeline {
         // picking one; the RomFS stage refuses that folder for the same reason.
         if baseIDs.count == 1, let base = baseIDs.first {
             let titleID = ProgramTitle.text(base)
-            context.onGameFacts?(GameFacts(titleID: titleID))
+            context.recordGameFacts(GameFacts(titleID: titleID))
             Diagnostics.info(.package, "Titles in this folder", [
                 "base \(titleID)",
                 "updates \(updateIDs.count), add-on content \(addOnIDs.count)"
@@ -604,7 +601,7 @@ struct BuildPipeline {
             // ExeFS — never from a file name.
             if let buildID = result.moduleBuildID {
                 Diagnostics.info(.exefs, "The main module's build ID", [buildID])
-                context.onGameFacts?(GameFacts(moduleBuildID: buildID))
+                context.recordGameFacts(GameFacts(moduleBuildID: buildID))
             } else if let problem = result.moduleProblem {
                 Diagnostics.warn(.exefs, "No module build ID could be read", [problem])
                 report(LogLine(level: .warn, text: "  No module build ID: \(problem)"))
@@ -1815,7 +1812,8 @@ struct BuildPipeline {
             return .failed("The app's Info.plist could not be located, so the packaged app would have none.")
         }
 
-        let appName = context.game.name.isEmpty ? "SwitchForge" : context.game.name
+        let game = context.resolvedGame
+        let appName = game.name.isEmpty ? "SwitchForge" : game.name
         var placements: [HostBundle.Placement] = bundleResources(
             except: [template.lastPathComponent, appName]
         )
@@ -1831,7 +1829,7 @@ struct BuildPipeline {
                 from: infoPlist,
                 to: output,
                 appName: appName,
-                titleID: context.game.titleID
+                titleID: game.titleID
             )
         } catch {
             return .failed("The app's property list could not be prepared: \(error.localizedDescription)")
@@ -1843,9 +1841,9 @@ struct BuildPipeline {
                 let value = try RomFSIdentity.write(
                     image: image,
                     to: output,
-                    title: context.game.titleID,
-                    version: context.game.version,
-                    build: context.game.buildID
+                    title: game.titleID,
+                    version: game.version,
+                    build: game.buildID
                 )
                 placements.append(HostBundle.Placement(
                     source: output.appendingPathComponent(RomFSIdentity.hostIdentityName),
@@ -1895,9 +1893,9 @@ struct BuildPipeline {
                 if manager.fileExists(atPath: image.path) {
                     let value = try RomFSIdentity.value(
                         ofImageAt: image,
-                        title: context.game.titleID,
-                        version: context.game.version,
-                        build: context.game.buildID
+                        title: game.titleID,
+                        version: game.version,
+                        build: game.buildID
                     )
                     romFSIdentity = value.text
                 } else {
@@ -1905,7 +1903,7 @@ struct BuildPipeline {
                 }
 
                 let manifest = InstalledGameManifest(
-                    game: context.game,
+                    game: game,
                     modules: modules,
                     gateCount: gateCount,
                     codeSHA256: codeSHA256,
